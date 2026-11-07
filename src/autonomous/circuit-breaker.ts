@@ -481,6 +481,8 @@ export class WatchdogMonitor {
 
   /** Check once; returns true when a stall was handled. */
   async checkStall(nowMs: number): Promise<boolean> {
+    // Only monitor stalls when a task is actively being processed:
+    if (!this.currentTaskId) return false;
     const stalledFor = nowMs - this.lastProgressMs;
     if (stalledFor < this.stallMs || this.stalling) return false;
     this.stalling = true;
