@@ -415,7 +415,7 @@ flowchart TD
   - **Dependencies:** Step 6.3
   - **Acceptance:** Unlocalized issues trigger A4 exploration, which terminates within 8 calls without write permissions.
 
-- [ ] **Step 6.5: Phase B Specification & Reproduction Admission**
+- [x] **Step 6.5: Phase B Specification & Reproduction Admission**
   - **Files:** `src/agent/fsm/phases/specify.ts`
   - **Action:** B1: Generate `IntentSpec` (root cause, fix strategy, edge cases). B2: Generate reproduction tests (3 samples); execute against baseline commit. Admit tests only if classified `REPRODUCED` stably on 2 consecutive runs. If no test passes admission, set `reproStatus = "unavailable"` (falling back to regression-only ranking).
   - **Dependencies:** Step 6.4, Step 5.5
