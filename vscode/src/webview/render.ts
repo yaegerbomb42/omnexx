@@ -441,6 +441,54 @@ export function toolBadgeLabel(kind: ToolKind): string {
   return TOOL_BADGE_LABELS[kind];
 }
 
+/** Lifecycle of one bash/shell tool call, as shown in its terminal pill. */
+export type PillStatus = 'running' | 'success' | 'error';
+
+/** What the pill header renders from: the pill's live state, when the host has one. */
+export interface TermPillView {
+  status: PillStatus;
+  startedAt?: number | undefined;
+  endedMs?: number | undefined;
+}
+
+/**
+ * The shell command a narrated bash line ran, for the terminal pill header and
+ * its `$` echo. The narration (telemetry/narrate.ts) is either a plain-English
+ * description ("running test suite") or "running `<command>`" with the command
+ * in backticks; only the backticked form is a real command.
+ */
+export function extractPillCmd(line: string): { cmd: string; isCommand: boolean } {
+  const backticked = /`([^`]+)`/.exec(line.trim());
+  if (backticked?.[1]) return { cmd: backticked[1].trim(), isCommand: true };
+  return { cmd: line.trim(), isCommand: false };
+}
+
+/**
+ * One bash/shell tool line as a terminal pill: a collapsible header (chevron,
+ * `▶ bash: <cmd>`, status pill, live/final elapsed time) over an xterm
+ * container the webview fills on expansion. `view` is the pill's live state
+ * from terminalPill.ts when the host has posted for this call; without it the
+ * pill renders finished with no elapsed time. `open` is the disclosure state
+ * (open while running unless the person closed it; closed once done unless
+ * they opened it) — tracked by chat.ts like the other accordions.
+ */
+export function termPillItemHtml(
+  pillId: number,
+  line: string,
+  view: TermPillView | undefined,
+  open: boolean,
+): string {
+  const { cmd, isCommand } = extractPillCmd(line);
+  const status: PillStatus = view?.status ?? 'success';
+  const statusLabel = status === 'running' ? 'Running' : status === 'error' ? 'Error' : 'Success';
+  const cmdHtml = isCommand ? `<code>${escapeHtml(cmd)}</code>` : escapeHtml(cmd);
+  const elapsed =
+    status === 'running' && view?.startedAt !== undefined
+      ? `<span class="tool-elapsed" data-started-at="${String(view.startedAt)}" title="Execution time">0ms</span>`
+      : `<span class="tool-elapsed" title="Execution time">${view?.endedMs !== undefined ? escapeHtml(formatElapsedMs(view.endedMs)) : '—'}</span>`;
+  return `<li class="tool k-run term-pill" data-pill-id="${String(pillId)}"><details class="term-pill-fold" data-disclosure-id="pill-${String(pillId)}"${open ? ' open' : ''}><summary class="term-pill-head"><span class="chev" aria-hidden="true"></span><span class="term-pill-cmd"><span class="term-pill-prompt" aria-hidden="true">▶</span> bash: ${cmdHtml}</span><span class="term-pill-status is-${status}">${statusLabel}</span>${elapsed}</summary><div class="term-pill-body"><div class="term-pill-term" data-pill-term="${String(pillId)}"></div></div></details></li>`;
+}
+
 /**
  * Formats a narrated tool line as rich HTML:
  * - Clickable file paths (`data-open`)
