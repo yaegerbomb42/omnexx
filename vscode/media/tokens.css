@@ -84,16 +84,20 @@
 
   --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
 
-  /* Omnexx minimal surface set (Phase 9): namespaced aliases over the tokens
-     above and VS Code theme variables, so the floating composer, tool cards
-     and terminal drawer share one surface language. The hex values are the
-     roadmap 9.6 fallbacks, used only when no theme variable resolves. */
-  --omnexx-bg-primary: var(--vscode-sideBar-background, #121316);
-  --omnexx-bg-secondary: var(--vscode-editor-background, #121316);
+  /* Omnexx minimal surface set (Phase 9 / 9.6): namespaced aliases over the tokens
+     above and VS Code theme variables, so the floating composer, tool cards,
+     terminal drawer, and context inspector HUD share one surface language.
+     Hex fallbacks are the 9.6 design tokens. */
+  --omnexx-charcoal: #121316;
+  --omnexx-border: #262930;
+  --omnexx-accent-indigo: #6366f1;
+  --omnexx-accent-cyan: #06b6d4;
+  --omnexx-bg-primary: var(--vscode-sideBar-background, var(--omnexx-charcoal));
+  --omnexx-bg-secondary: var(--vscode-editor-background, var(--omnexx-charcoal));
   --omnexx-bg-card: var(--card);
-  --omnexx-border-subtle: var(--line, #262930);
-  --omnexx-accent: var(--accent, #6366f1);
-  --omnexx-accent-alt: #06b6d4;
+  --omnexx-border-subtle: var(--line, var(--omnexx-border));
+  --omnexx-accent: var(--accent, var(--omnexx-accent-indigo));
+  --omnexx-accent-alt: var(--omnexx-accent-cyan);
   --omnexx-text-muted: var(--muted);
   --omnexx-radius: var(--radius-lg);
 

@@ -25,6 +25,8 @@
     // Sandbox drawer & checkpoint scrubber (Phase 9.4 / 9.5).
     "sandboxSettings.ts",
     "sandboxScrubber.ts",
+    // Context inspector HUD (Phase 9.6).
+    "contextInspector.ts",
     // DOM test of roles.ts: typechecked here, with the DOM lib, not by the root config.
     "../../../test/unit/vscode-roles-providers.test.ts"
   ],
