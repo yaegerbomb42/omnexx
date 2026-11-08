@@ -22,6 +22,9 @@
     "diffView.ts",
     // Terminal pill renderer (rides in out/chat.js via the chat.ts import).
     "terminalPill.ts",
+    // Sandbox drawer & checkpoint scrubber (Phase 9.4 / 9.5).
+    "sandboxSettings.ts",
+    "sandboxScrubber.ts",
     // DOM test of roles.ts: typechecked here, with the DOM lib, not by the root config.
     "../../../test/unit/vscode-roles-providers.test.ts"
   ],

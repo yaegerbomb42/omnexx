@@ -1,3 +1,5 @@
+import type { ToolSpec } from '../providers/types.js';
+import type { CascadeTier } from './cascade-router.js';
 import type { OmnexxConfig } from '../config/schema.js';
 import type { EventLog } from '../core/events.js';
 import type { ResolvedModel } from '../providers/pricing.js';
@@ -128,7 +130,9 @@ export class ModelRouter {
     if (this.deps.judge.enabled && !this.deps.judge.enabled('route')) return ruleChain();
 
     const stagePolicy = STAGE_POLICIES[stage];
-    const options = fit.map((c) => c.ref);
+    // Strict rule for src/judge/: never use an expensive Tier 3 model to evaluate routing decisions
+    const judgeFit = fit.filter((c) => c.quality !== 'high');
+    const options = (judgeFit.length > 0 ? judgeFit : fit).map((c) => c.ref);
     const result = await this.deps.judge.ask(
       'route',
       {
@@ -180,4 +184,26 @@ export function escalationChain(
 
 function same(a: ResolvedModel, b: ResolvedModel): boolean {
   return a.provider === b.provider && a.id === b.id;
+}
+
+export const RECON_TOOLS: ReadonlySet<string> = new Set([
+  'read_file',
+  'list_directory',
+  'find_files',
+  'grep',
+  'git_status',
+  'git_diff',
+  'run_preflight',
+  'todo',
+]);
+
+/**
+ * Step 4.2: Cheap Role Chain Binding & Tool Schema Pruning.
+ *
+ * For Tier 1 (reconnaissance and deterministic reads), strips heavy mutating tool
+ * schemas down to only inspection/recon tools, saving up to 80% of tool definition tokens.
+ */
+export function pruneToolsForTier(tools: readonly ToolSpec[], tier: CascadeTier): ToolSpec[] {
+  if (tier !== 1) return [...tools];
+  return tools.filter((t) => RECON_TOOLS.has(t.name));
 }

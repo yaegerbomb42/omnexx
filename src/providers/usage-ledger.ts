@@ -29,6 +29,19 @@ export const WASTE_KINDS = [
 ] as const;
 export type WasteKind = (typeof WASTE_KINDS)[number];
 
+export interface TierCostStats {
+  tier1_cost: number;
+  tier2_cost: number;
+  tier3_cost: number;
+  tier1_tokens: number;
+  tier2_tokens: number;
+  tier3_tokens: number;
+  total_cost: number;
+  all_frontier_baseline_cost: number;
+  estimated_savings_usd: number;
+  savings_percent: number;
+}
+
 export interface LedgerUsage {
   uncached: number;
   cacheWrite: number;
@@ -43,6 +56,7 @@ export interface CallMeta {
   turn?: number | undefined;
   step?: string | undefined;
   attempt?: number | undefined;
+  tier?: 1 | 2 | 3 | undefined;
   /** Uncalibrated size of the prompt this call sent, for the waste report. */
   promptTokens?: number | undefined;
   /** Prompt size of the previous call in the same conversation, for context re-send. */
@@ -148,6 +162,12 @@ export function errorSignature(message: string): string {
 export class UsageLedger {
   private readonly retries = new Map<string, { count: number; tokens: number; usd: number }>();
   private readonly compaction = new Map<string, { before: number; after: number; count: number }>();
+  private tier1_cost = 0;
+  private tier2_cost = 0;
+  private tier3_cost = 0;
+  private tier1_tokens = 0;
+  private tier2_tokens = 0;
+  private tier3_tokens = 0;
 
   constructor(
     readonly file: string,
@@ -194,6 +214,7 @@ export class UsageLedger {
       ...(m.previousPromptTokens !== undefined
         ? { previousPromptTokens: m.previousPromptTokens }
         : {}),
+      ...(m.tier !== undefined ? { tier: m.tier } : {}),
       model: call.model,
       provider: call.provider,
       usage,
@@ -203,6 +224,64 @@ export class UsageLedger {
       usd: nonNeg(call.usd),
     };
     this.append(record);
+
+    const totalCallTokens = inputTokens + usage.output;
+    const callUsd = nonNeg(call.usd);
+    if (m.tier === 1) {
+      this.tier1_cost += callUsd;
+      this.tier1_tokens += totalCallTokens;
+    } else if (m.tier === 2) {
+      this.tier2_cost += callUsd;
+      this.tier2_tokens += totalCallTokens;
+    } else if (m.tier === 3) {
+      this.tier3_cost += callUsd;
+      this.tier3_tokens += totalCallTokens;
+    }
+  }
+
+  /**
+   * Step 4.6: Directly record tier usage and cost.
+   */
+  recordTierUsage(tier: 1 | 2 | 3, tokens: number, usd: number): void {
+    const safeUsd = nonNeg(usd);
+    const safeTokens = nonNeg(tokens);
+    if (tier === 1) {
+      this.tier1_cost += safeUsd;
+      this.tier1_tokens += safeTokens;
+    } else if (tier === 2) {
+      this.tier2_cost += safeUsd;
+      this.tier2_tokens += safeTokens;
+    } else {
+      this.tier3_cost += safeUsd;
+      this.tier3_tokens += safeTokens;
+    }
+  }
+
+  /**
+   * Step 4.6: Real-time tier cost accounting stats and frontier baseline savings calculation.
+   */
+  getTierStats(frontierRatePer1kTokens = 0.01): TierCostStats {
+    const total_cost = this.tier1_cost + this.tier2_cost + this.tier3_cost;
+    const total_tokens = this.tier1_tokens + this.tier2_tokens + this.tier3_tokens;
+    const all_frontier_baseline_cost = (total_tokens / 1000) * frontierRatePer1kTokens;
+    const estimated_savings_usd = Math.max(0, all_frontier_baseline_cost - total_cost);
+    const savings_percent =
+      all_frontier_baseline_cost > 0
+        ? (estimated_savings_usd / all_frontier_baseline_cost) * 100
+        : 0;
+
+    return {
+      tier1_cost: this.tier1_cost,
+      tier2_cost: this.tier2_cost,
+      tier3_cost: this.tier3_cost,
+      tier1_tokens: this.tier1_tokens,
+      tier2_tokens: this.tier2_tokens,
+      tier3_tokens: this.tier3_tokens,
+      total_cost,
+      all_frontier_baseline_cost,
+      estimated_savings_usd,
+      savings_percent,
+    };
   }
 
   /** A file read was answered from the cache: its bytes never entered the context. */

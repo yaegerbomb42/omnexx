@@ -1,4 +1,5 @@
 import { ProviderError } from '../errors.js';
+import type { GeminiCacheManager } from './gemini-cache.js';
 import { geminiThinking } from './turn-effort.js';
 import type {
   CompletionRequest,
@@ -15,6 +16,7 @@ export interface GeminiOptions {
   timeoutMs: number;
   fetch?: typeof fetch;
   headers?: Readonly<Record<string, string>> | undefined;
+  cacheManager?: GeminiCacheManager;
 }
 
 interface GeminiPart {
@@ -29,7 +31,11 @@ interface GeminiContent {
 }
 interface GeminiResponse {
   candidates?: { content?: GeminiContent; finishReason?: string }[];
-  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    cachedContentTokenCount?: number;
+  };
   error?: { message?: string };
 }
 
@@ -38,7 +44,7 @@ function toContents(req: CompletionRequest): GeminiContent[] {
   for (const m of req.messages) {
     if (m.role !== 'assistant') continue;
     for (const b of m.content) {
-      if (b.type === 'tool_use') nameForId.set(b.id, b.name ?? '');
+      if (b.type === 'tool_use') nameForId.set(b.id, b.name);
     }
   }
   const out: GeminiContent[] = [];
@@ -89,23 +95,43 @@ export class GeminiProvider implements Provider {
       /\/+$/,
       '',
     );
-    const tools = req.tools.length
-      ? [
-          {
-            functionDeclarations: req.tools.map((t) => ({
-              name: t.name,
-              description: t.description,
-              parameters: t.inputSchema,
-            })),
-          },
-        ]
-      : [];
-    const body = {
-      system_instruction: req.system.length
-        ? { parts: req.system.map((b) => ({ text: b.text })) }
-        : undefined,
+
+    let totalEstimated = 0;
+    for (const s of req.system) totalEstimated += Math.ceil(s.text.length / 4);
+    for (const t of req.tools) {
+      totalEstimated += Math.ceil(
+        (t.name.length + t.description.length + JSON.stringify(t.inputSchema).length) / 4,
+      );
+    }
+
+    const cacheEntry = this.opts.cacheManager
+      ? await this.opts.cacheManager.getOrCreateCache({
+          model: req.model,
+          system: req.system,
+          tools: req.tools,
+          estimatedTokens: totalEstimated,
+        })
+      : undefined;
+
+    const tools =
+      req.tools.length && !cacheEntry
+        ? [
+            {
+              functionDeclarations: req.tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                parameters: t.inputSchema,
+              })),
+            },
+          ]
+        : [];
+    const body: Record<string, unknown> = {
+      ...(cacheEntry ? { cachedContent: cacheEntry.name } : {}),
+      ...(!cacheEntry && req.system.length
+        ? { system_instruction: { parts: req.system.map((b) => ({ text: b.text })) } }
+        : {}),
       contents: toContents(req),
-      tools: tools.length ? tools : undefined,
+      ...(tools.length ? { tools } : {}),
       generationConfig: {
         maxOutputTokens: req.maxTokens,
         ...(geminiThinking(req) ? { thinkingConfig: geminiThinking(req) } : {}),
@@ -150,6 +176,9 @@ export class GeminiProvider implements Provider {
     }
     if (!res.ok) {
       const s = res.status;
+      if (s === 404 && cacheEntry) {
+        this.opts.cacheManager?.invalidate(cacheEntry.name);
+      }
       throw new ProviderError(`gemini error ${s}: ${data.error?.message ?? 'request failed'}`, {
         retryable: s === 408 || s === 409 || s === 429 || s >= 500,
         status: s,
@@ -169,6 +198,9 @@ export class GeminiProvider implements Provider {
           input: p.functionCall.args ?? {},
         });
     }
+    const cachedTokens = data.usageMetadata?.cachedContentTokenCount ?? 0;
+    const promptTokens = data.usageMetadata?.promptTokenCount ?? 0;
+    const uncached = Math.max(0, promptTokens - cachedTokens);
     return {
       model: req.model,
       stopReason: mapStop(
@@ -177,10 +209,10 @@ export class GeminiProvider implements Provider {
       ),
       content,
       usage: {
-        uncached: data.usageMetadata?.promptTokenCount ?? 0,
+        uncached,
         cacheWrite5m: 0,
         cacheWrite1h: 0,
-        cacheRead: 0,
+        cacheRead: cachedTokens,
         output: data.usageMetadata?.candidatesTokenCount ?? 0,
       },
     };

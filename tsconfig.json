@@ -26,6 +26,7 @@
   },
   "include": ["src", "test", "vscode/src", "*.ts", "trigger.config.ts"],
   "exclude": [
+    "vscode/src/webview/**",
     "vscode/src/webview/chat.ts",
     "vscode/src/webview/xterm-shim.ts",
     "vscode/src/webview/css.d.ts",

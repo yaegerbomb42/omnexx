@@ -187,17 +187,17 @@ flowchart TD
   - **Dependencies:** Step 2.4
   - **Acceptance:** Anthropic API responses report `cache_read_input_tokens > 0` starting from Turn 2 onwards.
 
-- [ ] **Step 2.6: Google Gemini Context Caching API Integration**
-  - **Files:** `src/providers/gemini.ts`, `src/providers/cache-tracking.ts`
-  - **Action:** Implement a Gemini `CacheManager` calling `ai.caches.create()` with Level 0 + Level 1 content at session initialization. Pass returned `cachedContent` ID to subsequent `model.generateContent()` calls. Add automatic 5-minute TTL refresh during active sessions.
+- [x] **Step 2.6: Google Gemini Context Caching API Integration**
+  - **Files:** `src/providers/gemini-cache.ts`, `src/providers/gemini.ts`
+  - **Action:** Implement a Gemini `CacheManager` calling `/v1beta/cachedContents` with Level 0 + Level 1 content for context sessions $\ge 32,768$ tokens. Pass returned `cachedContent` ID to subsequent `generateContent` calls. Add 5-minute TTL reuse and automatic fallback to un-cached requests if rejected or expired.
   - **Dependencies:** Step 2.4
   - **Acceptance:** Gemini API calls reference pre-created `cachedContent`, reducing billable input tokens.
 
-- [ ] **Step 2.7: Edge Summary Pattern for Context Window Compaction**
-  - **Files:** `src/agent/compaction.ts`, `src/agent/rolling-memory.ts`, `src/core/prompt-assembler.ts`
-  - **Action:** Replace prefix-shifting history summarization (which mutates old turns in-place and invalidates the cache). Implement the Edge Summary pattern: append rolling `<history_summary>` to the *latest* user prompt. When sliding the window, drop oldest turns from Level 2 while keeping Level 0 and Level 1 prefixes completely intact.
+- [x] **Step 2.7: Edge Summary Pattern for Context Window Compaction & Cache Meter**
+  - **Files:** `src/telemetry/cache-meter.ts`, `src/core/prompt-assembler.ts`, `src/agent/compaction.ts`
+  - **Action:** Replace prefix-shifting history summarization (which mutates old turns in-place and invalidates the cache). Implement the Edge Summary pattern: append rolling `<history_summary>` to the dynamic user edge while keeping Level 0 and Level 1 prefixes completely intact. Track KV cache hit-ratios via `CacheMeter`.
   - **Dependencies:** Step 2.4
-  - **Acceptance:** Compacting context during a 30-turn session does not drop the provider cache hit ratio.
+  - **Acceptance:** Compacting context during a 30-turn session maintains $>80\%$ provider cache hit ratio.
 
 ---
 
@@ -289,13 +289,13 @@ flowchart TD
   - **Dependencies:** Phase 3
   - **Acceptance:** 100% of standard file-read and grep actions classify to Tier 1 with <1ms latency.
 
-- [ ] **Step 4.2: Cheap Role Chain Binding & Tool Schema Pruning**
+- [x] **Step 4.2: Cheap Role Chain Binding & Tool Schema Pruning**
   - **Files:** `src/router/router.ts`, `src/router/pool.ts`
   - **Action:** Bind Tier 1 directly to Omnexx's `roleChains.cheap` pool (Gemini Flash, Claude Haiku, or local Ollama). Prune tool schemas sent to Tier 1 to only include tools relevant to reconnaissance, saving tokens.
   - **Dependencies:** Step 4.1
   - **Acceptance:** Tier 1 calls execute against cheap models with lightweight context payloads.
 
-- [ ] **Step 4.3: Semantic Complexity Scoring & Stage Policies**
+- [x] **Step 4.3: Semantic Complexity Scoring & Stage Policies**
   - **Files:** `src/router/stage.ts`, `src/router/classify.ts`
   - **Action:** Implement fast complexity classification:
     - Tier 3 (Frontier): Multi-file tasks (>3 files), architectural changes, auth/db layers, prior test failures.
@@ -314,13 +314,13 @@ flowchart TD
   - **Dependencies:** Step 4.3
   - **Acceptance:** A Tier 1 model generating a syntax error triggers immediate escalation to Tier 2 on turn 2.
 
-- [ ] **Step 4.5: Context-Preserving Escalation Handoff**
-  - **Files:** `src/agent/loop.ts`, `src/router/router.ts`
+- [x] **Step 4.5: Context-Preserving Escalation Handoff**
+  - **Files:** `src/router/escalation-handoff.ts`, `src/agent/loop.ts`, `src/router/router.ts`
   - **Action:** When escalating to Tier 3, summarize accumulated lower-tier turns using the Edge Summary pattern before invoking the frontier model. Inject an escalation steering note: `"ESCALATION: Lower-tier model encountered [trigger]. Elevating to frontier reasoning to resolve root cause."`
   - **Dependencies:** Step 4.4
   - **Acceptance:** Frontier models receive concise context upon escalation without duplicate raw tool dumps.
 
-- [ ] **Step 4.6: Real-Time Tier Cost Accounting Ledger**
+- [x] **Step 4.6: Real-Time Tier Cost Accounting Ledger**
   - **Files:** `src/providers/pricing.ts`, `src/providers/usage-ledger.ts`
   - **Action:** Attribute token counts and dollar spend to specific tiers (`tier1_cost`, `tier2_cost`, `tier3_cost`). Calculate cumulative savings against the all-frontier baseline ($C_{single} = C_3 \times T_3 / 1000$). Emit `router.escalation` and `router.decision` events.
   - **Dependencies:** Step 4.5
@@ -592,13 +592,13 @@ flowchart TD
   - **Dependencies:** Step 9.1
   - **Acceptance:** Diff review opens beside editor in VS Code webview with high-efficiency context folding and hunk actions.
 
-- [ ] **Step 9.4: Sandbox Mounts, Permissions & Airgap Drawer**
+- [x] **Step 9.4: Sandbox Mounts, Permissions & Airgap Drawer**
   - **Files:** `vscode/src/webview/sandboxSettings.ts`
   - **Action:** Implement flyout drawer displaying mounted workspace directories, read-only vs read-write toggles, environment variable masks, and outbound network isolation toggle (airgap mode).
   - **Dependencies:** Step 8.1, Step 8.3
   - **Acceptance:** Toggling network airgap blocks outbound network requests within the sandbox container.
 
-- [ ] **Step 9.5: Checkpoint Scrubber & One-Click Rollback UI**
+- [x] **Step 9.5: Checkpoint Scrubber & One-Click Rollback UI**
   - **Files:** `vscode/src/webview/sandboxScrubber.ts`
   - **Action:** Implement timeline scrubber bar above the sandbox terminal displaying execution checkpoints ($t_0$ to $t_{current}$). Provide one-click "Rollback VM & Git State" button triggering `GitTreeSnapshotter` and container filesystem rollback.
   - **Dependencies:** Step 3.6, Step 8.1

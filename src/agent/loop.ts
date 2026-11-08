@@ -67,6 +67,8 @@ import type { InCycleWatch, StuckFinding } from '../guard/stuck.js';
 import type { DoomLoopRatchet } from '../core/doom-loop-ratchet.js';
 import type { AdaptiveRuntimeKernel } from '../runtime/kernel/index.js';
 import type { SpeculativeBranchRollbackManager } from './runtime/rollback.js';
+import type { CascadeCircuitBreaker } from '../router/circuit-breaker.js';
+import { buildEscalationHandoff } from '../router/escalation-handoff.js';
 import { toolStateProgress } from '../runtime/kernel/telemetry.js';
 import { todoItemsOf, todoNudge, todoTool, type TodoItem } from '../tools/todo.js';
 
@@ -362,6 +364,11 @@ export interface LoopDeps {
    */
   rollback?: SpeculativeBranchRollbackManager;
   /**
+   * Step 4.4 / Step 4.5: Cascade Circuit Breaker tracking tiered failures and triggering
+   * context-preserving escalation handoffs to Tier 3. Omit for default routing behavior.
+   */
+  circuitBreaker?: CascadeCircuitBreaker;
+  /**
    * Opt-in Adaptive Runtime Kernel. When set, each turn allocates roles/tools/budgets and
    * mutating tools are checkpointed. Omit (default) for zero behavior change.
    */
@@ -604,6 +611,7 @@ export async function runAgentLoop(
       liveCtx = { ...liveCtx, tools: freshSpecs };
     }
     turnMaxTokens = deps.maxTokens;
+    let currentTier: 1 | 2 | 3 = 2;
     // Adaptive Runtime Kernel (on by default): allocate tools/roles/budget for this turn.
     if (deps.kernel) {
       const plan = await deps.kernel.planTurn({
@@ -614,6 +622,7 @@ export async function runAgentLoop(
         ...(deps.kernelSkills ? { skills: deps.kernelSkills } : {}),
         turn: turns + 1,
       });
+      currentTier = Math.min(3, Math.max(1, plan.allocation.tier)) as 1 | 2 | 3;
       turnMaxTokens = plan.maxTokens;
       if (plan.compactedMessages) {
         messages = plan.compactedMessages;
@@ -1448,6 +1457,34 @@ export async function runAgentLoop(
     if (deps.rollback && deps.rollback.hasActiveCheckpoint && branchState.riskyToolFailed) {
       const rolled = await deps.rollback.executeRollback(messages, 'Risky tool failed');
       if (rolled.rolledBack) continue;
+    }
+
+    // Step 4.4 & 4.5: Cascade Circuit Breaker tracking & escalation handoff
+    if (deps.circuitBreaker) {
+      const taskId = deps.kernelObjective ?? 'default-task';
+      const anyToolError = results.some((b) => b.type === 'tool_result' && b.isError === true);
+      if (anyToolError) {
+        const errorContent = results
+          .filter(
+            (b): b is Extract<ContentBlock, { type: 'tool_result' }> =>
+              b.type === 'tool_result' && b.isError === true,
+          )
+          .map((b) => b.content)
+          .join('\n');
+        deps.circuitBreaker.recordFailure(taskId, currentTier, errorContent);
+        const decision = deps.circuitBreaker.shouldEscalate(taskId, currentTier);
+        if (decision.escalate && decision.targetTier === 3) {
+          messages = buildEscalationHandoff(messages, decision);
+          deps.events.emit('router.escalation', {
+            turn: turns,
+            fromTier: currentTier,
+            toTier: 3,
+            reason: decision.reason ?? 'Escalated to Tier 3',
+          });
+        }
+      } else {
+        deps.circuitBreaker.recordSuccess(taskId, currentTier);
+      }
     }
 
     // Pair each call with its result, so the watch compares outcomes, not just call
