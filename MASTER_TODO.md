@@ -493,13 +493,13 @@ _Deploy epoch-based tree search over a Directed Acyclic Graph (DAG) with adaptiv
   - **Dependencies:** Step 7.4
   - **Acceptance:** Redundant patches with identical runtime behaviors are deduplicated before running full regression suites.
 
-- [ ] **Step 7.6: Hybrid Verifier Cascade ($s_H = \text{Top}_n(s_{EF}) + s\_{EB}$)**
+- [x] **Step 7.6: Hybrid Verifier Cascade ($s_H = \text{Top}_n(s_{EF}) + s\_{EB}$)**
   - **Files:** `src/agent/search/oracle.ts`, `src/agent/search/ranker.ts`
   - **Action:** Implement 4-tier oracle cascade: Static parse/compile $\to$ Targeted reproduction $\to$ P2P regression $\to$ Generated adversarial edge cases (AdverMCTS check). Terminate cascade at first decisive failure. Implement hybrid verifier: score finalists with Execution-Free (EF) model plausibility, then rank top $n$ via Execution-Based (EB) regression scores.
   - **Dependencies:** Step 7.5
   - **Acceptance:** High-confidence patches that pass both semantic inspection and differential test suites win selection.
 
-- [ ] **Step 7.7: Adaptive Budget Tier Governor**
+- [x] **Step 7.7: Adaptive Budget Tier Governor**
   - **Files:** `src/agent/search/budget.ts`
   - **Action:** Classify tasks into budget tiers:
     - Tier S: 1 candidate, 1 node (estimated pass@1 > 0.65).
@@ -626,10 +626,10 @@ _Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extens
 | **Phase 4** | 3-Tier Model Cascade Router          |      6      |    6 / 6    |     ~70% Cost      |     N/A (Cost)      |         <$0.30 / Exploration Run          |
 | **Phase 5** | Differential TDR & Worktrees         |      6      |    6 / 6    |        ~15%        |   ~2.0 turns/task   |     Zero Regression Commits Accepted      |
 | **Phase 6** | Decoupled Issue-Resolution FSM       |      8      |    8 / 8    |        ~30%        |  Bounded (11 nom)   | Bounded Cost ($1.00 max) + Replayability  |
-| **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    5 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
+| **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    7 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
 | **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    6 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
 | **Phase 9** | VS Code Extension & UI System        |      6      |    6 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
-| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **68 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **70 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
 ---
 
