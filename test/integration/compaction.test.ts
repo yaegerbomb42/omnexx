@@ -113,8 +113,15 @@ describe('in-cycle compaction', () => {
       fixture: 'ts-failing-test',
       provider: worker,
       plan,
-      // No memory setting: rolling is the default.
-      config: { context: { clear_tool_results_at: 2_000, keep_tool_results: 2 } },
+      config: {
+        context: {
+          memory: 'rolling',
+          memory_condense_every: 7,
+          memory_keep_turns: 2,
+          clear_tool_results_at: 2_000,
+          keep_tool_results: 2,
+        },
+      },
     });
     await runBaseline(t.run);
     expect(await runOneCycle(t.run, 'M1.T01')).toMatchObject({ verdict: 'accept', done: true });

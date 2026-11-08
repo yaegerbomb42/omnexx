@@ -90,3 +90,17 @@
   - Enforced strict `tool_use` and `tool_result` pairing invariants and message 0 immutability in `applyPlan()`.
   - Refactored `src/agent/budget-guard.ts` to delegate to `ContextPlanner` while maintaining 100% backwards-compatible public signatures.
   - Verified with comprehensive test suite in `test/unit/agent/context-planner.test.ts` (11 tests) and passed the entire repository test suite (317 test files, 2,061 tests green). PR #393.
+- **2026-11-07 (Task 10: Claude Code/Cline Agent Harness Parity & Minimal VS Code UI Overhaul)**:
+  - Eliminated the aggressive 7-turn amnesia cadence in `src/agent/rolling-memory.ts` and `src/config/schema.ts` (`DEFAULT_CONDENSE_EVERY = 20`, `DEFAULT_KEEP_TURNS = 6`, `compact_keep_turns = 6`).
+  - Switched default `memory` mode from `'rolling'` to `'full'` (matching Claude Code and Cline full-context retention with token-threshold compaction and micro-pruning).
+  - Fixed `compactAt` in `src/core/cycle.ts` and `src/tui/code-chat.ts` to respect `config.context.compact_at` instead of being disabled by `Number.MAX_SAFE_INTEGER`.
+  - Overhauled VS Code extension styling (`vscode/media/chat.css`) for a minimal, custom-designed aesthetic: clean borderless typography, subtle rounded user message pills, soft vertical guide on assistant replies, sleek pill clusters for tool executions, and a modern floating composer input dock.
+  - Hardened tool argument parser (`src/providers/repair.ts`) with `escapeControlCharsInStrings` to handle literal unescaped newlines/tabs inside JSON string literals and resilient boundary extraction for surrounding conversational prose.
+  - Enhanced doom-loop ratchet precision in `src/agent/loop.ts` by keying errors on `toolName + targetPath` rather than varying raw input slices, preventing hallucinated edit retry loops from evading the 2-strike intervention.
+  - Tested on Nemotron models (`nvidia/nemotron-3-ultra-550b-a55b` via OpenRouter / NVIDIA NIM): verified that multi-turn reasoning and tool invocation pairs remain intact past turn 7 without premature truncation or context loss.
+- **2026-11-07 (Task 11: Frontier Claude Code Parity — Preamble Elimination, Parallel Batching & Token Efficiency)**:
+  - Enforced zero-speculation preambles in `src/agent/prompts.ts` (`WORKER_SYSTEM`, bumped to `omnexx-prompts-7`) and `src/tui/code-chat.ts` (`CHAT_SYSTEM`), cutting ~200-300 expensive output tokens per turn.
+  - Mandated parallel multi-tool exploration batches in Turn 1, eliminating serialized read/grep rounds.
+  - Enforced immediate self-termination once verification checks exit 0, eliminating lingering post-test turns.
+  - Tightened `WORKER_SYSTEM` phrasing to strictly adhere to the $\le$ 4,500 token budget for fresh first-call contexts (`test/unit/agent/first-call-budget.test.ts`).
+  - Tightened edit confirmation echo snippet from 20 lines to 10 lines (`ECHO_SNIPPET_LINES = 10`) in `src/tools/edit.ts`, halving edit feedback token footprint.

@@ -12,11 +12,48 @@ export interface RepairedCall {
   kind: RepairKind | undefined;
 }
 
+/** Escape literal unescaped control characters inside JSON double-quoted strings. */
+export function escapeControlCharsInStrings(jsonStr: string): string {
+  let inString = false;
+  let escaped = false;
+  let out = '';
+  for (const ch of jsonStr) {
+    if (ch === '"' && !escaped) {
+      inString = !inString;
+      out += ch;
+    } else if (ch === '\\' && inString) {
+      escaped = !escaped;
+      out += ch;
+    } else {
+      if (inString && !escaped) {
+        if (ch === '\n') out += '\\n';
+        else if (ch === '\r') out += '\\r';
+        else if (ch === '\t') out += '\\t';
+        else out += ch;
+      } else {
+        out += ch;
+      }
+      escaped = false;
+    }
+  }
+  return out;
+}
+
 /** Strip code fences, then fix trailing commas, single quotes and stringified JSON args. */
 export function fixJsonText(raw: string): string {
   let s = raw.trim();
-  const fence = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/m.exec(s);
+  const fence = /```(?:json)?\s*\n?([\s\S]*?)\n?```/.exec(s);
   if (fence?.[1] !== undefined) s = fence[1].trim();
+
+  // If surrounded by prose commentary, extract outer JSON object/array
+  if (!s.startsWith('{') && !s.startsWith('[')) {
+    const firstBrace = s.indexOf('{');
+    const lastBrace = s.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      s = s.slice(firstBrace, lastBrace + 1).trim();
+    }
+  }
+
   if (
     (s.startsWith("'") && s.endsWith("'")) ||
     (s.startsWith('"') && s.endsWith('"') && s.includes("'"))
@@ -28,6 +65,8 @@ export function fixJsonText(raw: string): string {
   s = s.replace(/'([^'\\\n]*?)'\s*:/g, '"$1":').replace(/:\s*'([^'\\\n]*?)'/g, ': "$1"');
   // Trailing commas before } or ].
   s = s.replace(/,\s*([}\]])/g, '$1');
+  // Escape raw newlines/tabs inside string literals
+  s = escapeControlCharsInStrings(s);
   return s;
 }
 

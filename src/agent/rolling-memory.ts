@@ -18,10 +18,10 @@ import type { Message } from '../providers/types.js';
 export const ROLLING_NOTE_HEADER = '# Memory (rolling)';
 /** Hard character ceiling for the rendered note (~1,500 tokens). */
 export const ROLLING_NOTE_CHAR_CAP = 6_000;
-/** Turns between condensations when `memory: rolling` (the 6–8 turn cadence). */
-export const DEFAULT_CONDENSE_EVERY = 7;
+/** Turns between condensations when `memory: rolling`. */
+export const DEFAULT_CONDENSE_EVERY = 20;
 /** Raw turns kept verbatim after the note. */
-export const DEFAULT_KEEP_TURNS = 2;
+export const DEFAULT_KEEP_TURNS = 6;
 
 const GOAL = '## Current goal';
 const ACTIVE = '## Active work (newest first)';

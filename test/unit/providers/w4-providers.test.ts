@@ -116,6 +116,8 @@ describe('discovery', () => {
 describe('tool-call repair', () => {
   it('fixes trailing commas, single quotes, fences and stringified JSON; coerces to schema', () => {
     expect(fixJsonText('```json\n{"a": 1,}\n```')).toBe('{"a": 1}');
+    expect(parseToolArgs('Here is the tool call:\n{"a": 1}').value).toEqual({ a: 1 });
+    expect(parseToolArgs('{"content": "line1\nline2"}').value).toEqual({ content: 'line1\nline2' });
     expect(parseToolArgs("{'a': 1,}").value).toEqual({ a: 1 });
     expect(parseToolArgs('"{\\"a\\": 2}"').value).toEqual({ a: 2 });
     const schema = z.strictObject({

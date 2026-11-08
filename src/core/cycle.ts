@@ -634,12 +634,7 @@ export async function stepAct(run: Run): Promise<void> {
         settings: {
           clearAt: run.config.context.clear_tool_results_at,
           keepToolResults: run.config.context.keep_tool_results,
-          // Rolling memory bounds the prompt by construction, so the token-threshold fold stays
-          // off while it is on; prune/clear/budget in manageContext still run.
-          compactAt:
-            run.config.context.memory === 'rolling'
-              ? Number.MAX_SAFE_INTEGER
-              : run.config.context.compact_at,
+          compactAt: run.config.context.compact_at,
           keepTurns: run.config.context.compact_keep_turns,
           ...(run.config.context.budget_tokens ? { budget: run.config.context.budget_tokens } : {}),
         },

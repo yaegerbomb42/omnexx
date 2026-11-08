@@ -25,7 +25,7 @@ function linesOf(text: string, needle: string): number[] {
 }
 
 export const WRITE_MAX_LINES = 250;
-export const ECHO_SNIPPET_LINES = 20;
+export const ECHO_SNIPPET_LINES = 10;
 
 const editSchema = z.strictObject({ old_str: z.string().min(1), new_str: z.string() });
 

@@ -167,13 +167,19 @@ const ARG_SYNONYMS: Record<string, string> = {
   line_end: 'end',
   end_line: 'end',
   to_line: 'end',
+  offset: 'start',
+  limit: 'end',
   query: 'pattern',
   regex: 'pattern',
   cmd: 'command',
+  script: 'command',
+  code: 'command',
   old_string: 'old_str',
   new_string: 'new_str',
   old_text: 'old_str',
   new_text: 'new_str',
+  old_content: 'old_str',
+  new_content: 'new_str',
   text: 'content',
 };
 
@@ -1301,9 +1307,11 @@ export async function runAgentLoop(
           if (typeof path === 'string') deps.doomLoopRatchet.recordFileModified(path);
         }
         if (isError) {
+          const path = (call.input as { path?: unknown }).path;
+          const contextKey = `${call.name}${typeof path === 'string' && path ? `::${path}` : ''}`;
           const intervention = await deps.doomLoopRatchet.recordToolFailure(
             call.name,
-            JSON.stringify(call.input).slice(0, 80),
+            contextKey,
             content,
           );
           if (intervention.action !== 'none' && intervention.message) {

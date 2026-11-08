@@ -332,20 +332,17 @@ export const contextSchema = z.strictObject({
   /** In-cycle: past this many context tokens, summarize older turns with the cheap model. */
   compact_at: z.number().int().positive().default(100_000),
   /** Recent assistant turns kept verbatim through a compaction. */
-  compact_keep_turns: z.number().int().positive().default(4),
+  compact_keep_turns: z.number().int().positive().default(6),
   /**
-   * Rolling memory condensation (the default): every `memory_condense_every` turns the agent
-   * rewrites its working memory into a compact note — current goal, active work, decisions,
-   * facts with file hashes, open threads, failed attempts — and keeps only `memory_keep_turns`
-   * turns raw, so the prompt stays flat over a long run. The raw transcript stays in
-   * logs/transcript.md for `recall`. `full` keeps the old behaviour: raw history until the
-   * token threshold folds it.
+   * Memory mode: 'full' (default, matching Claude Code and Cline) keeps conversation context
+   * intact with token-threshold driven compaction and micro-pruning. 'rolling' rewrites
+   * working memory into a note when long runs exceed turn limits.
    */
-  memory: z.enum(['rolling', 'full']).default('rolling'),
-  /** Turns between memory condensations when memory is rolling (6–8). */
-  memory_condense_every: z.number().int().min(2).max(20).default(7),
+  memory: z.enum(['rolling', 'full']).default('full'),
+  /** Turns between memory condensations when memory is rolling. */
+  memory_condense_every: z.number().int().min(2).max(50).default(20),
   /** Raw turns kept verbatim after the memory note when memory is rolling. */
-  memory_keep_turns: z.number().int().min(1).default(2),
+  memory_keep_turns: z.number().int().min(1).default(6),
   /**
    * Legacy (#229): serve rarely called read-only tools (remember, running_context, recall, outline,
    * read_symbol) through one `more_tools` tool. Superseded by `[tools] discovery = "lazy"` (the
