@@ -487,7 +487,7 @@ _Deploy epoch-based tree search over a Directed Acyclic Graph (DAG) with adaptiv
   - **Dependencies:** Step 7.3
   - **Acceptance:** Branches exhibiting repetitive error patterns or regressions are pruned within 2 turns, preserving compute.
 
-- [ ] **Step 7.5: Behavioral Signature Clustering (AlphaCode 2 Pattern)**
+- [x] **Step 7.5: Behavioral Signature Clustering (AlphaCode 2 Pattern)**
   - **Files:** `src/agent/search/clustering.ts`
   - **Action:** Run generated candidate patches against small suites of generated test inputs. Hash execution stdout/stderr vectors to establish behavioral signatures. Cluster semantically equivalent patches; select 1 representative patch per cluster for downstream verification.
   - **Dependencies:** Step 7.4
@@ -626,10 +626,10 @@ _Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extens
 | **Phase 4** | 3-Tier Model Cascade Router          |      6      |    6 / 6    |     ~70% Cost      |     N/A (Cost)      |         <$0.30 / Exploration Run          |
 | **Phase 5** | Differential TDR & Worktrees         |      6      |    6 / 6    |        ~15%        |   ~2.0 turns/task   |     Zero Regression Commits Accepted      |
 | **Phase 6** | Decoupled Issue-Resolution FSM       |      8      |    8 / 8    |        ~30%        |  Bounded (11 nom)   | Bounded Cost ($1.00 max) + Replayability  |
-| **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    4 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
+| **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    5 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
 | **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    6 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
 | **Phase 9** | VS Code Extension & UI System        |      6      |    5 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
-| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **66 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **67 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
 ---
 

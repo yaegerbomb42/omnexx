@@ -27,7 +27,9 @@ export type Cluster<T = unknown> = BehavioralCluster<T>;
 
 /** Hash a list of execution vectors into a stable behavioral signature token. */
 export function hashExecutionVectors(vectors: ExecutionVector[]): string {
-  const normalized = vectors.map((v) => `${v.exitCode ?? 0}\u0000${v.stdout}\u0000${v.stderr}`).join('\u0001');
+  const normalized = vectors
+    .map((v) => `${v.exitCode ?? 0}\u0000${v.stdout}\u0000${v.stderr}`)
+    .join('\u0001');
   return createHash('sha256').update(normalized).digest('hex');
 }
 
@@ -36,8 +38,8 @@ export function behavioralHash(vectors: ExecutionVector[]): string {
 }
 
 export function computeBehavioralSignature(candidate: BehavioralCandidate): string {
-  if (candidate.signature) return String(candidate.signature);
-  if (candidate.behavioralSignature) return String(candidate.behavioralSignature);
+  if (candidate.signature) return candidate.signature;
+  if (candidate.behavioralSignature) return candidate.behavioralSignature;
   const vectors = candidate.outputs ?? candidate.executionVectors ?? [];
   return hashExecutionVectors(vectors);
 }
