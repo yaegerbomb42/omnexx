@@ -43,6 +43,7 @@
     "test:fast": "vitest run --project unit --changed origin/main --passWithNoTests",
     "test:shard": "vitest run --project unit --project integration --project chaos",
     "bench:cache": "npx -y tsx bench/discovery/cache-sim.ts",
+    "bench:repomap": "npx -y tsx bench/repomap/run.ts",
     "bench:optimizer": "npx -y tsx bench/discovery/general-agent-bench.ts"
   },
   "keywords": [
@@ -74,6 +75,7 @@
   "devDependencies": {
     "@changesets/cli": "3.0.3",
     "@eslint/js": "10.0.1",
+    "@s-h-a-d-o-w/tree-sitter-wasms": "^1.0.5",
     "@trigger.dev/build": "^4.7.7",
     "@trigger.dev/sdk": "^4.8.1",
     "@types/mailparser": "^3.9.0",
@@ -91,6 +93,7 @@
     "smtp-server": "^3.19.18",
     "tsup": "8.5.1",
     "typescript-eslint": "8.71.0",
-    "vitest": "5.0.3"
+    "vitest": "5.0.3",
+    "web-tree-sitter": "^0.27.2"
   }
 }
