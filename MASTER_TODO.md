@@ -433,7 +433,7 @@ flowchart TD
   - **Dependencies:** Step 6.5, Step 5.3
   - **Acceptance:** 3 structurally distinct candidates generate in parallel; syntax-broken candidates are dropped before test execution.
 
-- [ ] **Step 6.7: Phase D Parallel Verification & Import-Path Sentinel**
+- [x] **Step 6.7: Phase D Parallel Verification & Import-Path Sentinel**
   - **Files:** `src/agent/fsm/phases/verify.ts`
   - **Action:** Execute test suites in parallel across candidate worktrees. Run Import-Path Sentinel (`python -c "import pkg; print(pkg.__file__)"`): verify package resolves inside the candidate worktree, not host editable install. Mark `ENV_ERROR` on path escape. Parse test results by test ID.
   - **Dependencies:** Step 6.6
