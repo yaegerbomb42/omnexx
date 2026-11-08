@@ -1,5 +1,6 @@
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { GitError } from '../errors.js';
 import { git } from './git.js';
 import { resolveRef } from './repo.js';
@@ -93,4 +94,103 @@ export async function removeWorktreeByPath(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export interface VerificationWorktreeOptions {
+  /** Commit to check out detached; defaults to the repository's current HEAD. */
+  baseSha?: string;
+  /**
+   * Root directory for transient verification worktrees. Defaults to `<repoRoot>/.worktrees`;
+   * pass a temp dir to keep them entirely outside the repo. Worktrees are never symlinked
+   * (notably `node_modules`), so a tool run inside one cannot cross-resolve the host tree.
+   */
+  root?: string;
+}
+
+export interface VerificationWorktree {
+  /** Absolute path to the detached worktree checkout. */
+  worktreePath: string;
+  /**
+   * Apply a candidate unified patch diff inside the worktree with `git apply --whitespace=fix`.
+   * Returns true when it applied cleanly; false (without touching the primary checkout) otherwise.
+   */
+  applyPatch: (diff: string) => Promise<boolean>;
+  /** Idempotent, defensive removal of the worktree and its git metadata. */
+  cleanup: () => Promise<void>;
+}
+
+/**
+ * Create a transient, detached verification worktree (Step 5.3).
+ *
+ * Unlike the run-scoped worktrees above, this is a throwaway checkout used to evaluate a patch in
+ * isolation (e.g. a speculative verification diff) without touching the primary working tree, HEAD,
+ * or index. The worktree is created via `git worktree add --detach` at `baseSha` (or the repo
+ * HEAD), and `.worktrees/` is added to `.git/info/exclude` so it never shows up as untracked.
+ */
+export async function createVerificationWorktree(
+  repoRoot: string,
+  options: VerificationWorktreeOptions = {},
+): Promise<VerificationWorktree> {
+  const baseSha = await resolveRef(repoRoot, options.baseSha ?? 'HEAD');
+  const root = options.root ?? join(repoRoot, '.worktrees');
+  await mkdir(root, { recursive: true });
+  if (isInside(root, repoRoot)) {
+    await ensureIgnored(repoRoot, relative(repoRoot, root));
+  }
+
+  const name = `verify-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const worktreePath = join(root, name);
+  const created = await git(repoRoot, ['worktree', 'add', '--detach', worktreePath, baseSha], {
+    allowFailure: true,
+  });
+  if (created.exitCode !== 0) {
+    throw new GitError(
+      `cannot create verification worktree ${name}: ${created.stderr.trim() || created.stdout.trim()}`,
+    );
+  }
+
+  let cleaned = false;
+  const applyPatch = async (diff: string): Promise<boolean> => {
+    if (cleaned) return false;
+    const applied = await git(worktreePath, ['apply', '--whitespace=fix', '-'], {
+      input: diff,
+      allowFailure: true,
+    });
+    return applied.exitCode === 0;
+  };
+  const cleanup = async (): Promise<void> => {
+    if (cleaned) return;
+    cleaned = true;
+    await git(repoRoot, ['worktree', 'remove', '--force', worktreePath], {
+      allowFailure: true,
+    });
+    await git(repoRoot, ['worktree', 'prune'], { allowFailure: true });
+    // Unlink any residual artifacts the remove may have left behind.
+    await rm(worktreePath, { recursive: true, force: true }).catch(() => undefined);
+  };
+
+  return { worktreePath, applyPatch, cleanup };
+}
+
+function isInside(candidate: string, parent: string): boolean {
+  const rel = relative(resolve(parent), resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** Ensure `.git/info/exclude` ignores a directory (relative to the repo root). */
+async function ensureIgnored(repoRoot: string, relDir: string): Promise<void> {
+  const infoDir = join(repoRoot, '.git', 'info');
+  const excludePath = join(infoDir, 'exclude');
+  let content = '';
+  try {
+    content = await readFile(excludePath, 'utf8');
+  } catch {
+    // Absent exclude file: create it.
+  }
+  const line = `${relDir.replace(/\\/g, '/')}/`;
+  if (content.split('\n').some((l) => l.trim() === line)) return;
+  const next =
+    content === '' || content.endsWith('\n') ? `${content}${line}\n` : `${content}\n${line}\n`;
+  await mkdir(infoDir, { recursive: true });
+  await writeFile(excludePath, next);
 }
