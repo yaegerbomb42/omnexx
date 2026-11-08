@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
-import { afterEdit } from '../tools/post-edit.js';
+import { afterEdit, onHost } from '../tools/post-edit.js';
 import { runAutofix } from './autofix.js';
 import { formatSource } from './formatters.js';
 import type { Diagnostic, PreflightRequest, PreflightResult } from './preflight-types.js';
@@ -63,36 +63,53 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
 
     const runAsync = async (): Promise<void> => {
       try {
-        // 1. Format in memory (never writes; the formatter decides what counts as formatted).
         let workingContent = request.after;
         let formatted = false;
-        const fmt = await formatSource(request.root, request.file, workingContent);
-        if (fmt.formatted && fmt.content !== workingContent) {
-          workingContent = fmt.content;
-          formatted = true;
-        }
+        let tailNote = '';
 
-        // 2. Auto-fix; persist fixes to disk so diagnostics see the clean content.
-        let fixedCount = 0;
-        let rulesFixed: string[] = [];
-        const fix = await runAutofix(request.root, request.file, workingContent);
-        if (fix.fixed && fix.content !== workingContent) {
-          workingContent = fix.content;
-          fixedCount = fix.rulesFixed.length;
-          rulesFixed = fix.rulesFixed;
+        // 1. Format the in-memory post-edit content
+        if (!request.ctx || onHost(request.ctx)) {
           try {
-            await writeFile(absolutePath(request.root, request.file), workingContent, 'utf8');
+            const fmt = await formatSource(request.root, request.file, workingContent);
+            if (fmt.formatted && fmt.content !== workingContent) {
+              workingContent = fmt.content;
+              formatted = true;
+              tailNote = ` Formatted with ${fmt.toolUsed ?? 'formatter'}.`;
+            }
           } catch {
-            // A failed disk write never fails the preflight; diagnostics still run on the buffer.
+            // Formatting is best effort
           }
         }
 
-        // 3. Diagnostic verification against the clean, formatted code.
-        let tailNote = '';
+        // 2. In-process ESLint auto-fixer pass
+        let fixedCount = 0;
+        let rulesFixed: string[] = [];
+        try {
+          const fix = await runAutofix(request.root, request.file, workingContent);
+          if (fix.fixed && fix.content !== workingContent) {
+            workingContent = fix.content;
+            fixedCount = fix.rulesFixed.length;
+            rulesFixed = fix.rulesFixed;
+          }
+        } catch {
+          // Autofix is best effort
+        }
+
+        // Persist clean code to disk if formatting or autofix modified it
+        if (formatted || fixedCount > 0) {
+          try {
+            await writeFile(absolutePath(request.root, request.file), workingContent, 'utf8');
+          } catch {
+            // Ignore disk write errors
+          }
+        }
+
+        // 3. Diagnostic verification against clean code (skipping post-edit format since it already ran)
         if (request.ctx) {
-          tailNote = await afterEdit(request.ctx, request.file, request.before, {
+          tailNote += await afterEdit(request.ctx, request.file, request.before, {
             diagTimeoutMs: 3_000,
             formatTimeoutMs: 1_000,
+            skipFormat: true,
           });
         }
 
