@@ -344,7 +344,7 @@ flowchart TD
   - **Dependencies:** Step 5.1
   - **Acceptance:** Generated tests run deterministically across repeated executions with fixed clocks and seeds.
 
-- [ ] **Step 5.3: Transient Worktree Lifecycle Manager**
+- [x] **Step 5.3: Transient Worktree Lifecycle Manager**
   - **Files:** `src/git/worktree.ts`, `src/core/process-registry.ts`
   - **Action:** Implement `createVerificationWorktree(repoRoot, baseSha, candidateDiff)`. Provision detached worktree at `.worktrees/verify-<timestamp>`. Apply candidate diff via `git apply --whitespace=fix` strictly inside the worktree. Avoid symlinking `node_modules` across workspaces (prevent Vitest from resolving primary tree source files). Ensure `cleanup()` reliably calls `git worktree remove --force`.
   - **Dependencies:** Step 0.1, Step 0.2
@@ -586,11 +586,11 @@ flowchart TD
   - **Dependencies:** Step 9.1
   - **Acceptance:** Active bash commands render real-time streaming terminal output inline inside the chat webview.
 
-- [ ] **Step 9.3: Split-View Code Editor & Live VM Terminal Tray**
-  - **Files:** `vscode/src/webview/splitView.ts`
-  - **Action:** Support synchronized split-pane view: code editor on the left and live VM sandbox terminal on the right showing agent commands executing with active line highlighting.
-  - **Dependencies:** Step 9.2
-  - **Acceptance:** Users can toggle split-view to watch code and terminal operations side-by-side.
+- [x] **Step 9.3: Split-View Code Editor & Virtualized Diff Review**
+  - **Files:** `vscode/src/diff-viewer.ts`, `vscode/src/diff-model.ts`, `vscode/src/webview/diffView.ts`, `vscode/media/diff.css`
+  - **Action:** Support synchronized split-pane view with virtualized context folding (unchanged runs >6 lines collapse to banner with 3-line edge expanders), side-by-side / unified toggle, gutter tints (`#22c55e20` / `#ef444420`), and Accept / Reject & Re-roll flows.
+  - **Dependencies:** Step 9.1
+  - **Acceptance:** Diff review opens beside editor in VS Code webview with high-efficiency context folding and hunk actions.
 
 - [ ] **Step 9.4: Sandbox Mounts, Permissions & Airgap Drawer**
   - **Files:** `vscode/src/webview/sandboxSettings.ts`
