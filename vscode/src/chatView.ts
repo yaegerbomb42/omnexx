@@ -498,6 +498,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const settingsCss = webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, 'media', 'settings.css'),
     );
+    const sandboxCss = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'sandbox.css'),
+    );
     const js = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'out', 'chat.js'));
     const xtermCss = webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, 'out', 'xterm.css'),
@@ -523,6 +526,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 <link rel="stylesheet" href="${tokensCss.toString()}">
 <link rel="stylesheet" href="${css.toString()}">
 <link rel="stylesheet" href="${settingsCss.toString()}">
+<link rel="stylesheet" href="${sandboxCss.toString()}">
 <link rel="stylesheet" href="${xtermCss.toString()}">
 <title>omnexx</title>
 </head>
@@ -603,6 +607,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     <span class="ask-keys">⌘/Ctrl+Enter allow · Esc deny</span>
   </div>
 </section>
+<div id="sandbox-scrubber" class="sandbox-scrubber" hidden aria-label="Sandbox checkpoint timeline">
+  <span class="sb-scrub-label">Timeline</span>
+  <div class="sb-timeline">
+    <div class="sb-timeline-row">
+      <span id="sb-checkpoint-tag" class="sb-checkpoint-tag">t_0</span>
+      <input id="sb-range" class="sb-range" type="range" min="0" max="0" value="0" step="1" aria-label="Checkpoint timeline scrubber">
+      <button id="sb-rollback" class="sb-rollback" type="button" disabled>Rollback VM &amp; Git State</button>
+    </div>
+    <div id="sb-checkpoint-meta" class="sb-checkpoint-meta">No checkpoints</div>
+    <div id="sb-ticks" class="sb-ticks"><span>t_0</span><span>t_0</span></div>
+  </div>
+  <span id="sb-scrub-status" class="sb-status" aria-live="polite"></span>
+</div>
 <footer class="composer">
   <div id="suggest" class="suggest" hidden role="listbox" aria-label="Suggestions"></div>
   <div id="statusline" class="statusline" role="status" aria-label="Session status">
@@ -617,6 +634,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     <button id="status-daemon" class="status-item as-button" data-action="toggleDaemon" title="Click to start/stop 24/7 Autonomous Daemon">⚡ 24/7 Off</button>
     <span class="sep" aria-hidden="true">·</span>
     <button id="status-ctx" class="status-item as-button" data-action="inspect" title="Context in use; click to see, edit or delete what the model gets">ctx —</button>
+    <span class="sep" aria-hidden="true">·</span>
+    <button id="sb-open-settings" class="status-item as-button" data-action="open-sandbox-settings" title="Sandbox: mounts, env masks, airgap, and checkpoint timeline">Sandbox</button>
     <span class="sep" aria-hidden="true">·</span>
     <button id="status-settings" class="status-item as-button" data-action="settings" title="Settings (Click to configure models, providers & autonomous)">⚙️ Settings</button>
   </div>
@@ -642,6 +661,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     <div id="ctx-parts" class="ctx-parts"></div>
   </div>
 </footer>
+<div id="sandbox-drawer-backdrop" class="sandbox-drawer-backdrop" hidden></div>
+<aside id="sandbox-drawer" class="sandbox-drawer" hidden aria-label="Sandbox settings" aria-hidden="true">
+  <div class="sb-drawer-head">
+    <h3>Sandbox</h3>
+    <button id="sb-settings-close" class="icon small" type="button" title="Close sandbox settings" aria-label="Close sandbox settings">✕</button>
+  </div>
+  <div class="sb-drawer-body">
+    <section class="sb-section" aria-labelledby="sb-mounts-title">
+      <h4 id="sb-mounts-title" class="sb-section-title">Mounted directories</h4>
+      <p class="sb-section-hint">Control read-only vs read-write access for workspace mounts.</p>
+      <div id="sb-mounts"></div>
+    </section>
+    <section class="sb-section" aria-labelledby="sb-env-title">
+      <h4 id="sb-env-title" class="sb-section-title">Environment variable masks</h4>
+      <p class="sb-section-hint">Masked variables are hidden from the sandbox. Values are never displayed.</p>
+      <div id="sb-env"></div>
+    </section>
+    <section class="sb-section" aria-labelledby="sb-airgap-title">
+      <h4 id="sb-airgap-title" class="sb-section-title">Network</h4>
+      <div id="sb-airgap"></div>
+    </section>
+    <div id="sb-settings-status" class="sb-status" aria-live="polite"></div>
+  </div>
+</aside>
 <script nonce="${nonce}" src="${js.toString()}"></script>
 <script nonce="${nonce}" src="${xtermJs.toString()}"></script>
 <script nonce="${nonce}" src="${terminalJs.toString()}"></script>

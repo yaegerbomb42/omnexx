@@ -45,4 +45,10 @@ export const FORWARD: ReadonlySet<string> = new Set([
   'agentSettings',
   'setAgentSettings',
   'autoCalibrate',
+  // Sandbox (Phase 9.4 / 9.5): settings, airgap/mount/env toggles, and checkpoint rollback.
+  'sandboxRequestState',
+  'sandboxSetMount',
+  'sandboxSetEnvMask',
+  'sandboxSetAirgap',
+  'sandboxRollback',
 ]);

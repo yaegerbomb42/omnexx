@@ -45,6 +45,8 @@ import * as domain from './domain.js';
 import * as inspector from './inspector.js';
 import * as modelPicker from './modelPicker.js';
 import * as posture from './posture.js';
+import * as sandboxSettings from './sandboxSettings.js';
+import * as sandboxScrubber from './sandboxScrubber.js';
 import type { KernelSnapshot } from './kernelObserve.js';
 import * as settings from './settings.js';
 import * as stats from './stats.js';
@@ -118,6 +120,13 @@ type Incoming =
   | ({ type: 'browserFrame' } & browserCockpit.BrowserFrameMsg)
   | ({ type: 'browserDiagnostics' } & browserCockpit.BrowserDiagnosticsMsg)
   | ({ type: 'browserVisual' } & browserCockpit.BrowserVisualMsg)
+  | ({
+      type:
+        | 'sandboxState'
+        | 'sandboxCheckpoints'
+        | 'sandboxRollbackResult'
+        | 'sandboxError';
+    } & Record<string, unknown>)
   | { type: 'ui'; action: string }
   | { type: 'files'; items: string[] }
   | { type: 'insert'; text: string }
@@ -897,6 +906,16 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     browserCockpit.drawVisual(m);
     return;
   }
+  if (
+    m.type === 'sandboxState' ||
+    m.type === 'sandboxCheckpoints' ||
+    m.type === 'sandboxRollbackResult' ||
+    m.type === 'sandboxError'
+  ) {
+    sandboxSettings.onSandboxSettingsMessage(m);
+    sandboxScrubber.onSandboxScrubberMessage(m);
+    return;
+  }
   if (m.type === 'models')
     modelPicker.setModels(
       (m.items as modelPicker.ModelItem[] | undefined) ?? [],
@@ -1121,6 +1140,8 @@ function runAction(action: string, target: Element | null): void {
     inspector.close();
     if (settings.isOpen()) settings.close();
     else settings.open(post);
+  } else if (action === 'open-sandbox-settings') {
+    sandboxSettings.toggleSandboxSettings();
   } else if (action) post({ type: action });
 }
 
@@ -1200,9 +1221,12 @@ inspector.wire(post, () => {
   contextPage.open(post);
 });
 browserCockpit.wireCockpit();
+sandboxSettings.wireSandboxSettings(post);
+sandboxScrubber.wireSandboxScrubber(post);
 modelPicker.wire(() => {
   settings.open(post);
 });
+post({ type: 'sandboxRequestState' });
 setInterval(() => {
   drawUptime();
   const eta = document.getElementById('eta');
