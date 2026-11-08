@@ -205,7 +205,7 @@ flowchart TD
 
 *Overhaul `src/agent/loop.ts` to support wave-pipelined tool concurrency, mid-turn steering interruption, micro-amortized compaction, and speculative branch rollback.*
 
-- [ ] **Step 3.1: Tool Concurrency Classification & Wave Planner**
+- [x] **Step 3.1: Tool Concurrency Classification & Wave Planner**
   - **Files:** `src/agent/runtime/tool-scheduler.ts`, `src/agent/loop.ts`
   - **Action:**
     - Classify tools: `READ_PARALLEL` (read_file, search, grep, glob, list_dir, view_symbol), `MUTATE_SERIAL` (write_file, edit_file), `RISKY_CHECKPOINT` (bash, multi_edit, delete_file).
@@ -214,7 +214,7 @@ flowchart TD
   - **Dependencies:** Phase 1, Phase 2
   - **Acceptance:** A turn emitting 4 `read_file` calls and 1 `write_file` call batches the 4 reads into wave 1 and runs the write in wave 2.
 
-- [ ] **Step 3.2: Concurrent Tool Execution with Deterministic Result Ordering**
+- [x] **Step 3.2: Concurrent Tool Execution with Deterministic Result Ordering**
   - **Files:** `src/agent/runtime/tool-scheduler.ts`
   - **Action:**
     - Execute parallel read batches via `Promise.allSettled()` with a concurrency limiter (`maxConcurrency: 4`).
@@ -223,7 +223,7 @@ flowchart TD
   - **Dependencies:** Step 3.1
   - **Acceptance:** Turn execution time for multiple reads scales with $O(\max(t_i))$ rather than $O(\sum t_i)$, while message history retains original call order.
 
-- [ ] **Step 3.3: Decoupled Mid-Turn Interrupt Bus (`TurnInterruptBus`)**
+- [x] **Step 3.3: Decoupled Mid-Turn Interrupt Bus (`TurnInterruptBus`)**
   - **Files:** `src/agent/runtime/interrupt-bus.ts`, `src/agent/loop.ts`
   - **Action:**
     - Create `TurnInterruptBus`:
@@ -233,7 +233,7 @@ flowchart TD
   - **Dependencies:** Step 3.2
   - **Acceptance:** Triggering steering during a slow tool aborts that tool immediately and proceeds to the next turn with steering context.
 
-- [ ] **Step 3.4: Provider Invariant Pairing on Interrupted Batches**
+- [x] **Step 3.4: Provider Invariant Pairing on Interrupted Batches**
   - **Files:** `src/agent/loop.ts`, `src/agent/runtime/interrupt-bus.ts`
   - **Action:** If an in-flight tool wave is interrupted, preserve all settled tool results. For unstarted or aborted `tool_use` blocks, synthesize deterministic `[Tool interrupted mid-flight by steering signal]` envelopes. Never emit orphaned `tool_use` blocks.
   - **Dependencies:** Step 3.3
