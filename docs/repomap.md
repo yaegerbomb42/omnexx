@@ -328,19 +328,33 @@ fraction of the tokens). The omnexx map + slice pair is the same idea wired into
 
 ## 10. Rollout
 
-1. **Land the subsystem** (this change): `src/core/repomap/`, tests, benchmark, this doc. No
-   behavior change to the agent loop.
-2. **Flag-gated slot swap** (`REPOMAP_ENABLE=1`): replace the `codemap` string fed into
-   `CycleInputs` with `buildRepoMap(...).text`; keep `renderCodemap` as the fallback on any
-   extractor failure. KV-cache shape unchanged (same slot, same ≤1k tokens, byte-stable per
-   milestone). Observe `cycle.context`/`turn` token telemetry and rejection rate.
-3. **Failure-path zoom**: on rejection/gate failure, inject `sliceContext(callers, maxHops 2)`
-   into the task-evidence block (volatile message). Budget-capped at ~1.5k tokens.
+1. **Land the subsystem** ✅ shipped: `src/core/repomap/`, tests, benchmark, this doc.
+2. **Flag-gated slot swap** ✅ shipped (`REPOMAP_ENABLE=1`, or `true`/`on`; default off). The
+   `codemap` string fed into `CycleInputs` is then the ranked map instead of the unranked
+   outline. Implementation (`src/core/repomap-slot.ts`): the map is built at run start
+   (`initCodemap`) and at milestone boundaries (`settleMilestones`) and persisted as
+   `repomap.txt` in the run dir; `loadCodemap` reads that file (building it once if missing)
+   and falls back to `renderCodemap` on any failure — the codemap path is untouched when the
+   flag is unset. KV-cache contract preserved: the prefix is rebuilt only at the same
+   boundaries as the codemap, so it stays byte-identical between milestones. Events:
+   `repomap.built` (tokens/files/symbols/engine), `repomap.error` (message; swallowed).
+   Not yet covered: the planner's scope view (`src/agent/scopes.ts`) still renders the
+   codemap — the flag swaps the worker cycle slot only.
+3. **Failure-path zoom** ✅ shipped behind the same flag. When the newest evidence carries a
+   parseable V8/Python stack trace, `failureZoomEvidence` renders the dependent call-path
+   spans (`sliceContext`, callers, maxHops 2, ≤1,200 tokens) as one extra item in the volatile
+   per-cycle evidence — never persisted to the plan, never in the cached prefix, redacted
+   like any other snippet. Emits `repomap.failure_zoom`. Example cost: ~800–1,300 tokens on
+   the corpus. When there is no stack trace (most cycles), it is a no-op.
 4. **Per-model diff adapter** per §9; measure edit-apply failure rate vs the search-replace
    baseline before defaulting anything.
-5. Known limits to track: hub-dilution long-tail (consider milestone-scoped pins from the plan),
-   tree-sitter WASM memory under very large monorepos (mitigate with `subdir` + milestone-scoped
-   rebuilds), Go/Python query gaps vs the TS path.
+5. **Telemetry to watch** once dogfooded: `cycle.context`/`turn` token classes,
+   `repomap.built` tokens vs the codemap's 699, rejection rate and task retries per run,
+   prefix cache hit share across a milestone (`cacheReadShare`). Adoption bar: no increase in
+   rejections at equal wall-clock, prefix cache hits unchanged vs codemap baseline.
+6. Known limits to track: hub-dilution long-tail (consider milestone-scoped pins from the
+   plan), tree-sitter WASM memory under very large monorepos (mitigate with `subdir` +
+   milestone-scoped rebuilds), Go/Python query gaps vs the TS path.
 
 ## Appendix A — defaults
 

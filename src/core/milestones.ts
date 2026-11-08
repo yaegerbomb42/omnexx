@@ -8,6 +8,7 @@ import { noteSchema, renderNotes, type Note } from './notes.js';
 import { writeWalkthrough } from './walkthrough.js';
 import { childrenOf, milestonesAwaitingCheck, type PlanNode } from './plan.js';
 import type { Run } from './run.js';
+import { refreshRunRepoMap } from './repomap-slot.js';
 import { renderCodemap } from '../agent/codemap.js';
 
 export const checkpointTag = (runId: string, milestoneId: string): string =>
@@ -70,6 +71,7 @@ export async function settleMilestones(run: Run): Promise<PlanNode[]> {
       tasks: childrenOf(plan, m.id).length,
     });
     await consolidateNotes(run);
+    await refreshRunRepoMap(run);
     await writeWalkthrough(run, m).catch((err: unknown) => {
       run.events.emit('walkthrough.failed', { milestone: m.id, error: (err as Error).message });
     });
@@ -158,9 +160,13 @@ export async function initCodemap(run: Run, opts: { describe?: boolean } = {}): 
   const text = await readTextOr(run.store.file('codemap.json'), '');
   const map = text ? (JSON.parse(text) as Codemap) : await buildCodemap(run.worktree);
   const missing = describe ? map.entries.filter((e) => !e.purpose).map((e) => e.path) : [];
-  if (text && !missing.length) return;
+  if (text && !missing.length) {
+    await refreshRunRepoMap(run);
+    return;
+  }
   const purposes = missing.length ? await describeFiles(run, map, missing) : {};
   await saveCodemap(run, setPurposes(map, purposes));
+  await refreshRunRepoMap(run);
 }
 
 /** After an accepted commit: update only the files it touched; describe only new/changed ones. */

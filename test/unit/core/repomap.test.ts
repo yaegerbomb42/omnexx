@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, beforeAll } from 'vitest';
+import { afterEach, describe, expect, it, beforeAll } from 'vitest';
 import { BuiltinExtractor } from '../../../src/core/repomap/builtin.js';
 import { buildRepoGraph } from '../../../src/core/repomap/graph.js';
 import { buildRepoMap } from '../../../src/core/repomap/index.js';
@@ -11,6 +11,8 @@ import { collapseSignature } from '../../../src/core/repomap/signature.js';
 import { parseStackTrace, sliceContext } from '../../../src/core/repomap/slice.js';
 import { TreeSitterExtractor } from '../../../src/core/repomap/tree-sitter.js';
 import type { FileExtraction, RepoTag } from '../../../src/core/repomap/types.js';
+import type { Run } from '../../../src/core/run.js';
+import { estimateTokens } from '../../../src/core/tokens.js';
 
 const TS_FIXTURE = `export function chargeCard(amount: number, currency: string): Promise<Receipt> {
   const tax = computeTax(amount);
@@ -466,5 +468,70 @@ describe('buildRepoMap (temp dir, no git)', () => {
     expect(map.index.files).toContain('src/a.ts');
     expect(map.seedCount).toBe(1);
     expect(map.tokens).toBeLessThanOrEqual(512);
+  });
+});
+
+describe('repomap-slot wiring (REPOMAP_ENABLE)', () => {
+  const prevFlag = process.env.REPOMAP_ENABLE;
+  afterEach(() => {
+    if (prevFlag === undefined) delete process.env.REPOMAP_ENABLE;
+    else process.env.REPOMAP_ENABLE = prevFlag;
+  });
+
+  it('parses the flag conservatively', async () => {
+    const { repoMapEnabled } = await import('../../../src/core/repomap-slot.js');
+    expect(repoMapEnabled({})).toBe(false);
+    expect(repoMapEnabled({ REPOMAP_ENABLE: '0' })).toBe(false);
+    expect(repoMapEnabled({ REPOMAP_ENABLE: 'yes' })).toBe(false);
+    expect(repoMapEnabled({ REPOMAP_ENABLE: '1' })).toBe(true);
+    expect(repoMapEnabled({ REPOMAP_ENABLE: 'TRUE' })).toBe(true);
+    expect(repoMapEnabled({ REPOMAP_ENABLE: 'on' })).toBe(true);
+  });
+
+  it('failureZoomEvidence is inert when the flag is off, even with a stack trace', async () => {
+    delete process.env.REPOMAP_ENABLE;
+    const { failureZoomEvidence } = await import('../../../src/core/repomap-slot.js');
+    const emitted: string[] = [];
+    const stub = {
+      worktree: '/nonexistent',
+      events: { emit: (t: string) => emitted.push(t) },
+      redactor: { text: (s: string) => s },
+    } as unknown as Run;
+    const out = await failureZoomEvidence(stub, [
+      'Error: boom\n    at <anonymous> (src/core/x.ts:1:1)',
+    ]);
+    expect(out).toBeUndefined();
+    expect(emitted).toHaveLength(0);
+  });
+
+  it('failureZoomEvidence renders the caller path around a failing frame', async () => {
+    process.env.REPOMAP_ENABLE = '1';
+    const dir = mkdtempSync(join(tmpdir(), 'omnexx-zoom-'));
+    writeFileSync(
+      join(dir, 'a.ts'),
+      "import { targetFn } from './b.js';\nexport function caller(): number {\n  return targetFn(41) + 1;\n}\n",
+    );
+    writeFileSync(
+      join(dir, 'b.ts'),
+      "export function targetFn(x: number): number {\n  if (x < 0) throw new Error('negative');\n  return x;\n}\n",
+    );
+    const { failureZoomEvidence } = await import('../../../src/core/repomap-slot.js');
+    const events: string[] = [];
+    const stub = {
+      worktree: dir,
+      events: { emit: (t: string) => events.push(t) },
+      redactor: { text: (s: string) => s },
+    } as unknown as Run;
+    const stack = `Error: negative\n    at targetFn (${dir}/b.ts:2:21)\n    at caller (${dir}/a.ts:3:10)`;
+    const zoom = await failureZoomEvidence(stub, [
+      'some earlier evidence',
+      `Check failed\n${stack}`,
+    ]);
+    expect(zoom).toBeDefined();
+    expect(zoom).toContain('call-path');
+    expect(zoom).toContain('b.ts');
+    expect(zoom).toContain('a.ts'); // caller pulled in, not whole files
+    expect(estimateTokens(zoom ?? '')).toBeLessThanOrEqual(1300);
+    expect(events).toContain('repomap.failure_zoom');
   });
 });
