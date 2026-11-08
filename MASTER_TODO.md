@@ -402,7 +402,7 @@ flowchart TD
   - **Dependencies:** Step 6.2
   - **Acceptance:** Malformed model responses are repaired within 2 turns or safely escalated.
 
-- [ ] **Step 6.4: Phase A Hierarchical Localization & Bounded Exploration (A4)**
+- [x] **Step 6.4: Phase A Hierarchical Localization & Bounded Exploration (A4)**
   - **Files:** `src/agent/fsm/phases/localize.ts`
   - **Action:**
     - A1: File-level ranking using key terms and call-graph skeletons (cheap model).
