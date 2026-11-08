@@ -136,6 +136,29 @@ export function lastStableIndex(system: readonly SystemBlock[]): number {
 }
 
 /**
+ * Recursively sort JSON object keys to guarantee deterministic byte serialization.
+ */
+export function sortJsonKeys(val: unknown): unknown {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => sortJsonKeys(item));
+  }
+  const obj = val as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    sorted[key] = sortJsonKeys(obj[key]);
+  }
+  return sorted;
+}
+
+/**
+ * Deterministically serialize any object/array to JSON with sorted keys.
+ */
+export function stableJsonStringify(val: unknown): string {
+  return JSON.stringify(sortJsonKeys(val));
+}
+
+/**
  * A stable hash of a request's cacheable prefix: the system blocks and the tool schemas,
  * in the order they are sent. Two requests with the same prefix hash read the same cache.
  */
@@ -145,8 +168,9 @@ export function prefixHash(req: {
 }): string {
   const hash = createHash('sha256');
   for (const b of stableBlocks(req.system)) hash.update(`system:${b.text}\n`);
-  for (const t of req.tools)
-    hash.update(`tool:${t.name}:${t.description}:${JSON.stringify(t.inputSchema)}\n`);
+  const sortedTools = [...req.tools].sort((a, b) => a.name.localeCompare(b.name));
+  for (const t of sortedTools)
+    hash.update(`tool:${t.name}:${t.description}:${stableJsonStringify(t.inputSchema)}\n`);
   return hash.digest('hex');
 }
 

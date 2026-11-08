@@ -1,6 +1,7 @@
 import { ProviderError } from '../errors.js';
 import { authHeaders, type EndpointAuth } from './auth-headers.js';
 import { openaiReasoning } from './turn-effort.js';
+import { sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
 import type {
   CompletionRequest,
   CompletionResponse,
@@ -271,10 +272,16 @@ export class OpenAICompatProvider implements Provider {
         : { max_tokens: req.maxTokens }),
       ...(req.tools.length
         ? {
-            tools: req.tools.map((t) => ({
-              type: 'function',
-              function: { name: t.name, description: t.description, parameters: t.inputSchema },
-            })),
+            tools: [...req.tools]
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map((t) => ({
+                type: 'function',
+                function: {
+                  name: t.name,
+                  description: t.description,
+                  parameters: sortJsonKeys(t.inputSchema) as Record<string, unknown>,
+                },
+              })),
           }
         : {}),
       ...(req.toolChoice?.type === 'tool'
@@ -308,7 +315,7 @@ export class OpenAICompatProvider implements Provider {
             'content-type': 'application/json',
             ...authHeaders(this.opts.apiKey, this.opts.auth, this.opts.headers),
           },
-          body: JSON.stringify(body),
+          body: stableJsonStringify(body),
           signal: AbortSignal.any(signals),
         },
       );
