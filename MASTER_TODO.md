@@ -421,7 +421,7 @@ flowchart TD
   - **Dependencies:** Step 6.4, Step 5.5
   - **Acceptance:** Only reliable reproduction tests are admitted to rank candidate patches.
 
-- [ ] **Step 6.6: Phase C Candidate Synthesis with Constructive Diversity (N=3)**
+- [x] **Step 6.6: Phase C Candidate Synthesis with Constructive Diversity (N=3)**
   - **Files:** `src/agent/fsm/phases/synthesize.ts`
   - **Action:** Enforce diverse generation across 3 candidates:
     - $c_0$: Location L1, Hypothesis H1, $T=0.0$, worker model, direct fix.
