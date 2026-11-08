@@ -11,6 +11,7 @@ bench/results/
 .env
 .env.local
 src/.*_bak/
+stub-preflight-fmt.css
 
 # Generated evolution candidates; only best.ts.txt (raw region, not compiled) is kept.
 bench/evolve-prune/candidates/*
