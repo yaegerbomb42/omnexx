@@ -33,4 +33,19 @@ describe('runPreflight hub', () => {
     const res = await runPreflight(req);
     expect(res.status).toBe('skipped');
   });
+
+  it('correctly sets operation and passes through preflight result', async () => {
+    const req: PreflightRequest = {
+      root: '/fake/root',
+      file: 'src/app.ts',
+      before: 'export function a() {}',
+      after: 'export function a() { return 1; }',
+      operation: 'multi_edit',
+    };
+
+    const res = await runPreflight(req);
+    expect(res.status).toBe('clean');
+    expect(res.formatted).toBe(false);
+    expect(res.fixed).toBe(0);
+  });
 });

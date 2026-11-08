@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { locateRange } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { recordEdit } from './edit.js';
-import { afterEdit, preWriteSyntaxCheck } from './post-edit.js';
+import { runPreflight } from '../verify/preflight.js';
+import { preWriteSyntaxCheck } from './post-edit.js';
 import { fail, ok, resolvePath, type Tool } from './types.js';
 
 const schema = z.strictObject({
@@ -72,7 +73,15 @@ export const replaceLinesTool: Tool<typeof schema> = {
     await writeFile(abs, newText);
     recordEdit(ctx, abs);
     const moved = at.moved ? `; the lines had moved, applied at ${at.start}-${at.end}` : '';
-    const tail = await afterEdit(ctx, abs, text);
+    const preflightRes = await runPreflight({
+      root: ctx.jail.root,
+      file: abs,
+      before: text,
+      after: newText,
+      operation: 'replace_lines',
+      ctx,
+    });
+    const tail = preflightRes.tailNote ?? '';
     return ok(
       `replaced lines ${at.start}-${at.end} of ${input.path} with ${replacement.length}${moved}${tail}`,
     );

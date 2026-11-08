@@ -5,8 +5,8 @@ import { OmnexxError } from '../errors.js';
 import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
+import { runPreflight } from '../verify/preflight.js';
 import {
-  afterEdit,
   diagnoseInMemory,
   preWriteSyntaxCheck,
   renderAnchoredSnippet,
@@ -152,7 +152,15 @@ async function applyEdits(
   await writeFile(abs, text);
   recordEdit(ctx, abs);
   const how = notes.length ? `; ${notes.join('; ')}` : '';
-  const tail = await afterEdit(ctx, abs, before);
+  const preflightRes = await runPreflight({
+    root: ctx.jail.root,
+    file: abs,
+    before,
+    after: text,
+    operation: edits.length > 1 ? 'multi_edit' : 'str_replace',
+    ctx,
+  });
+  const tail = preflightRes.tailNote ?? '';
 
   // Re-read post-formatter disk state so the 20-line anchored echo reflects formatted line numbers.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
@@ -280,7 +288,15 @@ export async function runCandidateTournament(
   await writeFile(abs, winner.text);
   recordEdit(ctx, abs);
   const how = winner.notes.length ? `; ${winner.notes.join('; ')}` : '';
-  const tail = await afterEdit(ctx, abs, before);
+  const preflightRes = await runPreflight({
+    root: ctx.jail.root,
+    file: abs,
+    before,
+    after: winner.text,
+    operation: 'candidate_tournament',
+    ctx,
+  });
+  const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
   const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
 
@@ -423,7 +439,15 @@ export const writeFileTool: Tool<typeof writeSchema> = {
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, input.content);
     recordEdit(ctx, abs);
-    const tail = await afterEdit(ctx, abs, before);
+    const preflightRes = await runPreflight({
+      root: ctx.jail.root,
+      file: abs,
+      before,
+      after: input.content,
+      operation: 'write_file',
+      ctx,
+    });
+    const tail = preflightRes.tailNote ?? '';
     return ok(`wrote ${input.path} (${input.content.split('\n').length} lines)${tail}`);
   },
 };

@@ -3,6 +3,8 @@
  * and multi-language language server diagnostics.
  */
 
+import type { ToolContext } from '../tools/types.js';
+
 export interface PreflightRequest {
   root: string;
   file: string;
@@ -10,6 +12,7 @@ export interface PreflightRequest {
   after: string;
   operation: string;
   signal?: AbortSignal;
+  ctx?: ToolContext;
 }
 
 export type DiagnosticSeverity = 'error' | 'warning' | 'info';
@@ -31,4 +34,5 @@ export interface PreflightResult {
   diagnostics: Diagnostic[];
   durationMs: number;
   status: 'clean' | 'issues' | 'skipped';
+  tailNote?: string;
 }
