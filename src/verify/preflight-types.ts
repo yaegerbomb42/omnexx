@@ -35,4 +35,8 @@ export interface PreflightResult {
   durationMs: number;
   status: 'clean' | 'issues' | 'skipped';
   tailNote?: string;
+  /** The clean, formatted (and autofixed) content ready for the agent to use. */
+  content?: string;
+  /** The rules auto-fixed by the in-process ESLint pass. */
+  rulesFixed?: string[];
 }
