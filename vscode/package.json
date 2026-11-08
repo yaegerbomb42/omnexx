@@ -208,6 +208,36 @@
         "title": "Toggle 24/7 Autonomous Daemon",
         "category": "omnexx",
         "icon": "$(play)"
+      },
+      {
+        "command": "omnexx.openTerminal",
+        "title": "Open Live Terminal",
+        "category": "omnexx",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "omnexx.toggleSplitView",
+        "title": "Toggle Split View: Chat / Terminal",
+        "category": "omnexx",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "omnexx.reviewDiff",
+        "title": "Review Patch Diff",
+        "category": "omnexx",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "omnexx.acceptPatch",
+        "title": "Accept Patch",
+        "category": "omnexx",
+        "icon": "$(check)"
+      },
+      {
+        "command": "omnexx.rejectPatch",
+        "title": "Reject Patch & Re-roll",
+        "category": "omnexx",
+        "icon": "$(circle-slash)"
       }
     ],
     "menus": {
@@ -296,6 +326,16 @@
           "command": "omnexx.compactChat",
           "when": "view == omnexx.chat",
           "group": "overflow@1"
+        },
+        {
+          "command": "omnexx.openTerminal",
+          "when": "view == omnexx.chat",
+          "group": "overflow@3"
+        },
+        {
+          "command": "omnexx.toggleSplitView",
+          "when": "view == omnexx.chat",
+          "group": "overflow@3"
         }
       ],
       "view/item/context": [

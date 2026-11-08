@@ -34,6 +34,19 @@ await build({
   minify: true,
 });
 
+// xterm.js for the live terminal drawer: a tiny shim entry exposes Terminal +
+// FitAddon on window.Xterm for the plain-JS controller (media/terminal.js).
+// The CSS import in the shim is emitted alongside as out/xterm.css.
+await build({
+  entryPoints: [join(here, 'src/webview/xterm-shim.ts')],
+  outfile: join(here, 'out/xterm.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+  minify: true,
+});
+
 await build({
   entryPoints: { index: join(root, 'src/cli/index.ts') },
   outdir: join(here, 'out/cli'),

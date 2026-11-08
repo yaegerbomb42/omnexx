@@ -362,6 +362,16 @@ export function formatClock(ms: number): string {
   return `${pad(Math.floor(total / 3_600))}:${pad(Math.floor((total % 3_600) / 60))}:${pad(total % 60)}`;
 }
 
+/** Live tool-execution elapsed time: 842 → "842ms", 12_345 → "12.3s", 125_000 → "2m 05s". */
+export function formatElapsedMs(ms: number): string {
+  const total = Math.max(0, Math.floor(ms));
+  if (total < 1_000) return `${String(total)}ms`;
+  if (total < 60_000) return `${(total / 1_000).toFixed(1)}s`;
+  const minutes = Math.floor(total / 60_000);
+  const seconds = Math.floor((total % 60_000) / 1_000);
+  return `${String(minutes)}m ${String(seconds).padStart(2, '0')}s`;
+}
+
 /** 0 → "ST-01". */
 export function stepLabel(index: number): string {
   return `ST-${String(index + 1).padStart(2, '0')}`;

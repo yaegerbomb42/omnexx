@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { AutonomousQueueProvider } from './autonomousQueue.js';
 import { ChatViewProvider } from './chatView.js';
 import { initEngine } from './engine.js';
-import { control, daemonStart, daemonStatus, daemonStop, openTerminal, type Control } from './cli.js';
+import {
+  control,
+  daemonStart,
+  daemonStatus,
+  daemonStop,
+  openTerminal,
+  type Control,
+} from './cli.js';
 import {
   DIFF_SCHEME,
   DiffCodeLensProvider,
@@ -14,6 +21,15 @@ import {
   rejectDiff,
   taskIdFromArg,
 } from './inline-diff-review.js';
+import {
+  PATCH_SCHEME,
+  PatchCodeLensProvider,
+  PatchDiffProvider,
+  acceptPatch,
+  openPatchDiff,
+  patchOptionsFromArg,
+  rejectPatch,
+} from './diff-viewer.js';
 import { runArgs, validateDuration, type RunOptions } from './model.js';
 import { primaryFolder, RunsProvider, type Node } from './tree.js';
 
@@ -97,6 +113,7 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
   });
   const diffProvider = new InlineDiffReviewProvider();
+  const patchProvider = new PatchDiffProvider();
   const refreshQueue = (): void => {
     queueProvider.refresh();
   };
@@ -178,7 +195,8 @@ export function activate(context: vscode.ExtensionContext): void {
           if (!content.includes('[autonomous]')) {
             writeFileSync(
               tomlPath,
-              content + '\n[autonomous]\nenabled = true\nmode = "daemon"\ntarget_branch = "omnexx/auto-main"\nbase_branch = "main"\n',
+              content +
+                '\n[autonomous]\nenabled = true\nmode = "daemon"\ntarget_branch = "omnexx/auto-main"\nbase_branch = "main"\n',
             );
           } else if (content.includes('enabled = false')) {
             writeFileSync(tomlPath, content.replace('enabled = false', 'enabled = true'));
@@ -192,6 +210,28 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffProvider),
     vscode.languages.registerCodeLensProvider({ scheme: DIFF_SCHEME }, new DiffCodeLensProvider()),
+    vscode.workspace.registerTextDocumentContentProvider(PATCH_SCHEME, patchProvider),
+    vscode.languages.registerCodeLensProvider(
+      { scheme: PATCH_SCHEME },
+      new PatchCodeLensProvider(),
+    ),
+    cmd('omnexx.reviewDiff', (arg) => {
+      const options = patchOptionsFromArg(arg);
+      if (!options) throw new Error('Review a patch by opening it from a diff or the chat.');
+      return openPatchDiff(options);
+    }),
+    cmd('omnexx.acceptPatch', (arg) => acceptPatch(arg, refreshQueue)),
+    cmd('omnexx.rejectPatch', (arg) =>
+      rejectPatch(
+        arg,
+        {
+          postToChat: (text) => {
+            chat.sendMessage(text);
+          },
+        },
+        refreshQueue,
+      ),
+    ),
     queueView.onDidChangeVisibility(() => {
       if (queueView.visible) refreshQueue();
     }),
@@ -205,6 +245,10 @@ export function activate(context: vscode.ExtensionContext): void {
     cmd('omnexx.rejectDiff', (arg) => rejectDiff(arg, refreshQueue)),
     cmd('omnexx.openChat', () => {
       return openTerminal('omnexx', [], primaryFolder());
+    }),
+    cmd('omnexx.openTerminal', () => chat.openTerminal()),
+    cmd('omnexx.toggleSplitView', () => {
+      chat.toggleSplitView();
     }),
     cmd('omnexx.attach', (node) => {
       const runId = runIdOf(node);
