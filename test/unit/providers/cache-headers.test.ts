@@ -41,7 +41,9 @@ describe('injectPromptCaching / anthropic', () => {
       { type: 'text', text: 'Goal: ship the feature.', cache_control: ephemeral },
     ]);
     // 2nd-to-last turn (index 2).
-    expect(result[2]?.content).toEqual([{ type: 'text', text: 'On it.', cache_control: ephemeral }]);
+    expect(result[2]?.content).toEqual([
+      { type: 'text', text: 'On it.', cache_control: ephemeral },
+    ]);
     // Freshest message stays unannotated.
     expect(result[3]?.content).toEqual([{ type: 'text', text: 'Status?' }]);
 
