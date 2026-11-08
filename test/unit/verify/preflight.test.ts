@@ -101,7 +101,13 @@ describe('runPreflight hub', () => {
   });
 
   it('passes through formatting when a project formatter applies', async () => {
-    const root = process.cwd(); // repo root: has prettier and a prettier config
+    const root = await tempDir();
+    await mkdir(join(root, 'node_modules/.bin'), { recursive: true });
+    await writeFile(join(root, '.prettierrc'), '{}');
+    const bin = join(root, 'node_modules/.bin/prettier');
+    await writeFile(bin, '#!/bin/sh\ncat >/dev/null\nprintf "a {\\n  color: red;\\n}\\n"\n');
+    await chmod(bin, 0o755);
+
     const file = 'stub-preflight-fmt.css';
     const source = 'a{color:red;}\n';
     const req: PreflightRequest = {

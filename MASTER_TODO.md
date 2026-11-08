@@ -256,8 +256,8 @@ flowchart TD
   - **Dependencies:** None
   - **Acceptance:** Snapshotting and restoring workspace state takes <100ms and cleans up newly created untracked files.
 
-- [ ] **Step 3.7: Speculative Branch Rollback & Intervention Injection**
-  - **Files:** `src/agent/runtime/checkpoint.ts`, `src/agent/loop.ts`
+- [x] **Step 3.7: Speculative Branch Rollback & Intervention Injection**
+  - **Files:** `src/agent/runtime/rollback.ts`, `src/agent/runtime/checkpoint.ts`, `src/agent/loop.ts`
   - **Action:**
     - Automatically arm checkpoints before turns executing `RISKY_CHECKPOINT` tools (`bash`, `multi_edit`).
     - When `stuckNudge` trips or test verification fails:
@@ -304,8 +304,8 @@ flowchart TD
   - **Dependencies:** Step 4.2
   - **Acceptance:** Complex multi-file refactors route to Tier 3; localized test updates route to Tier 2.
 
-- [ ] **Step 4.4: In-Flight Escalation Circuit Breaker (`MAX_CALLS_PER_TIER = 2`)**
-  - **Files:** `src/router/router.ts`, `src/agent/loop.ts`
+- [x] **Step 4.4: In-Flight Escalation Circuit Breaker (`MAX_CALLS_PER_TIER = 2`)**
+  - **Files:** `src/router/circuit-breaker.ts`, `src/router/router.ts`, `src/agent/loop.ts`
   - **Action:** Track consecutive attempts per tier in `RouteContext`. If a Tier 1 or Tier 2 model fails to resolve an action within 2 calls, immediately promote to the next tier. Wire 4 automated escalation triggers:
     1. `SYNTAX_ERROR`: Intercepted preflight syntax error.
     2. `TEST_REGRESSION`: Test suite reports a new failure.

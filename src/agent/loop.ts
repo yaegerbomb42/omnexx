@@ -66,6 +66,7 @@ import { isRealVerification } from '../runtime/kernel/optimizer.js';
 import type { InCycleWatch, StuckFinding } from '../guard/stuck.js';
 import type { DoomLoopRatchet } from '../core/doom-loop-ratchet.js';
 import type { AdaptiveRuntimeKernel } from '../runtime/kernel/index.js';
+import type { SpeculativeBranchRollbackManager } from './runtime/rollback.js';
 import { toolStateProgress } from '../runtime/kernel/telemetry.js';
 import { todoItemsOf, todoNudge, todoTool, type TodoItem } from '../tools/todo.js';
 
@@ -154,6 +155,13 @@ const TOOL_ALIASES: Record<string, string> = {
 
 /** What the model is told when it seems stuck in an interactive turn. */
 /** Argument names models use for the ones our tools take. */
+
+/**
+ * Step 3.7: tools that mutate the workspace and warrant a speculative checkpoint before running.
+ * These are the RISKY_CHECKPOINT tools from the rollback spec (bash, multi_edit).
+ */
+const RISKY_CHECKPOINT_TOOLS: ReadonlySet<string> = new Set(['bash', 'multi_edit']);
+
 const ARG_SYNONYMS: Record<string, string> = {
   file_path: 'path',
   filepath: 'path',
@@ -346,6 +354,13 @@ export interface LoopDeps {
   refreshTools?: () => { tools: readonly Tool[]; specs: ToolSpec[] };
   /** Anti-doom-loop ratchet tracking repeated tool failures and enforcing rollback on broken verifications. */
   doomLoopRatchet?: DoomLoopRatchet;
+  /**
+   * Step 3.7 speculative branch rollback. When set, a GitTreeSnapshotter checkpoint is armed before
+   * risky mutating tools (bash, multi_edit); if a risky tool errors or the stuck-nudge trips, the
+   * workspace is restored to the checkpoint ref and a `<system_intervention type="branch_rollback">`
+   * message is injected so the model pivots. Omit (default) for zero behavior change.
+   */
+  rollback?: SpeculativeBranchRollbackManager;
   /**
    * Opt-in Adaptive Runtime Kernel. When set, each turn allocates roles/tools/budgets and
    * mutating tools are checkpointed. Omit (default) for zero behavior change.
@@ -1113,6 +1128,7 @@ export async function runAgentLoop(
     }
 
     const finished = { now: false };
+    const branchState = { riskyToolFailed: false };
     const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
       // Lazy mode: auto-load tool group if tool exists but isn't loaded
       if (deps.loadedToolsState && !deps.loadedToolsState.toolToGroup.has(call.name)) {
@@ -1259,6 +1275,11 @@ export async function runAgentLoop(
               if (deps.kernel) {
                 await deps.kernel.beforeMutatingTool(call.name, parsed.data, messages.length);
               }
+              // Step 3.7: arm a speculative checkpoint before a risky mutating tool runs,
+              // so a failed verification or stuck turn can roll the workspace back.
+              if (deps.rollback && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                await deps.rollback.armCheckpoint(turns, messages);
+              }
               const out = await tool.run(parsed.data, deps.toolCtx);
               if (reminder) clearInterval(reminder);
               content = out.content;
@@ -1266,6 +1287,12 @@ export async function runAgentLoop(
               miss = out.miss === true;
               savedTokens = out.savedTokens ?? 0;
               if (out.final && !isError) finished.now = true;
+              if (isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                branchState.riskyToolFailed = true;
+              } else if (!isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                // Success: checkpoint served its purpose; don't let stale checkpoints accumulate.
+                deps.rollback?.disarmLatest();
+              }
             }
           }
         }
@@ -1415,6 +1442,13 @@ export async function runAgentLoop(
     messages.push({ role: 'user', content: results });
     // Weaker models keep calling tools after the job is done; don't pay for that.
     if (finished.now) return end('done');
+
+    // Step 3.7: if a risky (checkpointed) tool errored this turn, roll the workspace back to the
+    // snapshot ref and inject a `<system_intervention type="branch_rollback">` so the model pivots.
+    if (deps.rollback && deps.rollback.hasActiveCheckpoint && branchState.riskyToolFailed) {
+      const rolled = await deps.rollback.executeRollback(messages, 'Risky tool failed');
+      if (rolled.rolledBack) continue;
+    }
 
     // Pair each call with its result, so the watch compares outcomes, not just call
     // identity: re-reading a file that changed between reads is checking, not looping,
