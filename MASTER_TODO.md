@@ -97,7 +97,7 @@ flowchart TD
   - **Dependencies:** Step 1.3
   - **Acceptance:** Editing an interface in `types.ts` that breaks `consumer.ts` returns a compiler diagnostic for `consumer.ts` in the tool output.
 
-- [ ] **Step 1.5: Pre-Existing Baseline Diffing & Compact Feedback**
+- [x] **Step 1.5: Pre-Existing Baseline Diffing & Compact Feedback**
   - **Files:** `src/verify/diagnostic-baseline.ts`, `src/verify/diagnostics.ts`
   - **Action:**
     - Fingerprint diagnostics: `[file, code, line, col, message].join(":")`.
