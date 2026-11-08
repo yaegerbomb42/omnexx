@@ -120,10 +120,7 @@ export class PersistentLspClient {
         this.closed = true;
       });
     }
-    if (!this.input || !this.output) {
-      throw new Error(`Failed to bind stdio for ${this.language} LSP client`);
-    }
-    this.attachInput(this.input);
+    if (this.input) this.attachInput(this.input);
     this.started = true;
     try {
       await this.request('initialize', {
