@@ -332,13 +332,13 @@ flowchart TD
 
 *Enforce strict differential verification: a candidate patch is never accepted merely because a test passes; it must satisfy a 3-way differential matrix inside an isolated Git worktree.*
 
-- [ ] **Step 5.1: Symptom-Focused Reproduction Test Synthesizer**
+- [x] **Step 5.1: Symptom-Focused Reproduction Test Synthesizer**
   - **Files:** `src/verify/spec-tests.ts`, `src/agent/prompts.ts`
   - **Action:** Format bug inputs into symptom-focused prompts containing: issue body, stack trace, suspect function excerpt, and nearest test patterns. Explicitly strip causal hints to prevent synthesizer bias. Enforce structured output returning `{ status: "ok", testContent: string }` or `{ status: "insufficient_evidence", reason: string }`.
   - **Dependencies:** Phase 0, Phase 1
   - **Acceptance:** Synthesizer generates a standalone test reproducing the reported symptom without receiving fix clues.
 
-- [ ] **Step 5.2: Determinism Controls & Test File Isolation**
+- [x] **Step 5.2: Determinism Controls & Test File Isolation**
   - **Files:** `src/verify/spec-tests.ts`
   - **Action:** Write generated tests to `.omnexx-repro/__repro_<sha256>.test.ts`. Automatically inject determinism mocks: `vi.useFakeTimers()`, fixed PRNG seeds, and `process.env.NODE_ENV = 'test'`. Add `.omnexx-repro/` to `.git/info/exclude`.
   - **Dependencies:** Step 5.1
