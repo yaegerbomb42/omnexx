@@ -27,7 +27,7 @@ flowchart TD
 
 ## Phase 0: SWE-bench Core Remediation & Infrastructure Pre-requisites
 
-*Before building advanced pipelines, the 9 identified defects in `src/swe-bench/` and benchmark runners must be resolved so diff extraction, reproduction runs, and evaluation tooling behave deterministically.*
+_Before building advanced pipelines, the 9 identified defects in `src/swe-bench/` and benchmark runners must be resolved so diff extraction, reproduction runs, and evaluation tooling behave deterministically._
 
 - [x] **Step 0.1: Standard Git Patch Prefixes**
   - **Files:** `src/swe-bench/patch-diff.ts`
@@ -63,7 +63,7 @@ flowchart TD
 
 ## Phase 1: Pre-flight Diagnostic Interceptor & Mutation Hygiene
 
-*Embed static analysis and deterministic auto-repairs directly into the file-mutation transaction (`src/tools/edit.ts`, `replace-lines.ts`), eliminating LLM turns wasted discovering lint, formatting, or type errors.*
+_Embed static analysis and deterministic auto-repairs directly into the file-mutation transaction (`src/tools/edit.ts`, `replace-lines.ts`), eliminating LLM turns wasted discovering lint, formatting, or type errors._
 
 - [x] **Step 1.1: Shared Preflight Interfaces & Diagnostic Normalization**
   - **Files:** `src/verify/preflight-types.ts`, `src/verify/diagnostics.ts`
@@ -149,7 +149,7 @@ flowchart TD
 
 ## Phase 2: Prompt Topology & >80% KV-Cache Prefix Stabilization
 
-*Re-architect `src/core/` and `src/providers/` to maintain strict byte-for-byte prefix stability, unlocking 40–72% input cost reductions and dropping Time-to-First-Token (TTFT) from ~3–4s to <500ms.*
+_Re-architect `src/core/` and `src/providers/` to maintain strict byte-for-byte prefix stability, unlocking 40–72% input cost reductions and dropping Time-to-First-Token (TTFT) from ~3–4s to <500ms._
 
 - [x] **Step 2.1: Audit & Genericize Tool Schemas**
   - **Files:** `src/tools/registry.ts`, `src/tools/contract.ts`, `src/tools/`
@@ -203,7 +203,7 @@ flowchart TD
 
 ## Phase 3: Asynchronous Pipelined Agent Engine (`runAgentLoop`)
 
-*Overhaul `src/agent/loop.ts` to support wave-pipelined tool concurrency, mid-turn steering interruption, micro-amortized compaction, and speculative branch rollback.*
+_Overhaul `src/agent/loop.ts` to support wave-pipelined tool concurrency, mid-turn steering interruption, micro-amortized compaction, and speculative branch rollback._
 
 - [x] **Step 3.1: Tool Concurrency Classification & Wave Planner**
   - **Files:** `src/agent/runtime/tool-scheduler.ts`, `src/agent/loop.ts`
@@ -278,7 +278,7 @@ flowchart TD
 
 ## Phase 4: 3-Tier Dynamic Model Cascade & Fast-Path Router
 
-*Offload 70–80% of routine exploration and formatting turns to low-cost Tier 1/2 models ($0.02–$0.25/1k tokens), reserving Tier 3 frontier models ($10.00/1k tokens) for multi-file root-cause repair.*
+_Offload 70–80% of routine exploration and formatting turns to low-cost Tier 1/2 models ($0.02–$0.25/1k tokens), reserving Tier 3 frontier models ($10.00/1k tokens) for multi-file root-cause repair._
 
 - [x] **Step 4.1: Deterministic $O(1)$ Fast-Path Action Classifier**
   - **Files:** `src/router/classify.ts`, `src/router/actions.ts`
@@ -330,7 +330,7 @@ flowchart TD
 
 ## Phase 5: Differential Test-Driven Repair & Transient Worktree Verification
 
-*Enforce strict differential verification: a candidate patch is never accepted merely because a test passes; it must satisfy a 3-way differential matrix inside an isolated Git worktree.*
+_Enforce strict differential verification: a candidate patch is never accepted merely because a test passes; it must satisfy a 3-way differential matrix inside an isolated Git worktree._
 
 - [x] **Step 5.1: Symptom-Focused Reproduction Test Synthesizer**
   - **Files:** `src/verify/spec-tests.ts`, `src/agent/prompts.ts`
@@ -382,7 +382,7 @@ flowchart TD
 
 ## Phase 6: Decoupled Issue-Resolution FSM & SWE-bench Engine
 
-*Replace divergent ReAct loops with a deterministic Finite State Machine (FSM) where code controls flow and the model only fills typed slots, incorporating bounded agency and lexicographical candidate ranking.*
+_Replace divergent ReAct loops with a deterministic Finite State Machine (FSM) where code controls flow and the model only fills typed slots, incorporating bounded agency and lexicographical candidate ranking._
 
 - [x] **Step 6.1: FSM State Schema, Context & Visit Caps**
   - **Files:** `src/agent/fsm/types.ts`
@@ -453,7 +453,7 @@ flowchart TD
 
 ## Phase 7: Oracle-Guided Tree Search (OGTS) & Hybrid Verification
 
-*Deploy epoch-based tree search over a Directed Acyclic Graph (DAG) with adaptive branching, two-strike pruning, behavioral clustering, and hybrid verifiers.*
+_Deploy epoch-based tree search over a Directed Acyclic Graph (DAG) with adaptive branching, two-strike pruning, behavioral clustering, and hybrid verifiers._
 
 - [x] **Step 7.1: Search Node Schema & DAG Transposition Table**
   - **Files:** `src/agent/search/types.ts`, `src/agent/search/transposition.ts`
@@ -493,7 +493,7 @@ flowchart TD
   - **Dependencies:** Step 7.4
   - **Acceptance:** Redundant patches with identical runtime behaviors are deduplicated before running full regression suites.
 
-- [ ] **Step 7.6: Hybrid Verifier Cascade ($s_H = \text{Top}_n(s_{EF}) + s_{EB}$)**
+- [ ] **Step 7.6: Hybrid Verifier Cascade ($s_H = \text{Top}_n(s_{EF}) + s\_{EB}$)**
   - **Files:** `src/agent/search/oracle.ts`, `src/agent/search/ranker.ts`
   - **Action:** Implement 4-tier oracle cascade: Static parse/compile $\to$ Targeted reproduction $\to$ P2P regression $\to$ Generated adversarial edge cases (AdverMCTS check). Terminate cascade at first decisive failure. Implement hybrid verifier: score finalists with Execution-Free (EF) model plausibility, then rank top $n$ via Execution-Based (EB) regression scores.
   - **Dependencies:** Step 7.5
@@ -513,7 +513,7 @@ flowchart TD
 
 ## Phase 8: Zero-Trust Sandbox & Live PTY Terminal Engine
 
-*Implement complete workspace isolation, multi-runtime containment (worktree jails, rootless Docker, Colima/Apple microVMs), and real-time bi-directional PTY streaming under `src/sandbox/`.*
+_Implement complete workspace isolation, multi-runtime containment (worktree jails, rootless Docker, Colima/Apple microVMs), and real-time bi-directional PTY streaming under `src/sandbox/`._
 
 - [x] **Step 8.1: Workspace Sandbox Manager & Domain Detection**
   - **Files:** `src/sandbox/types.ts`, `src/sandbox/workspace-manager.ts`
@@ -541,7 +541,7 @@ flowchart TD
   - **Dependencies:** Step 8.2
   - **Acceptance:** Commands execute inside isolated Docker containers with zero host filesystem access outside the mounted workspace.
 
-- [ ] **Step 8.4: Apple Silicon / Colima MicroVM Runtime**
+- [x] **Step 8.4: Apple Silicon / Colima MicroVM Runtime**
   - **Files:** `src/sandbox/runtime/vm-runtime.ts`
   - **Action:** Implement `VmRuntime` connecting to native Apple Virtualization via Colima (`colima start --runtime containerd` / `limactl`). Reuse a base minimal snapshot image. Provide true kernel-level containment with ~1.5s boot times on Apple Silicon.
   - **Dependencies:** Step 8.2
@@ -572,7 +572,7 @@ flowchart TD
 
 ## Phase 9: VS Code Extension, Native Terminal & UI Design System
 
-*Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extension (`vscode/src/webview`, `vscode/UI_OVERHAUL.md`), implementing the 24 layout screens with native terminal streaming.*
+_Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extension (`vscode/src/webview`, `vscode/UI_OVERHAUL.md`), implementing the 24 layout screens with native terminal streaming._
 
 - [ ] **Step 9.1: Native VS Code Pseudoterminal Integration**
   - **Files:** `vscode/src/terminal/sandbox-terminal.ts`, `vscode/src/extension.ts`
@@ -604,7 +604,7 @@ flowchart TD
   - **Dependencies:** Step 3.6, Step 8.1
   - **Acceptance:** Clicking a past checkpoint restores both the git working tree and container filesystem to that state.
 
-- [ ] **Step 9.6: 24 Mockup Design Surfaces, Tokens & Context Inspector HUD**
+- [x] **Step 9.6: 24 Mockup Design Surfaces, Tokens & Context Inspector HUD**
   - **Files:** `vscode/media/tokens.css`, `vscode/src/webview/contextInspector.ts`, `vscode/src/statusBar.ts`
   - **Action:**
     - Load `vscode/media/tokens.css` first, defining design tokens (`--space-1..8`, charcoal `#121316`, border `#262930`, accent `#6366f1` / cyan `#06b6d4`).
@@ -617,27 +617,28 @@ flowchart TD
 
 ## Master Progress Tracking Ledger
 
-| Phase | Subsystem Focus | Total Steps | Completed | Est. Token Savings | Est. Turn Savings | Primary Metric Target |
-|---|---|:---:|:---:|:---:|:---:|:---:|
-| **Phase 0** | SWE-bench Core Remediation | 5 | 5 / 5 | Baseline | Baseline | 100% Valid Patch Formats & Diffs |
-| **Phase 1** | Pre-flight Diagnostic Interceptor | 11 | 10 / 11 | ~15–20% | ~0.7 turns/task | Zero Syntax/Lint Errors to LLM |
-| **Phase 2** | Prompt Topology & KV-Cache | 7 | 5 / 7 | 40–72% Input | N/A (Latency) | >80% Cache Hit Ratio Across Providers |
-| **Phase 3** | Async Agent Engine (`runAgentLoop`) | 8 | 6 / 8 | ~25% Output | ~1.5 turns/task | Concurrency Speedup + Zero Orphan Use |
-| **Phase 4** | 3-Tier Model Cascade Router | 6 | 2 / 6 | ~70% Cost | N/A (Cost) | <$0.30 / Exploration Run |
-| **Phase 5** | Differential TDR & Worktrees | 6 | 0 / 6 | ~15% | ~2.0 turns/task | Zero Regression Commits Accepted |
-| **Phase 6** | Decoupled Issue-Resolution FSM | 8 | 0 / 8 | ~30% | Bounded (11 nom) | Bounded Cost ($1.00 max) + Replayability |
-| **Phase 7** | Oracle-Guided Tree Search (OGTS) | 7 | 0 / 7 | Adaptive | High Accuracy | +15–25% Relative SWE-bench Pass Rate |
-| **Phase 8** | Zero-Trust Sandbox & PTY Engine | 7 | 0 / 7 | N/A (Safety) | Fast Tool PTY | Total Host & Kernel Isolation |
-| **Phase 9** | VS Code Extension & UI System | 6 | 2 / 6 | DX / UX | Interactive | Native PTY Terminal + 24 Screen Design |
-| **TOTAL** | **Full Omnexx Engineering Overhaul** | **71** | **30 / 71** | **~60–80% Net** | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| Phase       | Subsystem Focus                      | Total Steps |  Completed  | Est. Token Savings |  Est. Turn Savings  |           Primary Metric Target           |
+| ----------- | ------------------------------------ | :---------: | :---------: | :----------------: | :-----------------: | :---------------------------------------: |
+| **Phase 0** | SWE-bench Core Remediation           |      5      |    5 / 5    |      Baseline      |      Baseline       |     100% Valid Patch Formats & Diffs      |
+| **Phase 1** | Pre-flight Diagnostic Interceptor    |     11      |   11 / 11   |      ~15–20%       |   ~0.7 turns/task   |      Zero Syntax/Lint Errors to LLM       |
+| **Phase 2** | Prompt Topology & KV-Cache           |      7      |    7 / 7    |    40–72% Input    |    N/A (Latency)    |   >80% Cache Hit Ratio Across Providers   |
+| **Phase 3** | Async Agent Engine (`runAgentLoop`)  |      8      |    8 / 8    |    ~25% Output     |   ~1.5 turns/task   |   Concurrency Speedup + Zero Orphan Use   |
+| **Phase 4** | 3-Tier Model Cascade Router          |      6      |    6 / 6    |     ~70% Cost      |     N/A (Cost)      |         <$0.30 / Exploration Run          |
+| **Phase 5** | Differential TDR & Worktrees         |      6      |    6 / 6    |        ~15%        |   ~2.0 turns/task   |     Zero Regression Commits Accepted      |
+| **Phase 6** | Decoupled Issue-Resolution FSM       |      8      |    8 / 8    |        ~30%        |  Bounded (11 nom)   | Bounded Cost ($1.00 max) + Replayability  |
+| **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    4 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
+| **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    6 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
+| **Phase 9** | VS Code Extension & UI System        |      6      |    5 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
+| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **66 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
 ---
 
 ## Appendix: Post-Roadmap 6-Subsystem Frontier Model Audit Strategy
 
-*Preserved for execution after primary roadmap stabilization. Feed each slice (15k–40k tokens) into a frontier model (Claude 3.7 Sonnet / GPT-4.5 / Gemini 2.0 Pro) with the mandate: "No bug report accepted without a reproducing Vitest unit test."*
+_Preserved for execution after primary roadmap stabilization. Feed each slice (15k–40k tokens) into a frontier model (Claude 3.7 Sonnet / GPT-4.5 / Gemini 2.0 Pro) with the mandate: "No bug report accepted without a reproducing Vitest unit test."_
 
 ### Subsystem 1: Agent Runtime, Concurrency & Interrupt Engine
+
 - **Target Files:**
   - `src/agent/loop.ts`
   - `src/agent/runtime/tool-scheduler.ts`
@@ -650,6 +651,7 @@ flowchart TD
   - Audit concurrency boundary conditions in `executeToolWaves`.
 
 ### Subsystem 2: Preflight Verification, Autofix & Diagnostics Hub
+
 - **Target Files:**
   - `src/verify/preflight.ts`
   - `src/verify/preflight-types.ts`
@@ -664,6 +666,7 @@ flowchart TD
   - Audit 0-based LSP coordinate to 1-based editor coordinate conversions.
 
 ### Subsystem 3: Provider Wire Protocols, Dual-Breakpoints & KV-Cache Pinning
+
 - **Target Files:**
   - `src/providers/anthropic.ts`
   - `src/providers/openai-compat.ts`
@@ -677,6 +680,7 @@ flowchart TD
   - Verify OpenAI/DeepSeek deterministic JSON key ordering via `stableJsonStringify`.
 
 ### Subsystem 4: Context Architecture & 3-Level Prompt Topology
+
 - **Target Files:**
   - `src/core/prompt-assembler.ts`
   - `src/agent/context.ts`
@@ -689,6 +693,7 @@ flowchart TD
   - Audit Unicode / NFC normalization and absolute path canonicalization (`$REPO`).
 
 ### Subsystem 5: Model Routing, Cascade Classifier & Fast-Path Engine
+
 - **Target Files:**
   - `src/router/cascade-router.ts`
   - `src/router/fast-path-engine.ts`
@@ -701,6 +706,7 @@ flowchart TD
   - Verify `routeTask` is strictly synchronous and $O(1)$ without network/disk I/O.
 
 ### Subsystem 6: SWE-bench Benchmark Extraction & Patch Engine
+
 - **Target Files:**
   - `src/swe-bench/patch-diff.ts`
   - `src/swe-bench/skeleton.ts`
@@ -711,5 +717,3 @@ flowchart TD
   - Verify standard `a/` and `b/` patch diff prefix compatibility with `git apply -p1`.
   - Verify `git add -N .` untracked file capture across nested subdirectories.
   - Verify subshell process-group kill (`-pid`) deterministic cleanup in `reproduce.ts`.
-
-
