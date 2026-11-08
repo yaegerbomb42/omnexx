@@ -17,7 +17,9 @@ describe('Step 5.4: Resource-Bounded Sandboxed Test Runner', () => {
 
   it('buildBoundedEnv preserves existing NODE_OPTIONS when appending memory flag', () => {
     const env = buildBoundedEnv({ NODE_OPTIONS: '--enable-source-maps' });
-    expect(env.NODE_OPTIONS).toBe(`--enable-source-maps --max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`);
+    expect(env.NODE_OPTIONS).toBe(
+      `--enable-source-maps --max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`,
+    );
   });
 
   it('buildBoundedEnv respects existing max-old-space-size if present', () => {
@@ -34,11 +36,9 @@ describe('Step 5.4: Resource-Bounded Sandboxed Test Runner', () => {
   });
 
   it('terminates cleanly on timeout without hanging the process', async () => {
-    const result = await runBounded(
-      process.execPath,
-      ['-e', 'setTimeout(() => {}, 10000)'],
-      { timeoutMs: 300 },
-    );
+    const result = await runBounded(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+      timeoutMs: 300,
+    });
     expect(result.timedOut).toBe(true);
     expect(result.exitCode).not.toBe(0);
   });
@@ -54,7 +54,9 @@ describe('Step 5.4: Resource-Bounded Sandboxed Test Runner', () => {
 
   it('createBoundedExecutor adapts to Executor interface', async () => {
     const exec = createBoundedExecutor();
-    const res = await exec(`${process.execPath} -e console.log("via-adapter")`, { cwd: process.cwd() });
+    const res = await exec(`${process.execPath} -e console.log("via-adapter")`, {
+      cwd: process.cwd(),
+    });
     expect(res.exitCode).toBe(0);
     expect(res.output.trim()).toBe('via-adapter');
     expect(res.timedOut).toBe(false);

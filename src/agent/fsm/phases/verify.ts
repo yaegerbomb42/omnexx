@@ -41,9 +41,7 @@ export interface ParallelVerificationOptions {
   repoRoot: string;
   problemStatement: string;
   reproCode?: string;
-  runTestOnCandidate: (
-    candidate: CandidatePatch,
-  ) => Promise<CandidateTestRunResult>;
+  runTestOnCandidate: (candidate: CandidatePatch) => Promise<CandidateTestRunResult>;
 }
 
 /**
@@ -97,46 +95,44 @@ export async function runParallelVerification(
   const clusterSizes = computeClusterSizes(candidates);
   const envErrors: string[] = [];
 
-  const evalPromises = candidates.map(
-    async (candidate, index): Promise<CandidateEvaluation> => {
-      const testResult = await options.runTestOnCandidate(candidate);
+  const evalPromises = candidates.map(async (candidate, index): Promise<CandidateEvaluation> => {
+    const testResult = await options.runTestOnCandidate(candidate);
 
-      // Check Import-Path Sentinel
-      if (testResult.importPathChecks) {
-        for (const check of testResult.importPathChecks) {
-          const isContained = checkImportPathSentinel(options.repoRoot, check.resolvedFile);
-          if (!isContained) {
-            envErrors.push(
-              `ENV_ERROR: Candidate ${candidate.id} resolved ${check.packageName} to host path ${check.resolvedFile}`,
-            );
-          }
+    // Check Import-Path Sentinel
+    if (testResult.importPathChecks) {
+      for (const check of testResult.importPathChecks) {
+        const isContained = checkImportPathSentinel(options.repoRoot, check.resolvedFile);
+        if (!isContained) {
+          envErrors.push(
+            `ENV_ERROR: Candidate ${candidate.id} resolved ${check.packageName} to host path ${check.resolvedFile}`,
+          );
         }
       }
+    }
 
-      // Detect literal leaks from problem statement or repro test code
-      const leakCountFromProblem = detectLiteralLeaks(candidate.diff, options.problemStatement);
-      const leakCountFromRepro = options.reproCode
-        ? detectLiteralLeaks(candidate.diff, options.reproCode)
-        : 0;
-      const literalLeaksCount = leakCountFromProblem + leakCountFromRepro;
+    // Detect literal leaks from problem statement or repro test code
+    const leakCountFromProblem = detectLiteralLeaks(candidate.diff, options.problemStatement);
+    const leakCountFromRepro = options.reproCode
+      ? detectLiteralLeaks(candidate.diff, options.reproCode)
+      : 0;
+    const literalLeaksCount = leakCountFromProblem + leakCountFromRepro;
 
-      const diffLines = countDiffLines(candidate.diff);
-      const clusterSize = clusterSizes.get(candidate.id) ?? 1;
+    const diffLines = countDiffLines(candidate.diff);
+    const clusterSize = clusterSizes.get(candidate.id) ?? 1;
 
-      return {
-        candidateId: candidate.id,
-        clean: candidate.syntaxValid && candidate.diagnosticsDelta <= 0 && testResult.exitCode === 0,
-        newFailuresCount: testResult.newFailures.length,
-        reproPassed: testResult.reproPassed,
-        extraCasesFailed: testResult.extraCasesFailed ?? 0,
-        literalLeaksCount,
-        clusterSize,
-        diffLines,
-        filesTouched: candidate.filesTouched.length,
-        index,
-      };
-    },
-  );
+    return {
+      candidateId: candidate.id,
+      clean: candidate.syntaxValid && candidate.diagnosticsDelta <= 0 && testResult.exitCode === 0,
+      newFailuresCount: testResult.newFailures.length,
+      reproPassed: testResult.reproPassed,
+      extraCasesFailed: testResult.extraCasesFailed ?? 0,
+      literalLeaksCount,
+      clusterSize,
+      diffLines,
+      filesTouched: candidate.filesTouched.length,
+      index,
+    };
+  });
 
   const evaluations = await Promise.all(evalPromises);
   return { evaluations, envErrors };

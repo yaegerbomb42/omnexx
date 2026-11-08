@@ -190,7 +190,9 @@ export function assertPathInJail(
 
   if (!isPathInsideRoot(root, canonical)) {
     // Distinguish symlink escape when the lexical path looked inside but realpath moved it.
-    const lexical = isAbsolute(candidatePath) ? resolve(candidatePath) : resolve(root, candidatePath);
+    const lexical = isAbsolute(candidatePath)
+      ? resolve(candidatePath)
+      : resolve(root, candidatePath);
     const lexicallyInside = isPathInsideRoot(root, resolve(lexical));
     throw new PathJailViolationError({
       message: `${candidatePath} resolves outside the jail root`,

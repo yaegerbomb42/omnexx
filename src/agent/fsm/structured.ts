@@ -18,12 +18,20 @@ export interface StructuredSpec<T> {
   schema: z.ZodType<T>;
   maxTokens?: number;
   role?: string;
-  validator?: (data: T) => Promise<{ valid: boolean; error?: string }> | { valid: boolean; error?: string };
+  validator?: (
+    data: T,
+  ) => Promise<{ valid: boolean; error?: string }> | { valid: boolean; error?: string };
 }
 
 export type StructuredResult<T> =
   | { success: true; data: T; turns: number; escalated: boolean }
-  | { success: false; error: 'SCHEMA_EXHAUSTED'; reason: string; turns: number; escalated: boolean };
+  | {
+      success: false;
+      error: 'SCHEMA_EXHAUSTED';
+      reason: string;
+      turns: number;
+      escalated: boolean;
+    };
 
 export type ContentBlock =
   | { type: 'text'; text: string }
@@ -140,7 +148,9 @@ export async function structuredCall<T>(
     // Validate Zod schema
     const parseResult = spec.schema.safeParse(toolUse.input);
     if (!parseResult.success) {
-      const issues = parseResult.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', ');
+      const issues = parseResult.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join(', ');
       lastFailureReason = `Schema validation failed: ${issues}`;
 
       messages.push({

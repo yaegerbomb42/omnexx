@@ -385,7 +385,9 @@ export class PtyBridge {
    * lapses.
    */
   waitForExit(timeoutMs = Number.POSITIVE_INFINITY): Promise<PtyExitInfo> {
-    const promise = this._exited ? Promise.resolve(this.currentExitInfo()) : this.exitPromiseOrCreate();
+    const promise = this._exited
+      ? Promise.resolve(this.currentExitInfo())
+      : this.exitPromiseOrCreate();
     if (timeoutMs === Number.POSITIVE_INFINITY) return promise;
     const timeout = new Promise<null>((resolve) => {
       setTimeout(() => {

@@ -103,10 +103,7 @@ describe('Step 5.6: Strategy Branching & Immutable Evidence Bundle', () => {
       { id: 'auth.test.ts > login', message: 'failed' },
       { id: 'db.test.ts > connect', message: 'timeout' },
     ];
-    const result = routeRejectionStrategy(
-      { status: 'reject_regression' },
-      { regressions },
-    );
+    const result = routeRejectionStrategy({ status: 'reject_regression' }, { regressions });
     expect(result.strategy).toBe('reject_regression');
     expect(result.action).toBe('constrain-patch');
     expect(result.hardConstraints).toEqual(['auth.test.ts > login', 'db.test.ts > connect']);

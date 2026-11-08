@@ -342,7 +342,8 @@ export interface ReproEvidence {
 }
 
 /** Section headers after which the whole block is a cause/fix note; dropped until a blank line. */
-const CAUSE_SECTION = /^(?:root cause|cause|why|why it happens|fix|solution|resolution|patch|what i changed|how i fixed)[:\-….]?\s*$/i;
+const CAUSE_SECTION =
+  /^(?:root cause|cause|why|why it happens|fix|solution|resolution|patch|what i changed|how i fixed)[:\-….]?\s*$/i;
 /** Inline phrases that betray the cause or the intended fix. */
 const CAUSE_PHRASE =
   /\b(?:this is because|that is because|because of|caused by|due to|root cause|reason is|the bug is caused|the fix (?:is|was)|fixed by|was fixed|(?:the |a )?patch(?:ed)? (?:is|was|fixes)|fix is|the solution is|the real issue is|underlying issue is)\b/i;
@@ -381,7 +382,10 @@ export function stripCausalClues(report: string): StrippedReport {
     }
     kept.push(raw);
   }
-  const text = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const text = kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
   return { text, removed };
 }
 
@@ -392,13 +396,17 @@ export function stripCausalClues(report: string): StrippedReport {
  */
 export function buildReproPrompt(evidence: ReproEvidence): StrippedReport & { prompt: string } {
   const stripped = stripCausalClues(evidence.issue);
-  const parts: string[] = [`# Symptom (observed behaviour)\n${stripped.text || '(no usable symptom text)'}`];
+  const parts: string[] = [
+    `# Symptom (observed behaviour)\n${stripped.text || '(no usable symptom text)'}`,
+  ];
   const trace = evidence.stackTrace?.trim();
   if (trace !== undefined && trace !== '') parts.push(`# Stack trace\n${trace}`);
   const excerpt = evidence.suspectExcerpt?.trim();
-  if (excerpt !== undefined && excerpt !== '') parts.push(`# Suspect function (interface excerpt)\n${excerpt}`);
+  if (excerpt !== undefined && excerpt !== '')
+    parts.push(`# Suspect function (interface excerpt)\n${excerpt}`);
   const tests = evidence.nearestTests?.trim();
-  if (tests !== undefined && tests !== '') parts.push(`# Nearest test patterns (mirror these)\n${tests.slice(0, 12_000)}`);
+  if (tests !== undefined && tests !== '')
+    parts.push(`# Nearest test patterns (mirror these)\n${tests.slice(0, 12_000)}`);
   return { ...stripped, prompt: parts.join('\n\n') };
 }
 
@@ -444,14 +452,27 @@ once the bug is fixed:
 Reply only by calling the answer tool.`;
 
 /** Single synthesizer call: the writer's structured answer, or undefined on failure (fail open). */
-export async function synthesizeRepro(run: Run, evidence: ReproEvidence): Promise<ReproResult | undefined> {
+export async function synthesizeRepro(
+  run: Run,
+  evidence: ReproEvidence,
+): Promise<ReproResult | undefined> {
   if (!reproEvidenceSufficient(evidence)) {
-    return { status: 'insufficient_evidence', reason: 'no reproducible symptom (issue body or stack trace) given' };
+    return {
+      status: 'insufficient_evidence',
+      reason: 'no reproducible symptom (issue body or stack trace) given',
+    };
   }
   const { prompt } = buildReproPrompt(evidence);
   try {
     const ask = (text: string) =>
-      askTool(run, REPRO_WRITER_SYSTEM, text, reproResultSchema, 'repro_synth', REPRO_WRITER_MAX_TOKENS);
+      askTool(
+        run,
+        REPRO_WRITER_SYSTEM,
+        text,
+        reproResultSchema,
+        'repro_synth',
+        REPRO_WRITER_MAX_TOKENS,
+      );
     const first = parseReproResult(await ask(prompt));
     if (typeof first !== 'string') return first;
     const second = parseReproResult(
@@ -524,7 +545,7 @@ export function determinismPreamble(content: string): string {
     '',
     'beforeEach(() => {',
     '  vi.useFakeTimers();',
-    '  vi.spyOn(Math, \'random\').mockImplementation(seededRandom(SEED));',
+    "  vi.spyOn(Math, 'random').mockImplementation(seededRandom(SEED));",
     '});',
     '',
     'afterEach(() => {',

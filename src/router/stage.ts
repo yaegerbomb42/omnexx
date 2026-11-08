@@ -114,8 +114,10 @@ export interface ComplexityScore {
   reasons: string[];
 }
 
-const AUTH_DB_REGEX = /\b(?:auth|jwt|token|login|credential|password|session|oauth|db|database|migration|schema|sql|postgres|sqlite|prisma|typeorm)\b/i;
-const ARCH_REGEX = /\b(?:architecture|refactor|migration|redesign|restructure|subsystem|boundary|breaking)\b/i;
+const AUTH_DB_REGEX =
+  /\b(?:auth|jwt|token|login|credential|password|session|oauth|db|database|migration|schema|sql|postgres|sqlite|prisma|typeorm)\b/i;
+const ARCH_REGEX =
+  /\b(?:architecture|refactor|migration|redesign|restructure|subsystem|boundary|breaking)\b/i;
 const RECON_REGEX = /^\s*(?:read|cat|view|ls|list|dir|find|grep|rg|status|diff|check)\b/i;
 
 /**
@@ -137,7 +139,9 @@ export function scoreComplexity(ctx: ComplexityContext): ComplexityScore {
   }
 
   // 2. Multi-file scope
-  const fileCount = Array.isArray(ctx.filesChanged) ? ctx.filesChanged.length : (ctx.filesChanged ?? 0);
+  const fileCount = Array.isArray(ctx.filesChanged)
+    ? ctx.filesChanged.length
+    : (ctx.filesChanged ?? 0);
   if (fileCount > 3) {
     score += 4;
     reasons.push(`Multi-file task (${String(fileCount)} files > 3)`);

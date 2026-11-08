@@ -34,7 +34,13 @@ export type SandboxScrubberAction =
   | { type: 'HYDRATE'; checkpoints: SandboxCheckpoint[]; currentCheckpointId?: string | null }
   | { type: 'SELECT'; index: number }
   | { type: 'ROLLBACK_START'; checkpointId: string }
-  | { type: 'ROLLBACK_DONE'; ok: boolean; checkpointId: string; error?: string; currentIndex?: number }
+  | {
+      type: 'ROLLBACK_DONE';
+      ok: boolean;
+      checkpointId: string;
+      error?: string;
+      currentIndex?: number;
+    }
   | { type: 'STATUS'; text: string; tone: 'info' | 'ok' | 'error' }
   | { type: 'CLEAR_STATUS' };
 
@@ -52,12 +58,19 @@ export function sandboxScrubberReducer(
         const found = checkpoints.findIndex((c) => c.id === action.currentCheckpointId);
         if (found >= 0) currentIndex = found;
       }
-      const selectedIndex = Math.min(Math.max(0, state.selectedIndex), Math.max(0, checkpoints.length - 1));
+      const selectedIndex = Math.min(
+        Math.max(0, state.selectedIndex),
+        Math.max(0, checkpoints.length - 1),
+      );
       return {
         ...state,
         checkpoints,
         currentIndex,
-        selectedIndex: checkpoints.length ? (state.checkpoints.length ? selectedIndex : currentIndex) : 0,
+        selectedIndex: checkpoints.length
+          ? state.checkpoints.length
+            ? selectedIndex
+            : currentIndex
+          : 0,
         rollingBack: false,
         rollbackTargetId: null,
       };
@@ -90,7 +103,7 @@ export function sandboxScrubberReducer(
         status: {
           tone: failed ? 'error' : 'ok',
           text: failed
-            ? action.error ?? `Rollback to ${action.checkpointId} failed.`
+            ? (action.error ?? `Rollback to ${action.checkpointId} failed.`)
             : `Rolled back VM & Git state to t_${currentIndex}.`,
         },
       };
@@ -198,9 +211,7 @@ function render(): void {
   }
   if (ticks) {
     ticks.innerHTML =
-      max <= 0
-        ? '<span>t_0</span><span>t_0</span>'
-        : `<span>t_0</span><span>t_${max}</span>`;
+      max <= 0 ? '<span>t_0</span><span>t_0</span>' : `<span>t_0</span><span>t_${max}</span>`;
   }
   if (rollback instanceof HTMLButtonElement) {
     const canRollback = Boolean(sel) && !state.rollingBack && state.checkpoints.length > 0;
@@ -247,7 +258,8 @@ export function onSandboxScrubberMessage(m: { type: string } & Record<string, un
       dispatch({
         type: 'HYDRATE',
         checkpoints,
-        currentCheckpointId: typeof m.currentCheckpointId === 'string' ? m.currentCheckpointId : null,
+        currentCheckpointId:
+          typeof m.currentCheckpointId === 'string' ? m.currentCheckpointId : null,
       });
     }
     return false; // fan-out (settings may also consume)

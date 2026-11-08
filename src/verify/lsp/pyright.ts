@@ -5,7 +5,10 @@ export function pyrightCommand(): string {
   return process.env.PYRIGHT_LANGSERVER ?? 'pyright-langserver';
 }
 
-export function createPyrightClient(root: string, options?: { timeoutMs?: number; command?: string; args?: string[] }) {
+export function createPyrightClient(
+  root: string,
+  options?: { timeoutMs?: number; command?: string; args?: string[] },
+) {
   return lspClientManager.get(root, 'python', {
     command: options?.command ?? pyrightCommand(),
     args: options?.args ?? ['--stdio'],
@@ -13,7 +16,10 @@ export function createPyrightClient(root: string, options?: { timeoutMs?: number
   });
 }
 
-export function getPyrightClient(root: string, options?: { timeoutMs?: number; command?: string; args?: string[] }) {
+export function getPyrightClient(
+  root: string,
+  options?: { timeoutMs?: number; command?: string; args?: string[] },
+) {
   return createPyrightClient(root, options);
 }
 

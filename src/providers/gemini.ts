@@ -63,7 +63,10 @@ function toContents(req: CompletionRequest): GeminiContent[] {
     for (const b of m.content) {
       if (b.type === 'tool_result')
         parts.push({
-          functionResponse: { name: nameForId.get(b.toolUseId) ?? b.toolUseId, response: { result: b.content } },
+          functionResponse: {
+            name: nameForId.get(b.toolUseId) ?? b.toolUseId,
+            response: { result: b.content },
+          },
         });
       else if (b.type === 'text') parts.push({ text: b.text });
       else if (b.type === 'image')
@@ -164,10 +167,12 @@ export class GeminiProvider implements Provider {
       data = (await res.json()) as GeminiResponse;
     } catch (err) {
       const isAbort =
-        err instanceof DOMException &&
-        (err.name === 'AbortError' || err.name === 'TimeoutError');
+        err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError');
       if (isAbort)
-        throw new ProviderError('gemini timed out reading the response', { retryable: true, cause: err });
+        throw new ProviderError('gemini timed out reading the response', {
+          retryable: true,
+          cause: err,
+        });
       throw new ProviderError(`gemini returned non-JSON (HTTP ${res.status})`, {
         retryable: res.status >= 500,
         status: res.status,

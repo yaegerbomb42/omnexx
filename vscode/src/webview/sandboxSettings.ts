@@ -65,16 +65,12 @@ export function sandboxSettingsReducer(
     case 'SET_MOUNT_MODE':
       return {
         ...state,
-        mounts: state.mounts.map((m) =>
-          m.path === action.path ? { ...m, mode: action.mode } : m,
-        ),
+        mounts: state.mounts.map((m) => (m.path === action.path ? { ...m, mode: action.mode } : m)),
       };
     case 'SET_ENV_MASKED':
       return {
         ...state,
-        env: state.env.map((v) =>
-          v.name === action.name ? { ...v, masked: action.masked } : v,
-        ),
+        env: state.env.map((v) => (v.name === action.name ? { ...v, masked: action.masked } : v)),
       };
     case 'SET_AIRGAP':
       return { ...state, airgap: action.enabled };
@@ -261,7 +257,11 @@ export function wireSandboxSettings(postFn: Post): void {
       if (!path) return;
       dispatch({ type: 'SET_MOUNT_MODE', path, mode });
       post({ type: 'sandboxSetMount', path, mode });
-      dispatch({ type: 'STATUS', text: `Mount ${path} set to ${mode.toUpperCase()}.`, tone: 'info' });
+      dispatch({
+        type: 'STATUS',
+        text: `Mount ${path} set to ${mode.toUpperCase()}.`,
+        tone: 'info',
+      });
       return;
     }
 
@@ -273,7 +273,11 @@ export function wireSandboxSettings(postFn: Post): void {
       const masked = current ? !current.masked : true;
       dispatch({ type: 'SET_ENV_MASKED', name, masked });
       post({ type: 'sandboxSetEnvMask', name, masked });
-      dispatch({ type: 'STATUS', text: `${name} ${masked ? 'masked' : 'unmasked'} for sandbox.`, tone: 'info' });
+      dispatch({
+        type: 'STATUS',
+        text: `${name} ${masked ? 'masked' : 'unmasked'} for sandbox.`,
+        tone: 'info',
+      });
       return;
     }
 

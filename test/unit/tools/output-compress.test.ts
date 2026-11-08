@@ -189,16 +189,17 @@ describe('compressOutput', () => {
       `src/file${i}.ts:${i + 1}:1 - error TS2322: Type 'string' is not assignable to type 'number'.`,
       `  const x${i}: number = "str";`,
     ]).flat();
-    const raw = [
-      ...errorLines,
-      'Found 8 errors in 8 files.',
-    ].join('\n');
+    const raw = [...errorLines, 'Found 8 errors in 8 files.'].join('\n');
 
     const compressed = compressOutput(raw);
-    expect(compressed).toContain("src/file0.ts:1:1 - error TS2322: Type 'string' is not assignable to type 'number'.");
-    expect(compressed).toContain("src/file2.ts:3:1 - error TS2322: Type 'string' is not assignable to type 'number'.");
+    expect(compressed).toContain(
+      "src/file0.ts:1:1 - error TS2322: Type 'string' is not assignable to type 'number'.",
+    );
+    expect(compressed).toContain(
+      "src/file2.ts:3:1 - error TS2322: Type 'string' is not assignable to type 'number'.",
+    );
     expect(compressed).toContain('[... 5 more compiler errors collapsed]');
-    expect(compressed).not.toContain("src/file4.ts:5:1 - error TS2322");
+    expect(compressed).not.toContain('src/file4.ts:5:1 - error TS2322');
     expect(compressed).toContain('Found 8 errors in 8 files.');
   });
 

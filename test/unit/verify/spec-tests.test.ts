@@ -171,7 +171,8 @@ describe('stripCausalClues & buildReproPrompt', () => {
 
   it('builds a symptom-focused prompt with trace and interface but no fix clues', () => {
     const evidence: ReproEvidence = {
-      issue: 'Credit transaction lands twice when retried after a timeout.\nRoot cause: the idempotency key is regenerated per attempt.',
+      issue:
+        'Credit transaction lands twice when retried after a timeout.\nRoot cause: the idempotency key is regenerated per attempt.',
       stackTrace: 'at submitTx (src/pay.ts:41)',
       suspectExcerpt: 'submitTx(input: TxInput): Promise<Tx>',
     };
@@ -197,12 +198,13 @@ describe('parseReproResult', () => {
 
 describe('reproEvidenceSufficient', () => {
   it('requires a long enough symptom or a stack trace', () => {
-    const long = 'A very long reproducible symptom: the queue overflows after 1000 enqueues and throws RangeError here.';
+    const long =
+      'A very long reproducible symptom: the queue overflows after 1000 enqueues and throws RangeError here.';
     expect(reproEvidenceSufficient({ issue: long })).toBe(true);
     expect(reproEvidenceSufficient({ issue: 'short' })).toBe(false);
-    expect(reproEvidenceSufficient({ issue: 'short', stackTrace: 'at overflow (queue.ts:10)' })).toBe(
-      true,
-    );
+    expect(
+      reproEvidenceSufficient({ issue: 'short', stackTrace: 'at overflow (queue.ts:10)' }),
+    ).toBe(true);
   });
 });
 
@@ -221,9 +223,7 @@ function scriptedReproRun(answers: unknown[]) {
       prompts.push(req.messages[0]?.content[0]?.text ?? '');
       return Promise.resolve({
         res: {
-          content: [
-            { type: 'tool_use', id: 'a', name: 'answer', input: answers.shift() },
-          ],
+          content: [{ type: 'tool_use', id: 'a', name: 'answer', input: answers.shift() }],
           stopReason: 'tool_use',
         },
         model: { provider: 'p', id: 'm' },
@@ -234,10 +234,12 @@ function scriptedReproRun(answers: unknown[]) {
 }
 
 describe('synthesizeRepro', () => {
-  const symptom = 'When I reserve stock twice in one session it ships double quantity on the second call.';
+  const symptom =
+    'When I reserve stock twice in one session it ships double quantity on the second call.';
 
   it('returns the structured test from a symptom-focused prompt with fix clues stripped', async () => {
-    const testContent = 'import { expect, it } from "vitest";\nit("fails today", () => { expect(1).toBe(2); });';
+    const testContent =
+      'import { expect, it } from "vitest";\nit("fails today", () => { expect(1).toBe(2); });';
     const { run, prompts } = scriptedReproRun([{ status: 'ok', testContent }]);
     const evidence: ReproEvidence = {
       issue: `${symptom}\nRoot cause: the reservation re-checks available stock after lowering it.`,

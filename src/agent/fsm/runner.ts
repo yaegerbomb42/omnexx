@@ -36,15 +36,16 @@ export interface FsmRunnerOptions {
 }
 
 export function computeInputHash(problemStatement: string, baseSha: string): string {
-  return createHash('sha256')
-    .update(`${baseSha}:${problemStatement.trim()}`)
-    .digest('hex');
+  return createHash('sha256').update(`${baseSha}:${problemStatement.trim()}`).digest('hex');
 }
 
 /**
  * Persists context to disk atomically using temporary file + fsync + rename.
  */
-export async function persistContextAtomically(ctx: FsmContext, storageDir: string): Promise<string> {
+export async function persistContextAtomically(
+  ctx: FsmContext,
+  storageDir: string,
+): Promise<string> {
   await mkdir(storageDir, { recursive: true });
   const targetPath = join(storageDir, 'ctx.json');
   const tempPath = join(storageDir, `ctx.json.tmp.${process.pid}.${Date.now()}`);
@@ -91,8 +92,7 @@ export async function runFsm(
   options: FsmRunnerOptions = {},
 ): Promise<FsmContext> {
   const storageDir =
-    options.storageDir ??
-    join(initParams.repoRoot, '.omnexx', 'runs', initParams.runId, 'fsm');
+    options.storageDir ?? join(initParams.repoRoot, '.omnexx', 'runs', initParams.runId, 'fsm');
 
   const inputHash = computeInputHash(initParams.issue.problemStatement, initParams.baseSha);
 

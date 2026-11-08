@@ -74,9 +74,7 @@ describe('Step 2.6: Google Gemini Context Caching API Integration', () => {
     });
 
     const system: SystemBlock[] = [{ text: 'Large codebase context... '.repeat(1000) }];
-    const tools: ToolSpec[] = [
-      { name: 'read_file', description: 'read', inputSchema: {} },
-    ];
+    const tools: ToolSpec[] = [{ name: 'read_file', description: 'read', inputSchema: {} }];
 
     // First call: creates cache
     const cache1 = await manager.getOrCreateCache({

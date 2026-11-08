@@ -339,9 +339,7 @@ export function validatePlan(parsed: unknown, task: QueuedTask): TaskExecutionPl
     filesToTouch.push(file);
   }
   const touchesKnown =
-    known === null ||
-    filesToTouch.some((f) => known.has(f)) ||
-    filesToTouch.some(isTestFilePath);
+    known === null || filesToTouch.some((f) => known.has(f)) || filesToTouch.some(isTestFilePath);
   if (filesToTouch.length === 0 || !touchesKnown) {
     throw new Error(
       known !== null ? 'plan touches no known target file' : 'plan has no filesToTouch',

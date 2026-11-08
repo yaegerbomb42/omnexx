@@ -343,8 +343,7 @@ export class OpenAICompatProvider implements Provider {
       if (stall?.fired()) throw this.stalled(stall, 'mid-answer', err);
       if (err instanceof ProviderError) throw err;
       const isAbort =
-        err instanceof DOMException &&
-        (err.name === 'AbortError' || err.name === 'TimeoutError');
+        err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError');
       if (isAbort)
         throw new ProviderError(`${this.name} timed out reading the response`, {
           retryable: true,

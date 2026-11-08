@@ -52,7 +52,12 @@ describe('Step 6.6: Phase C Candidate Synthesis with Constructive Diversity (N=3
       },
     };
 
-    const candidates = await runCandidateSynthesis('Null pointer in parser', mockLocalization, mockIntent, caller);
+    const candidates = await runCandidateSynthesis(
+      'Null pointer in parser',
+      mockLocalization,
+      mockIntent,
+      caller,
+    );
     expect(candidates).toHaveLength(3);
     expect(candidates[0]?.id).toBe('c0');
     expect(candidates[1]?.id).toBe('c1');

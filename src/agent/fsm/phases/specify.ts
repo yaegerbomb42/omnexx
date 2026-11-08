@@ -27,7 +27,10 @@ export const reproTestCandidateSchema = z.object({
 export type ReproTestCandidate = z.infer<typeof reproTestCandidateSchema>;
 
 export interface ReproTestRunner {
-  runOnBaseline: (code: string, path: string) => Promise<{ exitCode: number; timedOut: boolean; output: string }>;
+  runOnBaseline: (
+    code: string,
+    path: string,
+  ) => Promise<{ exitCode: number; timedOut: boolean; output: string }>;
 }
 
 export interface SpecificationResult {
@@ -46,7 +49,8 @@ export async function generateIntentSpec(
 ): Promise<IntentSpec> {
   const spec = {
     name: 'IntentSpecification',
-    system: 'Analyze the localized code and provide a root cause analysis, fix strategy, and edge cases.',
+    system:
+      'Analyze the localized code and provide a root cause analysis, fix strategy, and edge cases.',
     prompt: `Issue:\n${problemStatement}\n\nSuspect files:\n${localization.files.join(', ')}\n\nEdit spans:\n${JSON.stringify(localization.spans, null, 2)}`,
     schema: intentSpecSchema,
   };
@@ -74,7 +78,8 @@ export async function admitReproTest(
 ): Promise<{ repro?: ReproTestArtifact; reproStatus: 'reproduced' | 'unavailable' }> {
   const spec = {
     name: 'ReproTestCandidates',
-    system: 'Generate standalone reproduction tests that reproduce the reported bug by failing on baseline.',
+    system:
+      'Generate standalone reproduction tests that reproduce the reported bug by failing on baseline.',
     prompt: `Issue:\n${problemStatement}\n\nIntent:\nRoot Cause: ${intent.rootCause}\nStrategy: ${intent.fixStrategy}`,
     schema: z.object({
       candidates: z.array(reproTestCandidateSchema).min(1).max(3),

@@ -105,10 +105,7 @@ export function verifyEvidenceBundleIntegrity(bundle: EvidenceBundle): boolean {
 /**
  * Persists the evidence bundle to disk with permissions 0o644.
  */
-export async function saveEvidenceBundle(
-  bundle: EvidenceBundle,
-  dir: string,
-): Promise<string> {
+export async function saveEvidenceBundle(bundle: EvidenceBundle, dir: string): Promise<string> {
   if (!verifyEvidenceBundleIntegrity(bundle)) {
     throw new Error(`Refusing to save corrupt or unverified evidence bundle: ${bundle.id}`);
   }

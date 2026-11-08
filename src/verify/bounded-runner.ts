@@ -110,8 +110,10 @@ export async function runBounded(
       }
 
       const durationMs = Date.now() - startTime;
-      const stdout = typeof stdoutBuffer === 'string' ? stdoutBuffer : stdoutBuffer.toString('utf8');
-      const stderr = typeof stderrBuffer === 'string' ? stderrBuffer : stderrBuffer.toString('utf8');
+      const stdout =
+        typeof stdoutBuffer === 'string' ? stdoutBuffer : stdoutBuffer.toString('utf8');
+      const stderr =
+        typeof stderrBuffer === 'string' ? stderrBuffer : stderrBuffer.toString('utf8');
       const output = `${stdout}${stderr}`;
 
       let exitCode = 0;
@@ -189,7 +191,10 @@ export function createBoundedExecutor(defaultOpts: BoundedRunnerOptions = {}): E
 
     const mergedOpts: BoundedRunnerOptions = {
       cwd: opts.cwd,
-      env: { ...(defaultOpts.env as Record<string, string>), ...(opts.env as Record<string, string>) },
+      env: {
+        ...(defaultOpts.env as Record<string, string>),
+        ...(opts.env as Record<string, string>),
+      },
       ...(mergedTimeout !== undefined ? { timeoutMs: mergedTimeout } : {}),
       ...(mergedSignal !== undefined ? { signal: mergedSignal } : {}),
     };

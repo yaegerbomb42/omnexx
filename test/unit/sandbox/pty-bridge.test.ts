@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pidAlive } from '../../../src/core/lock.js';
-import { bindRun, readChildren, unbindRun, type ChildEntry } from '../../../src/core/process-registry.js';
+import {
+  bindRun,
+  readChildren,
+  unbindRun,
+  type ChildEntry,
+} from '../../../src/core/process-registry.js';
 import type { OmnexxPaths } from '../../../src/core/paths.js';
 import {
   PtyBridge,

@@ -188,7 +188,11 @@ describe('Step 6.5: Phase B Specification & Reproduction Admission', () => {
       },
     };
 
-    const res = await runSpecification('Bug', { files: ['src/f.ts'], spans: [], confidence: 0.9 }, caller);
+    const res = await runSpecification(
+      'Bug',
+      { files: ['src/f.ts'], spans: [], confidence: 0.9 },
+      caller,
+    );
     expect(res.intent.rootCause).toBe('Root Cause');
     expect(res.reproStatus).toBe('unavailable');
   });

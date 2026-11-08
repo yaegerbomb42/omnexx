@@ -30,12 +30,7 @@ export async function extractPatchDiff(
     // Ignore when not in a valid git repository or add fails
   }
 
-  const args = [
-    'diff',
-    '--binary',
-    `--unified=${contextLines}`,
-    '--no-color',
-  ];
+  const args = ['diff', '--binary', `--unified=${contextLines}`, '--no-color'];
 
   if (toRef === 'HEAD' || !toRef) {
     args.push(fromRef);

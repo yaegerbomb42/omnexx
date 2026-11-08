@@ -116,10 +116,7 @@ export interface SchedulerOptions {
   signal?: AbortSignal;
 }
 
-export type ToolExecutor = (
-  call: ToolUseCall,
-  signal: AbortSignal,
-) => Promise<ToolResultBlock>;
+export type ToolExecutor = (call: ToolUseCall, signal: AbortSignal) => Promise<ToolResultBlock>;
 
 /**
  * Concurrently executes tool waves while strictly preserving the model's original

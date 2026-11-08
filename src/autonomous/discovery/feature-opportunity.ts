@@ -87,8 +87,15 @@ export class FeatureOpportunityCollector implements DiscoveryCollector {
       } catch {
         continue;
       }
-      const symbol = file.split('/').pop()?.replace(/\.[^.]+$/, '');
-      if (content.includes('TODO') || content.includes('empty state') || content.includes('ErrorBoundary')) {
+      const symbol = file
+        .split('/')
+        .pop()
+        ?.replace(/\.[^.]+$/, '');
+      if (
+        content.includes('TODO') ||
+        content.includes('empty state') ||
+        content.includes('ErrorBoundary')
+      ) {
         findings.push(
           makeFinding({
             collector: this.name,

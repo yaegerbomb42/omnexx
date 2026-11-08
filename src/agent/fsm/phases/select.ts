@@ -1,5 +1,3 @@
-
-
 export interface CandidateEvaluation {
   clean: boolean;
   newFailuresCount: number;
@@ -50,9 +48,7 @@ function compareArrays(a: RankKey, b: RankKey): number {
   return 0;
 }
 
-export function selectBestCandidate(
-  candidates: CandidateEvaluation[],
-): CandidateEvaluation | null {
+export function selectBestCandidate(candidates: CandidateEvaluation[]): CandidateEvaluation | null {
   if (!candidates || candidates.length === 0) return null;
   const sorted = [...candidates].sort((a, b) =>
     compareArrays(computeRankKey(a), computeRankKey(b)),

@@ -5,7 +5,10 @@ export function rustAnalyzerCommand(): string {
   return process.env.RUST_ANALYZER ?? 'rust-analyzer';
 }
 
-export function createRustAnalyzerClient(root: string, options?: { timeoutMs?: number; command?: string; args?: string[] }) {
+export function createRustAnalyzerClient(
+  root: string,
+  options?: { timeoutMs?: number; command?: string; args?: string[] },
+) {
   return lspClientManager.get(root, 'rust', {
     command: options?.command ?? rustAnalyzerCommand(),
     args: options?.args ?? [],
@@ -14,7 +17,10 @@ export function createRustAnalyzerClient(root: string, options?: { timeoutMs?: n
   });
 }
 
-export function getRustAnalyzerClient(root: string, options?: { timeoutMs?: number; command?: string; args?: string[] }) {
+export function getRustAnalyzerClient(
+  root: string,
+  options?: { timeoutMs?: number; command?: string; args?: string[] },
+) {
   return createRustAnalyzerClient(root, options);
 }
 

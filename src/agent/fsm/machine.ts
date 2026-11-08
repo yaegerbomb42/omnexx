@@ -25,9 +25,20 @@ import type { EvidenceBundle } from '../../verify/evidence.js';
 
 export type FsmEvent =
   | { type: 'INTAKE_COMPLETE'; localizationHints?: string[] }
-  | { type: 'LOCALIZED'; files: string[]; spans: FileSpan[]; confidence: number; exploredViaA4?: boolean }
+  | {
+      type: 'LOCALIZED';
+      files: string[];
+      spans: FileSpan[];
+      confidence: number;
+      exploredViaA4?: boolean;
+    }
   | { type: 'CANNOT_LOCALIZE'; reason: string }
-  | { type: 'SPECIFIED'; intent?: IntentSpec; repro?: ReproTestArtifact; reproStatus: 'reproduced' | 'unavailable' }
+  | {
+      type: 'SPECIFIED';
+      intent?: IntentSpec;
+      repro?: ReproTestArtifact;
+      reproStatus: 'reproduced' | 'unavailable';
+    }
   | { type: 'CANDIDATES_SYNTHESIZED'; candidates: CandidatePatch[] }
   | { type: 'SYNTHESIS_FAILED'; reason: string }
   | { type: 'VERIFICATION_COMPLETE'; evaluations: CandidateEvaluation[] }
@@ -35,7 +46,12 @@ export type FsmEvent =
   | { type: 'NO_VIABLE_CANDIDATE'; reason: string }
   | { type: 'FINALIZED'; verified: boolean; patchDiff: string }
   | { type: 'ABORT_REQUESTED'; reason: string; kind: 'env' | 'budget' }
-  | { type: 'RETRY_STEP'; targetState: ActiveFsmState; rungIncrement?: boolean; tombstone?: string };
+  | {
+      type: 'RETRY_STEP';
+      targetState: ActiveFsmState;
+      rungIncrement?: boolean;
+      tombstone?: string;
+    };
 
 export type FsmEffect =
   | { type: 'RUN_INTAKE' }
@@ -135,12 +151,14 @@ function resolveNextState(
   switch (ctx.state) {
     case 'INTAKE':
       if (event.type === 'INTAKE_COMPLETE') return { targetState: 'A_LOCALIZE' };
-      if (event.type === 'CANNOT_LOCALIZE') return { targetState: 'DONE_NO_PATCH', errorReason: event.reason };
+      if (event.type === 'CANNOT_LOCALIZE')
+        return { targetState: 'DONE_NO_PATCH', errorReason: event.reason };
       break;
 
     case 'A_LOCALIZE':
       if (event.type === 'LOCALIZED') return { targetState: 'B_SPECIFY' };
-      if (event.type === 'CANNOT_LOCALIZE') return { targetState: 'DONE_NO_PATCH', errorReason: event.reason };
+      if (event.type === 'CANNOT_LOCALIZE')
+        return { targetState: 'DONE_NO_PATCH', errorReason: event.reason };
       break;
 
     case 'B_SPECIFY':
@@ -193,10 +211,7 @@ function resolveNextState(
 
 function transition(ctx: FsmContext, to: FsmState, eventType: string): FsmContext {
   const now = Date.now();
-  const nextHistory = [
-    ...ctx.history,
-    { from: ctx.state, to, event: eventType, timestamp: now },
-  ];
+  const nextHistory = [...ctx.history, { from: ctx.state, to, event: eventType, timestamp: now }];
 
   const nextVisits = { ...ctx.visits };
   nextVisits[to] += 1;
@@ -270,7 +285,10 @@ function determineEffect(ctx: FsmContext, state: FsmState): FsmEffect {
     case 'E_SELECT':
       return { type: 'RUN_SELECT' };
     case 'F_FINALIZE':
-      return { type: 'RUN_FINALIZE', candidateId: ctx.bestCandidateId ?? ctx.candidates[0]?.id ?? '' };
+      return {
+        type: 'RUN_FINALIZE',
+        candidateId: ctx.bestCandidateId ?? ctx.candidates[0]?.id ?? '',
+      };
     case 'DONE_VERIFIED':
     case 'DONE_UNVERIFIED':
     case 'DONE_NO_PATCH':

@@ -170,7 +170,10 @@ export class PersistentLspClient {
     } catch {
       return;
     }
-    if (typeof (msg as LspResponse).id === 'number' && ((msg as LspResponse).result !== undefined || (msg as LspResponse).error !== undefined)) {
+    if (
+      typeof (msg as LspResponse).id === 'number' &&
+      ((msg as LspResponse).result !== undefined || (msg as LspResponse).error !== undefined)
+    ) {
       const response = msg as LspResponse;
       const id = response.id as number;
       const pending = this.pending.get(id);
@@ -190,9 +193,7 @@ export class PersistentLspClient {
       const params = notification.params ?? {};
       const uri = params.uri ?? '';
       const raw = Array.isArray(params.diagnostics) ? params.diagnostics : [];
-      const diags = raw.map((d) =>
-        normalizeLspDiagnostic(uriToPath(uri), d, this.defaultSource()),
-      );
+      const diags = raw.map((d) => normalizeLspDiagnostic(uriToPath(uri), d, this.defaultSource()));
       this.diagnosticsByUri.set(uri, diags);
       this.onDiagnosticsCallback?.(uri, diags);
     }

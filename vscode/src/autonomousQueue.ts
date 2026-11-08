@@ -43,7 +43,14 @@ export interface QueueSnapshot {
 }
 
 export type QueueNode =
-  | { kind: 'action'; label: string; description: string; tooltip: string; icon: string; command: string }
+  | {
+      kind: 'action';
+      label: string;
+      description: string;
+      tooltip: string;
+      icon: string;
+      command: string;
+    }
   | { kind: 'task'; task: QueueTask }
   | { kind: 'tombstones'; items: QueueTombstone[] }
   | { kind: 'tombstone'; item: QueueTombstone }

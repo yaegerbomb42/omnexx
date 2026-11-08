@@ -12,7 +12,9 @@ describe('Step 2.1: Static & Generic Tool Schemas', () => {
       // Assert no local machine absolute paths or timestamps leaked into descriptions or schemas
       expect(serialized).not.toMatch(/\/Users\//);
       expect(serialized).not.toMatch(/\/home\//);
-      expect(serialized).not.toMatch(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i);
+      expect(serialized).not.toMatch(
+        /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
+      );
       expect(serialized).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
     }
   });

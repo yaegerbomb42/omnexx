@@ -25,7 +25,9 @@ describe('PersistentLspClient with mock JSON-RPC streams', () => {
     }, 10);
     await startPromise;
 
-    const reqPromise = client.request('textDocument/diagnostic', { textDocument: { uri: 'file:///a.py' } });
+    const reqPromise = client.request('textDocument/diagnostic', {
+      textDocument: { uri: 'file:///a.py' },
+    });
     setTimeout(() => {
       input.write(frame({ jsonrpc: '2.0', id: 2, result: { items: [] } }));
     }, 10);

@@ -91,7 +91,11 @@ export class CacheMeter {
   }
 
   /** Convert a DeepSeek-format usage object into a TurnUsage. */
-  static fromDeepSeek(promptTokens: number, cachedTokens?: number, readCacheTokens?: number): TurnUsage {
+  static fromDeepSeek(
+    promptTokens: number,
+    cachedTokens?: number,
+    readCacheTokens?: number,
+  ): TurnUsage {
     return {
       promptTokens,
       cachedPromptTokens: cachedTokens,

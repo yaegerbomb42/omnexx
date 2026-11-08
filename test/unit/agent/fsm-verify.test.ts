@@ -89,7 +89,10 @@ describe('Step 6.7: Phase D Parallel Verification & Import-Path Sentinel', () =>
             reproPassed: true,
             newFailures: [],
             importPathChecks: [
-              { packageName: 'my-pkg', resolvedFile: '/tmp/repo-worktree/node_modules/my-pkg/index.js' },
+              {
+                packageName: 'my-pkg',
+                resolvedFile: '/tmp/repo-worktree/node_modules/my-pkg/index.js',
+              },
             ],
           };
         }

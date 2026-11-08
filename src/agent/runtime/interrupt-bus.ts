@@ -48,7 +48,9 @@ export class TurnInterruptBus {
     };
 
     this.currentInterrupt = event;
-    this.abortController.abort(new Error(`Interrupted: ${reason}${payload ? ` - ${payload}` : ''}`));
+    this.abortController.abort(
+      new Error(`Interrupted: ${reason}${payload ? ` - ${payload}` : ''}`),
+    );
 
     for (const listener of this.listeners) {
       try {

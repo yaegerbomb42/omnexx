@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { CacheMeter, fromAnthropic, fromOpenAI, fromDeepSeek } from '../../../src/telemetry/cache-meter.js';
+import {
+  CacheMeter,
+  fromAnthropic,
+  fromOpenAI,
+  fromDeepSeek,
+} from '../../../src/telemetry/cache-meter.js';
 
 describe('CacheMeter', () => {
   describe('recordTurn', () => {
@@ -46,7 +51,11 @@ describe('CacheMeter', () => {
 
     it('handles optional fields', () => {
       const usage = fromDeepSeek(100);
-      expect(usage).toEqual({ promptTokens: 100, cachedPromptTokens: undefined, readCacheTokens: undefined });
+      expect(usage).toEqual({
+        promptTokens: 100,
+        cachedPromptTokens: undefined,
+        readCacheTokens: undefined,
+      });
     });
   });
 

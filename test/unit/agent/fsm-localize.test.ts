@@ -32,7 +32,9 @@ describe('Step 6.4: Phase A Hierarchical Localization & Bounded Exploration (A4)
               name: 'answer',
               input: {
                 files: ['src/parser/ast.ts'],
-                spans: [{ path: 'src/parser/ast.ts', startLine: 12, endLine: 35, symbol: 'parseNode' }],
+                spans: [
+                  { path: 'src/parser/ast.ts', startLine: 12, endLine: 35, symbol: 'parseNode' },
+                ],
                 confidence: 0.85,
                 exploredViaA4: false,
               },
@@ -115,7 +117,12 @@ describe('Step 6.4: Phase A Hierarchical Localization & Bounded Exploration (A4)
       },
     };
 
-    const res = await runLocalization('Unclear syntax error', ['src/parser/ast.ts'], caller, toolCtx);
+    const res = await runLocalization(
+      'Unclear syntax error',
+      ['src/parser/ast.ts'],
+      caller,
+      toolCtx,
+    );
     expect(res.exploredViaA4).toBe(true);
     expect(outlineCalls).toBeGreaterThan(0);
     expect(outlineCalls).toBeLessThanOrEqual(A4_MAX_TOTAL_CALLS);

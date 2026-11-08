@@ -91,7 +91,9 @@ describe('reproduce', () => {
       const dir = await mkdtemp(join(tmpdir(), 'omnexx-test-repro-'));
       const test: ReproTest = {
         command: `node ${REPRO_DIR}/fail.js`,
-        files: [{ path: `${REPRO_DIR}/fail.js`, content: 'throw new Error("expected bug symptom");' }],
+        files: [
+          { path: `${REPRO_DIR}/fail.js`, content: 'throw new Error("expected bug symptom");' },
+        ],
       };
 
       const mockExecutor: Executor = () =>

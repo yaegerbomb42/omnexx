@@ -88,7 +88,9 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .sb-rollback:hover:not(:disabled) {
@@ -249,12 +251,12 @@
   font-weight: 600;
 }
 
-.sb-mode-toggle button[aria-pressed="true"] {
+.sb-mode-toggle button[aria-pressed='true'] {
   color: var(--fg);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-.sb-mode-toggle button[data-mode="rw"][aria-pressed="true"] {
+.sb-mode-toggle button[data-mode='rw'][aria-pressed='true'] {
   color: var(--warn);
   background: color-mix(in srgb, var(--warn) 16%, transparent);
 }
@@ -306,13 +308,13 @@
   font-family: var(--vscode-font-family);
 }
 
-.sb-env-toggle[aria-pressed="true"] {
+.sb-env-toggle[aria-pressed='true'] {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
   background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 
-.sb-env-toggle.masked[aria-pressed="false"] {
+.sb-env-toggle.masked[aria-pressed='false'] {
   color: var(--warn);
 }
 
@@ -371,12 +373,12 @@
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.sb-switch[aria-checked="true"] {
+.sb-switch[aria-checked='true'] {
   background: color-mix(in srgb, var(--bad) 30%, transparent);
   border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
 }
 
-.sb-switch[aria-checked="true"]::after {
+.sb-switch[aria-checked='true']::after {
   transform: translateX(14px);
   background: var(--bad);
 }

@@ -63,7 +63,7 @@ function isBloatExempt(filePath: string): boolean {
     norm.startsWith('.nyc_output/') ||
     norm.includes('/coverage/') ||
     norm.endsWith('.lcov') ||
-    norm.endsWith('.json') && norm.includes('coverage')
+    (norm.endsWith('.json') && norm.includes('coverage'))
   ) {
     return true;
   }
@@ -769,9 +769,7 @@ export class VerificationPipeline {
         cwd: root,
         timeoutMs,
       });
-      tscErrors = `${tsc.stdout}\n${tsc.stderr}`
-        .split('\n')
-        .filter((l) => /error TS\d+/.test(l));
+      tscErrors = `${tsc.stdout}\n${tsc.stderr}`.split('\n').filter((l) => /error TS\d+/.test(l));
       if (tsc.exitCode !== 0 || tsc.timedOut) {
         diagnostics.push(
           `tsc failed (exit ${tsc.exitCode}${tsc.timedOut ? ', timed out' : ''}): ${tscErrors.slice(0, 5).join(' | ') || 'no error lines captured'}`,
@@ -912,7 +910,9 @@ export class VerificationPipeline {
     } catch {
       const errDetail = (suite.stderr || suite.stdout).trim();
       const snippet = errDetail ? `: ${errDetail.slice(-500)}` : '';
-      diagnostics.push(`vitest JSON report missing/unparsable — full suite result unknown${snippet}`);
+      diagnostics.push(
+        `vitest JSON report missing/unparsable — full suite result unknown${snippet}`,
+      );
     }
     const failedIds: string[] = [];
     for (const fileResult of report.testResults ?? []) {
@@ -1056,9 +1056,7 @@ export class VerificationPipeline {
     const diagnostics: string[] = [];
 
     const srcFiles = diff.files.filter(
-      (f) =>
-        (f.startsWith('src/') || f.startsWith('test/')) &&
-        !isAnyTestFile(f),
+      (f) => (f.startsWith('src/') || f.startsWith('test/')) && !isAnyTestFile(f),
     );
     const testFiles = diff.files.filter(isAnyTestFile);
     if (!testFiles.length) {

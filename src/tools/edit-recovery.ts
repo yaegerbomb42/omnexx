@@ -165,9 +165,7 @@ export function findMatchingSymbol(text: string, oldStr: string): SymbolMatch | 
   const region = basicClosestRegion(text, oldStr);
   const windowMin = Math.max(1, region.start - 20);
   const windowMax = Math.min(fileLines.length, region.start + 20);
-  const nearbySymbols = fileSymbols.filter(
-    (s) => s.line >= windowMin && s.line <= windowMax,
-  );
+  const nearbySymbols = fileSymbols.filter((s) => s.line >= windowMin && s.line <= windowMax);
 
   if (nearbySymbols.length === 1 && nearbySymbols[0]) {
     const sym = nearbySymbols[0];

@@ -96,7 +96,8 @@ async function runExistsGate(gate: GateConfig, ctx: GateRunContext): Promise<Gat
     };
   }
   const target = resolve(ctx.cwd, rel);
-  const inside = target === ctx.cwd || target.startsWith(ctx.cwd + '/') || target.startsWith(ctx.cwd + '\\\\');
+  const inside =
+    target === ctx.cwd || target.startsWith(ctx.cwd + '/') || target.startsWith(ctx.cwd + '\\\\');
   if (!inside) {
     await writeFile(logFile, `missing: ${rel} (outside worktree)\\n`);
     return {
@@ -105,7 +106,9 @@ async function runExistsGate(gate: GateConfig, ctx: GateRunContext): Promise<Gat
       exitCode: 1,
       timedOut: false,
       durationMs: Date.now() - started,
-      failures: [{ id: `${gate.name}:exists`, message: `expected ${rel} to exist inside the worktree` }],
+      failures: [
+        { id: `${gate.name}:exists`, message: `expected ${rel} to exist inside the worktree` },
+      ],
       structured: true,
       logFile,
     };

@@ -151,7 +151,10 @@ class Checker {
 
   check(command: string, depth = 0): PolicyVerdict {
     if (depth > 3) return deny('nesting', 'too many nested shells');
-    const lines = command.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+    const lines = command
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
     if (lines.length > 1) {
       for (const line of lines) {
         const v = this.check(line, depth);
@@ -224,14 +227,31 @@ class Checker {
     for (;;) {
       const head = basename(argv[0] ?? '');
       if (head === 'env') {
-        if (argv.some((a) => a === '-S' || a === '--split-string' || a.startsWith('-S') || a.startsWith('--split-string')))
+        if (
+          argv.some(
+            (a) =>
+              a === '-S' ||
+              a === '--split-string' ||
+              a.startsWith('-S') ||
+              a.startsWith('--split-string'),
+          )
+        )
           return deny('wrapper', 'env -S/--split-string is not allowed');
         argv = argv.slice(1);
         while (argv.length) {
           const a = argv[0] ?? '';
-          if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) { argv = argv.slice(1); continue; }
-          if (a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') { argv = argv.slice(2); continue; }
-          if (a.startsWith('-')) { argv = argv.slice(1); continue; }
+          if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) {
+            argv = argv.slice(1);
+            continue;
+          }
+          if (a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') {
+            argv = argv.slice(2);
+            continue;
+          }
+          if (a.startsWith('-')) {
+            argv = argv.slice(1);
+            continue;
+          }
           break;
         }
         continue;
@@ -240,8 +260,14 @@ class Checker {
         argv = argv.slice(1);
         while (argv.length && (argv[0] ?? '').startsWith('-')) {
           const a = argv[0] ?? '';
-          if (a === '-n' || a === '--adjustment') { argv = argv.slice(2); continue; }
-          if (a.startsWith('-n') || a.startsWith('--adjustment=')) { argv = argv.slice(1); continue; }
+          if (a === '-n' || a === '--adjustment') {
+            argv = argv.slice(2);
+            continue;
+          }
+          if (a.startsWith('-n') || a.startsWith('--adjustment=')) {
+            argv = argv.slice(1);
+            continue;
+          }
           argv = argv.slice(1);
         }
         while (argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? '')) argv = argv.slice(1);
@@ -251,8 +277,14 @@ class Checker {
         argv = argv.slice(1);
         while (argv.length && (argv[0] ?? '').startsWith('-')) {
           const a = argv[0] ?? '';
-          if (a === '-s' || a === '--signal' || a === '-k' || a === '--kill-after') { argv = argv.slice(2); continue; }
-          if (a.startsWith('--signal=') || a.startsWith('--kill-after=')) { argv = argv.slice(1); continue; }
+          if (a === '-s' || a === '--signal' || a === '-k' || a === '--kill-after') {
+            argv = argv.slice(2);
+            continue;
+          }
+          if (a.startsWith('--signal=') || a.startsWith('--kill-after=')) {
+            argv = argv.slice(1);
+            continue;
+          }
           argv = argv.slice(1);
         }
         if (/^\d/.test(argv[0] ?? '')) argv = argv.slice(1);

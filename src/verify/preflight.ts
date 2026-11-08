@@ -120,9 +120,13 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
         try {
           const ext = request.file.toLowerCase().split('.').pop();
           if (ext === 'py') {
-            lspDiagsCollected = await runPyrightDiagnostics(request.root, request.file, { timeoutMs: 3_000 });
+            lspDiagsCollected = await runPyrightDiagnostics(request.root, request.file, {
+              timeoutMs: 3_000,
+            });
           } else if (ext === 'rs') {
-            lspDiagsCollected = await runRustDiagnostics(request.root, request.file, { timeoutMs: 3_000 });
+            lspDiagsCollected = await runRustDiagnostics(request.root, request.file, {
+              timeoutMs: 3_000,
+            });
           }
         } catch {
           // LSP is best effort

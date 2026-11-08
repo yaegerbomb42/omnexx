@@ -42,7 +42,9 @@ describe('Step 3.5: Micro-Amortized History Compaction (micro-compaction.ts)', (
     // Turn 3 (Cold): Huge output
     {
       role: 'assistant',
-      content: [{ type: 'tool_use', id: 'bash_huge', name: 'bash', input: { command: 'cat huge.log' } }],
+      content: [
+        { type: 'tool_use', id: 'bash_huge', name: 'bash', input: { command: 'cat huge.log' } },
+      ],
     },
     {
       role: 'user',
@@ -106,6 +108,8 @@ describe('Step 3.5: Micro-Amortized History Compaction (micro-compaction.ts)', (
 
     // Hot Window: Message 7 (latest turn result) is strictly untouched
     const hotResult = result.messages[8]?.content[0];
-    expect(hotResult && 'content' in hotResult ? hotResult.content : '').toContain('HOT READ RESULT');
+    expect(hotResult && 'content' in hotResult ? hotResult.content : '').toContain(
+      'HOT READ RESULT',
+    );
   });
 });

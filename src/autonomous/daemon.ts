@@ -752,7 +752,9 @@ export class AutonomousDaemon {
     this.watchdog.noteProgress(task.taskId);
     try {
       const plan = await this.withWatchdogHeartbeat(task.taskId, () => this.planTask(task));
-      const worktree = await this.withWatchdogHeartbeat(task.taskId, () => this.prepareWorktree(task));
+      const worktree = await this.withWatchdogHeartbeat(task.taskId, () =>
+        this.prepareWorktree(task),
+      );
       // IMPLEMENT → VERIFY loop: a REPAIR verdict sends the task back to
       // IMPLEMENT with the verification diagnostics as the opening nudge, up
       // to MAX_REPAIR_ROUNDS (the pipeline FAILs at that round, which ends

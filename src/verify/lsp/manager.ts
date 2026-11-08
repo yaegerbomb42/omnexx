@@ -21,11 +21,19 @@ export class LspClientManager {
     return client;
   }
 
-  getClient(root: string, language: string, options?: Partial<LspClientOptions>): PersistentLspClient {
+  getClient(
+    root: string,
+    language: string,
+    options?: Partial<LspClientOptions>,
+  ): PersistentLspClient {
     return this.get(root, language, options);
   }
 
-  acquire(root: string, language: string, options?: Partial<LspClientOptions>): PersistentLspClient {
+  acquire(
+    root: string,
+    language: string,
+    options?: Partial<LspClientOptions>,
+  ): PersistentLspClient {
     return this.get(root, language, options);
   }
 
