@@ -1,23 +1,40 @@
+import { writeFile } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
 import { afterEdit } from '../tools/post-edit.js';
+import { runAutofix } from './autofix.js';
+import { formatSource } from './formatters.js';
 import type { Diagnostic, PreflightRequest, PreflightResult } from './preflight-types.js';
 
 export const MAX_PREFLIGHT_TIMEOUT_MS = 4_000;
 
+/** Absolute path for a request file path (relative paths resolve against the project root). */
+function absolutePath(root: string, file: string): string {
+  return isAbsolute(file) ? file : resolve(root, file);
+}
+
+/** The result returned for a skipped/aborted/time-budget preflight. */
+function skippedResult(startTime: number): PreflightResult {
+  return {
+    formatted: false,
+    fixed: 0,
+    diagnostics: [],
+    durationMs: Date.now() - startTime,
+    status: 'skipped',
+  };
+}
+
 /**
- * Orchestrates pre-flight mutation analysis (formatting, diagnostics, baseline diffing)
- * bounded by a strict 4,000ms timeout ceiling.
+ * Orchestrates pre-flight mutation analysis, bounded by a strict 4,000ms timeout ceiling.
+ *
+ * Pipeline: format the edited content in memory → auto-fix (writing changes to disk) → run
+ * language-server/diagnostic verification against the clean content. Formatting and autofix
+ * status are passed through on {@link PreflightResult} so the agent receives clean code.
  */
 export function runPreflight(request: PreflightRequest): Promise<PreflightResult> {
   const startTime = Date.now();
 
   if (request.signal?.aborted) {
-    return Promise.resolve({
-      formatted: false,
-      fixed: 0,
-      diagnostics: [],
-      durationMs: 0,
-      status: 'skipped',
-    });
+    return Promise.resolve(skippedResult(startTime));
   }
 
   return new Promise<PreflightResult>((resolve) => {
@@ -26,13 +43,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
     const timer = setTimeout(() => {
       if (!resolved) {
         resolved = true;
-        resolve({
-          formatted: false,
-          fixed: 0,
-          diagnostics: [],
-          durationMs: Date.now() - startTime,
-          status: 'skipped',
-        });
+        resolve(skippedResult(startTime));
       }
     }, MAX_PREFLIGHT_TIMEOUT_MS);
 
@@ -43,13 +54,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           if (!resolved) {
             resolved = true;
             clearTimeout(timer);
-            resolve({
-              formatted: false,
-              fixed: 0,
-              diagnostics: [],
-              durationMs: Date.now() - startTime,
-              status: 'skipped',
-            });
+            resolve(skippedResult(startTime));
           }
         },
         { once: true },
@@ -58,6 +63,31 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
 
     const runAsync = async (): Promise<void> => {
       try {
+        // 1. Format in memory (never writes; the formatter decides what counts as formatted).
+        let workingContent = request.after;
+        let formatted = false;
+        const fmt = await formatSource(request.root, request.file, workingContent);
+        if (fmt.formatted && fmt.content !== workingContent) {
+          workingContent = fmt.content;
+          formatted = true;
+        }
+
+        // 2. Auto-fix; persist fixes to disk so diagnostics see the clean content.
+        let fixedCount = 0;
+        let rulesFixed: string[] = [];
+        const fix = await runAutofix(request.root, request.file, workingContent);
+        if (fix.fixed && fix.content !== workingContent) {
+          workingContent = fix.content;
+          fixedCount = fix.rulesFixed.length;
+          rulesFixed = fix.rulesFixed;
+          try {
+            await writeFile(absolutePath(request.root, request.file), workingContent, 'utf8');
+          } catch {
+            // A failed disk write never fails the preflight; diagnostics still run on the buffer.
+          }
+        }
+
+        // 3. Diagnostic verification against the clean, formatted code.
         let tailNote = '';
         if (request.ctx) {
           tailNote = await afterEdit(request.ctx, request.file, request.before, {
@@ -65,10 +95,10 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
             formatTimeoutMs: 1_000,
           });
         }
+
         if (!resolved) {
           resolved = true;
           clearTimeout(timer);
-          const formatted = tailNote.includes('Formatted with');
           const diags: Diagnostic[] = [];
           const diagRegex = /⚠\s+line\s+(\d+):\s+(TS\d+)\s+(.+)/g;
           let m: RegExpExecArray | null;
@@ -85,12 +115,14 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
             });
           }
           resolve({
-            formatted,
-            fixed: 0,
+            formatted: formatted || tailNote.includes('Formatted with'),
+            fixed: fixedCount,
             diagnostics: diags,
             durationMs: Date.now() - startTime,
             status: diags.length > 0 ? 'issues' : 'clean',
             tailNote,
+            content: workingContent,
+            rulesFixed,
           });
         }
       } catch {
@@ -104,6 +136,8 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
             durationMs: Date.now() - startTime,
             status: 'clean',
             tailNote: '',
+            content: request.after,
+            rulesFixed: [],
           });
         }
       }
