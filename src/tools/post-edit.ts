@@ -416,7 +416,7 @@ async function pythonSyntax(abs: string, text: string, ms: number): Promise<Diag
   return [{ line: res.line ?? 1, code: 'SyntaxError', message: res.msg ?? 'invalid syntax' }];
 }
 
-const key = (d: Diag): string => `${d.code} ${d.message}`;
+const key = (d: Diag): string => `${d.file ?? ''}:${d.code}:${d.message}`;
 
 /** The problems in `after` that `before` did not have (by code and message). */
 export function newDiags(before: readonly Diag[], after: readonly Diag[]): Diag[] {
@@ -432,10 +432,11 @@ export function newDiags(before: readonly Diag[], after: readonly Diag[]): Diag[
 export function renderDiags(diags: readonly Diag[]): string {
   if (!diags.length) return '';
   const rows = diags.slice(0, MAX_DIAGS).map((d) => {
-    const row = `⚠ line ${d.line}: ${d.code} ${d.message}`;
+    const loc = d.file ? `${d.file}:${String(d.line)}` : `line ${String(d.line)}`;
+    const row = `⚠ ${loc}: ${d.code} ${d.message}`;
     return row.length > MAX_DIAG_CHARS ? `${row.slice(0, MAX_DIAG_CHARS - 1)}…` : row;
   });
-  const more = diags.length > MAX_DIAGS ? `\n(+${diags.length - MAX_DIAGS} more)` : '';
+  const more = diags.length > MAX_DIAGS ? `\n(+${String(diags.length - MAX_DIAGS)} more)` : '';
   return `\n${rows.join('\n')}${more}`;
 }
 

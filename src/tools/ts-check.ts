@@ -1,7 +1,8 @@
 import { askTsWorker, disposeTsWorkers, hasRepoTypescript, LS_PRELUDE } from './ts-worker.js';
 
-/** One diagnostic on the edited file. */
+/** One diagnostic on the edited file or an affected reverse-importer. */
 export interface Diag {
+  file?: string;
   line: number;
   code: string;
   message: string;
@@ -12,16 +13,57 @@ export interface DiagPair {
   after: Diag[];
 }
 
-/** The worker answers "diagnostics for this file before and after the edit". */
+/** The worker answers "diagnostics for this file and affected reverse-importers before and after the edit". */
 const WORKER_SOURCE = `${LS_PRELUDE}
-function diags(file, text) {
-  overrides.set(file, text);
-  versions.set(file, (versions.get(file) || 0) + 1);
-  return [...ls.getSyntacticDiagnostics(file), ...ls.getSemanticDiagnostics(file)].map((d) => ({
+const path = require('node:path');
+
+function getDiagnosticsForFile(f, targetFile) {
+  const isTarget = f === targetFile;
+  const raw = isTarget
+    ? [...ls.getSyntacticDiagnostics(f), ...ls.getSemanticDiagnostics(f)]
+    : ls.getSemanticDiagnostics(f);
+
+  const relFile = path.relative(root, f);
+  return raw.map((d) => ({
+    ...(isTarget ? {} : { file: relFile }),
     line: d.file && d.start !== undefined ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : 0,
     code: 'TS' + d.code,
     message: ts.flattenDiagnosticMessageText(d.messageText, ' '),
   }));
+}
+
+function findReverseImporters(targetFile) {
+  const targetBase = targetFile.replace(/\\.[cm]?[jt]sx?$/, '');
+  const importers = [];
+  const allFiles = host.getScriptFileNames();
+  for (const f of allFiles) {
+    if (f === targetFile) continue;
+    const snap = host.getScriptSnapshot(f);
+    if (!snap) continue;
+    const text = snap.getText(0, snap.getLength());
+    const pre = ts.preProcessFile(text);
+    const dir = path.dirname(f);
+    for (const imp of pre.importedFiles) {
+      const resolved = path.resolve(dir, imp.fileName).replace(/\\.[cm]?[jt]sx?$/, '');
+      if (resolved === targetBase) {
+        importers.push(f);
+        break;
+      }
+    }
+    if (importers.length >= 5) break;
+  }
+  return importers;
+}
+
+function diags(file, text) {
+  overrides.set(file, text);
+  versions.set(file, (versions.get(file) || 0) + 1);
+
+  const targetDiags = getDiagnosticsForFile(file, file);
+  const importers = findReverseImporters(file);
+  const importerDiags = importers.flatMap((imp) => getDiagnosticsForFile(imp, file));
+
+  return [...targetDiags, ...importerDiags];
 }
 parentPort.on('message', ({ id, file, before, after }) => {
   reply(id, () => {

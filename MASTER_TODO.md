@@ -91,7 +91,7 @@ flowchart TD
   - **Dependencies:** Step 1.2
   - **Acceptance:** File edits with trailing semicolons or bad formatting return cleanly formatted snippets to the caller on the first turn.
 
-- [ ] **Step 1.4: Expand TypeScript Worker to Affected Reverse-Importers**
+- [x] **Step 1.4: Expand TypeScript Worker to Affected Reverse-Importers**
   - **Files:** `src/tools/ts-check.ts`, `src/tools/ts-worker.ts`, `src/verify/impact-analysis.ts`
   - **Action:** Retain the persistent Node.js worker thread containing `ts.createLanguageService()`. Compute immediate impact graph: changed file + direct reverse-importers. Query syntactic and semantic diagnostics across the impact set so breaking exported interface changes are caught immediately.
   - **Dependencies:** Step 1.3
@@ -619,7 +619,7 @@ flowchart TD
 | Phase | Subsystem Focus | Total Steps | Completed | Est. Token Savings | Est. Turn Savings | Primary Metric Target |
 |---|---|:---:|:---:|:---:|:---:|:---:|
 | **Phase 0** | SWE-bench Core Remediation | 5 | 5 / 5 | Baseline | Baseline | 100% Valid Patch Formats & Diffs |
-| **Phase 1** | Pre-flight Diagnostic Interceptor | 11 | 6 / 11 | ~15–20% | ~0.7 turns/task | Zero Syntax/Lint Errors to LLM |
+| **Phase 1** | Pre-flight Diagnostic Interceptor | 11 | 7 / 11 | ~15–20% | ~0.7 turns/task | Zero Syntax/Lint Errors to LLM |
 | **Phase 2** | Prompt Topology & KV-Cache | 7 | 0 / 7 | 40–72% Input | N/A (Latency) | >80% Cache Hit Ratio Across Providers |
 | **Phase 3** | Async Agent Engine (`runAgentLoop`) | 8 | 0 / 8 | ~25% Output | ~1.5 turns/task | Concurrency Speedup + Zero Orphan Use |
 | **Phase 4** | 3-Tier Model Cascade Router | 6 | 0 / 6 | ~70% Cost | N/A (Cost) | <$0.30 / Exploration Run |
@@ -628,5 +628,5 @@ flowchart TD
 | **Phase 7** | Oracle-Guided Tree Search (OGTS) | 7 | 0 / 7 | Adaptive | High Accuracy | +15–25% Relative SWE-bench Pass Rate |
 | **Phase 8** | Zero-Trust Sandbox & PTY Engine | 7 | 0 / 7 | N/A (Safety) | Fast Tool PTY | Total Host & Kernel Isolation |
 | **Phase 9** | VS Code Extension & UI System | 6 | 0 / 6 | DX / UX | Interactive | Native PTY Terminal + 24 Screen Design |
-| **TOTAL** | **Full Omnexx Engineering Overhaul** | **71** | **11 / 71** | **~60–80% Net** | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **TOTAL** | **Full Omnexx Engineering Overhaul** | **71** | **12 / 71** | **~60–80% Net** | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
