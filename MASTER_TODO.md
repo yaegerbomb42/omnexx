@@ -396,7 +396,7 @@ flowchart TD
   - **Dependencies:** Step 6.1
   - **Acceptance:** Killing process mid-run and resuming recovers exact state without repeating completed model calls.
 
-- [ ] **Step 6.3: Universal `structuredCall` Contract**
+- [x] **Step 6.3: Universal `structuredCall` Contract**
   - **Files:** `src/agent/fsm/structured.ts`
   - **Action:** Implement `structuredCall<T>(run, spec: StructuredSpec<T>)`. Force single answer tool via `z.toJSONSchema(spec.schema)` on `run.cheapComplete`. Run deterministic ground-truth validators (paths exist, spans in range). Provide at most 2 repair turns showing validation errors, 1 model escalation, then typed `SCHEMA_EXHAUSTED`.
   - **Dependencies:** Step 6.2
