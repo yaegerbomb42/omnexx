@@ -3,6 +3,8 @@ import { isAbsolute, resolve } from 'node:path';
 import { afterEdit, onHost } from '../tools/post-edit.js';
 import { runAutofix } from './autofix.js';
 import { formatSource } from './formatters.js';
+import { runPyrightDiagnostics } from './lsp/pyright.js';
+import { runRustDiagnostics } from './lsp/rust-analyzer.js';
 import type { Diagnostic, PreflightRequest, PreflightResult } from './preflight-types.js';
 
 export const MAX_PREFLIGHT_TIMEOUT_MS = 4_000;
@@ -113,10 +115,23 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           });
         }
 
+        // 3b. Live LSP diagnostics for Python and Rust edits (best effort, 3s ceiling)
+        let lspDiagsCollected: Diagnostic[] = [];
+        try {
+          const ext = request.file.toLowerCase().split('.').pop();
+          if (ext === 'py') {
+            lspDiagsCollected = await runPyrightDiagnostics(request.root, request.file, { timeoutMs: 3_000 });
+          } else if (ext === 'rs') {
+            lspDiagsCollected = await runRustDiagnostics(request.root, request.file, { timeoutMs: 3_000 });
+          }
+        } catch {
+          // LSP is best effort
+        }
+
         if (!resolved) {
           resolved = true;
           clearTimeout(timer);
-          const diags: Diagnostic[] = [];
+          const diags: Diagnostic[] = [...lspDiagsCollected];
           const diagRegex = /⚠\s+line\s+(\d+):\s+(TS\d+)\s+(.+)/g;
           let m: RegExpExecArray | null;
           while ((m = diagRegex.exec(tailNote)) !== null) {
