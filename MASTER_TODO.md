@@ -106,13 +106,13 @@ flowchart TD
   - **Dependencies:** Step 1.4
   - **Acceptance:** Editing a file with 10 existing errors introduces 1 new error; preflight output reports exactly 1 new error.
 
-- [ ] **Step 1.6: In-Process ESLint Auto-Fixer**
+- [x] **Step 1.6: In-Process ESLint Auto-Fixer**
   - **Files:** `src/verify/autofix.ts`
   - **Action:** Integrate Node.js `ESLint` API (`eslint.lintText(source, { filePath, fix: true })`). Resolve project-local ESLint config rooted at project root. Restrict automatic fixes to safe categories: `fixTypes: ["problem", "layout"]`. Write fixed content to disk and re-trigger diagnostic verification.
   - **Dependencies:** Step 1.5
   - **Acceptance:** Unused variables or layout issues configured in `.eslintrc` are fixed on disk automatically without an LLM turn.
 
-- [ ] **Step 1.7: Multi-Language Formatter Consolidation (Prettier, Ruff, gofmt, rustfmt)**
+- [x] **Step 1.7: Multi-Language Formatter Consolidation (Prettier, Ruff, gofmt, rustfmt)**
   - **Files:** `src/verify/formatters.ts`
   - **Action:** Consolidate formatting dispatch currently scattered across `post-edit.ts`. Respect project-local configs (`.prettierrc`, `ruff.toml`). Enforce bounded 500ms timeouts per formatter.
   - **Dependencies:** Step 1.6
@@ -151,7 +151,7 @@ flowchart TD
 
 *Re-architect `src/core/` and `src/providers/` to maintain strict byte-for-byte prefix stability, unlocking 40–72% input cost reductions and dropping Time-to-First-Token (TTFT) from ~3–4s to <500ms.*
 
-- [ ] **Step 2.1: Audit & Genericize Tool Schemas**
+- [x] **Step 2.1: Audit & Genericize Tool Schemas**
   - **Files:** `src/tools/registry.ts`, `src/tools/contract.ts`, `src/tools/`
   - **Action:** Strip all dynamic workspace paths, active file lists, and session timestamps from tool descriptions and parameters. Ensure tool schemas remain 100% static and generic across sessions. Move all project-specific pathing into the Level 1 System Prompt block.
   - **Dependencies:** None
@@ -163,7 +163,7 @@ flowchart TD
   - **Dependencies:** Step 2.1
   - **Acceptance:** SHA-256 hash of the initial system prompt prefix remains stable across consecutive turns within a session.
 
-- [ ] **Step 2.3: Deterministic Serialization for OpenAI Endpoints**
+- [x] **Step 2.3: Deterministic Serialization for OpenAI Endpoints**
   - **Files:** `src/providers/openai-compat.ts`, `src/providers/cache-pinning.ts`
   - **Action:** Implement deterministic JSON serialization using `fast-json-stable-stringify` (or equivalent key-sorting serializer) for tools arrays and system messages before sending to OpenAI/DeepSeek endpoints.
   - **Dependencies:** Step 2.2
@@ -280,7 +280,7 @@ flowchart TD
 
 *Offload 70–80% of routine exploration and formatting turns to low-cost Tier 1/2 models ($0.02–$0.25/1k tokens), reserving Tier 3 frontier models ($10.00/1k tokens) for multi-file root-cause repair.*
 
-- [ ] **Step 4.1: Deterministic $O(1)$ Fast-Path Action Classifier**
+- [x] **Step 4.1: Deterministic $O(1)$ Fast-Path Action Classifier**
   - **Files:** `src/router/classify.ts`, `src/router/actions.ts`
   - **Action:** Expand `cycleAction` with high-confidence regex rules mapping operations to Tier 1:
     - Reconnaissance: `grep`, `find_files`, `read_symbol`, `list_directory`, `git_status`, `git_log`.
