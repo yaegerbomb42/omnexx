@@ -284,8 +284,9 @@ export function toolContext(run: Run, edited: Set<string>): ToolContext {
   let n = 0;
   const { judge } = run;
   const ctx: ToolContext = {
-    jail: new PathJail(run.worktree),
+    jail: run.sandbox ? run.sandbox.jail : new PathJail(run.worktree),
     exec: run.exec,
+    ...(run.sandbox ? { sandbox: run.sandbox } : {}),
     env: run.childEnv,
     store: run.store,
     events: run.events,

@@ -273,7 +273,29 @@ export const bashTool: Tool<typeof schema> = {
       }
     }
 
-    const r = await (ctx.exec ?? runShell)(command, {
+    let executor = ctx.exec;
+    if (!executor && ctx.sandbox) {
+      const sandbox = ctx.sandbox;
+      executor = async (cmd, opts) => {
+        const start = Date.now();
+        const res = await sandbox.execute({
+          command: cmd,
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(opts.env ? { env: opts.env } : {}),
+          ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+        });
+        const output = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        return {
+          exitCode: res.exitCode,
+          output,
+          durationMs: res.durationMs || Date.now() - start,
+          timedOut: res.timedOut,
+          cwd: opts.cwd,
+        };
+      };
+    }
+
+    const r = await (executor ?? runShell)(command, {
       ...(heredoc ? { stdin: heredoc.stdin } : {}),
       cwd: ctx.jail.root,
       env: execEnv,

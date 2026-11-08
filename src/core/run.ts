@@ -47,6 +47,7 @@ import { usageFile, type OmnexxPaths } from './paths.js';
 import type { Plan } from './plan.js';
 import { RunStore, type Phase, type RunState } from './run-store.js';
 import { initLoadedToolsState, type LoadedToolsState } from '../tools/request-tools.js';
+import type { SandboxSession } from '../sandbox/session.js';
 
 export interface RunHooks {
   /** Called after a phase transition is persisted, before its side effects. Chaos tests kill here. */
@@ -154,6 +155,8 @@ export class Run {
   idleTimedOut = false;
   /** Where commands run. The supervisor swaps in the docker sandbox when sandbox = "docker". */
   exec: Executor = runShell;
+  /** Active zero-trust sandbox execution session (Step 8.6). */
+  sandbox?: SandboxSession;
   private readonly baseActiveMs: number;
   /** Waiting time that doesn't count as active (daily-cap pauses). */
   private excludedMs = 0;

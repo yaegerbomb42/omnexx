@@ -6,6 +6,7 @@ import type { RunningContext } from '../core/running-context.js';
 import type { PolicyContext } from '../security/command-policy.js';
 import { OutsideRootError, type PathJail } from '../security/paths.js';
 import type { Redactor } from '../security/redact.js';
+import type { SandboxSession } from '../sandbox/session.js';
 import type { SubagentResult } from '../agent/subagent.js';
 import type { ContractGate } from '../core/contract.js';
 
@@ -19,6 +20,8 @@ export interface HelperCard {
 export interface ToolContext {
   /** Where `bash` runs: the host, or the run's sandbox. */
   exec?: Executor;
+  /** Isolated sandbox execution session (Step 8.6). */
+  sandbox?: SandboxSession;
   jail: PathJail;
   env: Record<string, string>;
   store: RunStore;

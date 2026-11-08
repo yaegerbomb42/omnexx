@@ -553,7 +553,7 @@ _Implement complete workspace isolation, multi-runtime containment (worktree jai
   - **Dependencies:** Step 8.2
   - **Acceptance:** PTY processes spawn cleanly, transmit raw ANSI escape sequences to listeners, and terminate cleanly on exit.
 
-- [ ] **Step 8.6: Wire Execution Loop to Sandbox Runtimes**
+- [x] **Step 8.6: Wire Execution Loop to Sandbox Runtimes**
   - **Files:** `src/core/cycle.ts`, `src/agent/loop.ts`, `src/tools/bash.ts`
   - **Action:** Replace direct host bash execution in `cycle.ts` and `loop.ts` with `session.runtime.execute()` and `session.runtime.spawnPty()`. Ensure all editing and search tools operate strictly within the provisioned sandbox root.
   - **Dependencies:** Steps 8.1–8.5
@@ -627,9 +627,9 @@ _Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extens
 | **Phase 5** | Differential TDR & Worktrees         |      6      |    6 / 6    |        ~15%        |   ~2.0 turns/task   |     Zero Regression Commits Accepted      |
 | **Phase 6** | Decoupled Issue-Resolution FSM       |      8      |    8 / 8    |        ~30%        |  Bounded (11 nom)   | Bounded Cost ($1.00 max) + Replayability  |
 | **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    7 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
-| **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    6 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
+| **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    7 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
 | **Phase 9** | VS Code Extension & UI System        |      6      |    6 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
-| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **70 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **71 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
 ---
 
