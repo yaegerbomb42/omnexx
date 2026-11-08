@@ -207,7 +207,7 @@ export function toggleSandboxSettings(): void {
 export function onSandboxSettingsMessage(m: { type: string } & Record<string, unknown>): boolean {
   if (m.type === 'sandboxState') {
     const mounts = Array.isArray(m.mounts)
-      ? (m.mounts as Array<Record<string, unknown>>)
+      ? (m.mounts as Record<string, unknown>[])
           .filter((x) => typeof x.path === 'string')
           .map((x) => ({
             path: x.path as string,
@@ -216,7 +216,7 @@ export function onSandboxSettingsMessage(m: { type: string } & Record<string, un
           }))
       : state.mounts;
     const env = Array.isArray(m.env)
-      ? (m.env as Array<Record<string, unknown>>)
+      ? (m.env as Record<string, unknown>[])
           .filter((x) => typeof x.name === 'string')
           .map((x) => ({
             name: x.name as string,

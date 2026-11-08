@@ -233,7 +233,7 @@ function triggerRollback(): void {
 export function onSandboxScrubberMessage(m: { type: string } & Record<string, unknown>): boolean {
   if (m.type === 'sandboxState') {
     const checkpoints = Array.isArray(m.checkpoints)
-      ? (m.checkpoints as Array<Record<string, unknown>>)
+      ? (m.checkpoints as Record<string, unknown>[])
           .filter((x) => typeof x.id === 'string')
           .map((x, i) => ({
             id: x.id as string,
@@ -253,7 +253,7 @@ export function onSandboxScrubberMessage(m: { type: string } & Record<string, un
     return false; // fan-out (settings may also consume)
   }
   if (m.type === 'sandboxCheckpoints' && Array.isArray(m.checkpoints)) {
-    const checkpoints = (m.checkpoints as Array<Record<string, unknown>>)
+    const checkpoints = (m.checkpoints as Record<string, unknown>[])
       .filter((x) => typeof x.id === 'string')
       .map((x, i) => ({
         id: x.id as string,
