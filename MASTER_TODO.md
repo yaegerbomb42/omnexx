@@ -157,7 +157,7 @@ flowchart TD
   - **Dependencies:** None
   - **Acceptance:** Tool schemas serialized to JSON remain identical byte-for-byte across two distinct repository sessions.
 
-- [ ] **Step 2.2: Purge Ephemeral Tokens from System Prefix**
+- [x] **Step 2.2: Purge Ephemeral Tokens from System Prefix**
   - **Files:** `src/core/prompt.ts`, `src/agent/prompts.ts`, `src/core/running-context.ts`
   - **Action:** Remove shifting timestamps (`Current Time: {{timestamp}}`), randomized UUIDs, and volatile turn counters from the initial system prompt. Move volatile session metadata to the dynamic user prompt edge.
   - **Dependencies:** Step 2.1
@@ -169,7 +169,7 @@ flowchart TD
   - **Dependencies:** Step 2.2
   - **Acceptance:** Two requests containing identical tool definitions in differing JavaScript object property orders produce identical payload strings.
 
-- [ ] **Step 2.4: Three-Level Prompt Topology Assembler**
+- [x] **Step 2.4: Three-Level Prompt Topology Assembler**
   - **Files:** `src/core/prompt-assembler.ts`, `src/core/prompt.ts`
   - **Action:** Build `CacheOptimizedAssembler` partitioning prompts into:
     - **Level 0 (Immutable Core):** Agent identity, behavioral guardrails, generic tool schemas.
