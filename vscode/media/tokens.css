@@ -83,6 +83,19 @@
   --shadow-md: 0 2px 6px rgb(0 0 0 / 14%), 0 8px 20px rgb(0 0 0 / 10%);
 
   --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+
+  /* Omnexx minimal surface set (Phase 9): namespaced aliases over the tokens
+     above and VS Code theme variables, so the floating composer, tool cards
+     and terminal drawer share one surface language. The hex values are the
+     roadmap 9.6 fallbacks, used only when no theme variable resolves. */
+  --omnexx-bg-primary: var(--vscode-sideBar-background, #121316);
+  --omnexx-bg-secondary: var(--vscode-editor-background, #121316);
+  --omnexx-bg-card: var(--card);
+  --omnexx-border-subtle: var(--line, #262930);
+  --omnexx-accent: var(--accent, #6366f1);
+  --omnexx-accent-alt: #06b6d4;
+  --omnexx-text-muted: var(--muted);
+  --omnexx-radius: var(--radius-lg);
 }
 
 body.vscode-light {

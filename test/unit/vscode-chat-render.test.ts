@@ -10,6 +10,7 @@ import {
   contextPercent,
   escapeHtml,
   formatClock,
+  formatElapsedMs,
   formatTokens,
   logRole,
   formatUsd,
@@ -146,6 +147,15 @@ describe('formatting', () => {
     expect(formatUsd(0)).toBe('$0.00');
     expect(formatUsd(0.004)).toBe('<$0.01');
     expect(formatUsd(1.234)).toBe('$1.23');
+  });
+
+  it('formats elapsed milliseconds for live tool cards', () => {
+    expect(formatElapsedMs(0)).toBe('0ms');
+    expect(formatElapsedMs(842)).toBe('842ms');
+    expect(formatElapsedMs(999)).toBe('999ms');
+    expect(formatElapsedMs(12_345)).toBe('12.3s');
+    expect(formatElapsedMs(125_000)).toBe('2m 05s');
+    expect(formatElapsedMs(-50)).toBe('0ms');
   });
 
   it('computes cache hits and context fill', () => {

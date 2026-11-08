@@ -17,6 +17,7 @@ import {
   estimateHtml,
   etaText,
   formatClock,
+  formatElapsedMs,
   formatTokens,
   formatUsd,
   logRole,
@@ -409,8 +410,14 @@ function kindBreakdown(lines: readonly string[]): string {
   return [...counts.entries()].map(([k, n]) => `${String(n)} ${toolBadgeLabel(k)}`).join(' · ');
 }
 
-/** Renders a grouped tool execution cluster with semantic pills and collapsible overflow. */
-function renderToolCluster(b: Block, isActiveTail: boolean): string {
+/**
+ * Renders a grouped tool execution cluster with semantic pills and collapsible overflow.
+ * The active (still running) cluster renders as one collapsible card whose header
+ * carries a live elapsed counter and a stdout preview pill showing the latest tool
+ * line — the last `act` entry, which is the most recent tool output the renderer
+ * sees. `startedAt` is when the block was first seen (blockSeenAt in drawConversation).
+ */
+function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number): string {
   const validLines = b.lines.filter((l) => l.trim());
   if (!validLines.length) return '';
 
@@ -441,6 +448,19 @@ function renderToolCluster(b: Block, isActiveTail: boolean): string {
       })
       .join('');
   };
+
+  if (isActiveTail) {
+    // One collapsible card while the cluster runs: header with the live
+    // elapsed counter + stdout preview, body with every tool line. Open while
+    // running so live output is visible; a deliberate close sticks, like the
+    // think accordions (the toggle listener tracks data-disclosure-id).
+    const lastLine = validLines.at(-1) ?? '';
+    const kind = toolKind(lastLine);
+    const started = startedAt ?? Date.now();
+    const cardId = `toolcard-${String(b.id)}`;
+    const cardOpen = openDisclosures.has(cardId) || !userClosedDisclosures.has(cardId);
+    return `<div class="msg tool-card is-active"><details class="tool-card-fold" data-disclosure-id="${cardId}"${cardOpen ? ' open' : ''}><summary class="tool-card-head"><span class="chev" aria-hidden="true"></span><span class="tool-badge k-${kind}">${toolBadgeLabel(kind)}</span><span class="tool-elapsed" data-started-at="${String(started)}" title="Elapsed since this tool cluster started">0ms</span><span class="tool-stdout-pill" title="${escapeHtml(lastLine)}">${escapeHtml(lastLine)}</span></summary><ul class="msg tools">${renderRuns(validLines, 0)}</ul></details></div>`;
+  }
 
   if (validLines.length <= TOOL_CLUSTER_COLLAPSE_THRESHOLD) {
     return `<ul class="msg tools">${renderRuns(validLines, 0)}</ul>`;
@@ -487,7 +507,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
   }
 
   if (b.kind === 'act') {
-    return renderToolCluster(b, isActiveTail);
+    return renderToolCluster(b, isActiveTail, seenAt);
   }
 
   if (b.kind === 'think') {
@@ -1188,6 +1208,18 @@ setInterval(() => {
   const eta = document.getElementById('eta');
   if (eta) eta.textContent = etaText(state?.waiting, Date.now());
 }, CLOCK_TICK_MS);
+
+/** Live elapsed counters on active tool cards: ticked at 10 Hz so the millisecond
+ * readout moves while a tool runs. A block re-render resets the text to "0ms";
+ * the next tick fixes it within 100ms. */
+const TOOL_ELAPSED_TICK_MS = 100;
+setInterval(() => {
+  for (const node of document.querySelectorAll<HTMLElement>('.tool-elapsed')) {
+    const startedAt = Number(node.dataset.startedAt);
+    if (!Number.isFinite(startedAt)) continue;
+    node.textContent = formatElapsedMs(Date.now() - startedAt);
+  }
+}, TOOL_ELAPSED_TICK_MS);
 post({ type: 'ready' });
 input.focus();
 

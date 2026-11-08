@@ -8,6 +8,7 @@ import { ChatProcess, type ServerMessage } from './chatProcess.js';
 import { BUNDLED_VERSION, engine, refreshEngine } from './engine.js';
 import { FORWARD } from './forward.js';
 import { parseLocation } from './location.js';
+import { TerminalView } from './terminal-view.js';
 import { primaryFolder } from './tree.js';
 
 const BREW_PATHS = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'];
@@ -31,11 +32,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private contextPaths = new Map<string, boolean>();
   private modelsWaiters = new Map<number, (items: ModelItem[], unreachable: string[]) => void>();
   private modelsWaiterId = 0;
+  /** The live terminal drawer session (host side); the webview owns its UI. */
+  private readonly terminal: TerminalView;
 
   constructor(private readonly extensionUri: vscode.Uri) {
     this.server = new ChatProcess(primaryFolder());
+    this.terminal = new TerminalView((msg) => {
+      this.post(msg);
+    });
     this.subscriptions.push(
       this.server,
+      this.terminal,
       this.server.onMessage((m) => {
         this.fromServer(m);
       }),
@@ -67,6 +74,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   /** Focus the panel and put the cursor in the input. */
   async focus(): Promise<void> {
     await vscode.commands.executeCommand(`${ChatViewProvider.viewId}.focus`);
+  }
+
+  /** Open the live terminal drawer: focus the panel, then start (or re-show) the session. */
+  async openTerminal(): Promise<void> {
+    await this.focus();
+    this.terminal.start();
+  }
+
+  /** Toggle split-view (conversation left, live terminal right) in the webview. */
+  toggleSplitView(): void {
+    this.terminal.toggleSplitView();
+  }
+
+  /** Post a message to the chat as if the user typed it (used by diff re-roll). */
+  sendMessage(text: string): void {
+    if (!this.server.running) this.server.start();
+    this.server.send({ type: 'send', text });
   }
 
   newChat(): void {
@@ -178,6 +202,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     else if (type === 'toggleDaemon') {
       await vscode.commands.executeCommand('omnexx.toggleAutonomousDaemon');
     }
+    // Live terminal drawer: handled here, never forwarded to the chat server.
+    else if (type === 'terminalStart')
+      this.terminal.start(
+        typeof m.command === 'string' ? m.command : undefined,
+        typeof m.cols === 'number' ? m.cols : 80,
+        typeof m.rows === 'number' ? m.rows : 24,
+      );
+    else if (type === 'terminalInput' && typeof m.data === 'string') this.terminal.write(m.data);
+    else if (type === 'terminalResize' && typeof m.cols === 'number' && typeof m.rows === 'number')
+      this.terminal.resize(m.cols, m.rows);
+    else if (type === 'terminalStop') this.terminal.stop();
+    else if (type === 'terminalSplit') this.toggleSplitView();
     else if (type === 'editToml')
       await openSettingsFile(join(primaryFolder() ?? homedir(), 'omnexx.toml'), PROJECT_STARTER);
     else if (type === 'editUserConfig') await openSettingsFile(userConfigPath(), USER_STARTER);
@@ -463,6 +499,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       vscode.Uri.joinPath(this.extensionUri, 'media', 'settings.css'),
     );
     const js = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'out', 'chat.js'));
+    const xtermCss = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'out', 'xterm.css'),
+    );
+    const xtermJs = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'out', 'xterm.js'));
+    const terminalJs = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'terminal.js'),
+    );
     const logo = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'logo.png'));
     const csp = [
       "default-src 'none'",
@@ -480,6 +523,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 <link rel="stylesheet" href="${tokensCss.toString()}">
 <link rel="stylesheet" href="${css.toString()}">
 <link rel="stylesheet" href="${settingsCss.toString()}">
+<link rel="stylesheet" href="${xtermCss.toString()}">
 <title>omnexx</title>
 </head>
 <body data-logo="${logo.toString()}" data-power="off">
@@ -599,6 +643,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   </div>
 </footer>
 <script nonce="${nonce}" src="${js.toString()}"></script>
+<script nonce="${nonce}" src="${xtermJs.toString()}"></script>
+<script nonce="${nonce}" src="${terminalJs.toString()}"></script>
 </body>
 </html>`;
   }

@@ -21,6 +21,9 @@ export default tseslint.config(
       'test/.build/**',
       'eslint.config.js',
       'vscode/build.mjs',
+      // Plain-JS webview asset (terminal drawer controller): not part of any
+      // tsconfig, so the project service cannot type-check it — like build.mjs.
+      'vscode/media/terminal.js',
       'scripts/copy-kernel-data.mjs',
     ],
   },

@@ -1861,6 +1861,62 @@ details.msg.think[open] > summary::after {
   margin: var(--space-3) 0 var(--space-2);
 }
 
+/* Tool execution card: the active cluster as one collapsible card. The header
+   carries the live elapsed counter and the stdout preview pill (latest tool
+   line, ellipsized; full text in the tooltip). */
+.msg.tool-card {
+  border: 1px solid var(--omnexx-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--omnexx-bg-card);
+  padding: var(--space-2) var(--space-3);
+}
+
+.msg.tool-card.is-active {
+  border-color: color-mix(in srgb, var(--omnexx-accent) 35%, transparent);
+}
+
+.tool-card-fold > summary.tool-card-head {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  font-size: var(--fs-xs);
+  user-select: none;
+}
+
+.tool-card-fold > summary.tool-card-head::-webkit-details-marker {
+  display: none;
+}
+
+.tool-card-fold[open] > summary .chev {
+  transform: rotate(45deg) translateY(-2px);
+}
+
+.tool-card-head .tool-elapsed {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--omnexx-accent);
+}
+
+.tool-stdout-pill {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--omnexx-text-muted);
+}
+
+.msg.tool-card .msg.tools {
+  margin: var(--space-2) 0 0;
+}
+
 /* Active Working Cockpit HUD */
 .working.cockpit-hud {
   display: flex;
@@ -2090,14 +2146,20 @@ details.msg.think[open] > summary::after {
 
 /* Composer: the input is one flat card — borderless textarea inside, a filled
    round send button, and the focus ring on the card, not the textarea. */
+/* Floating bottom composer dock: an inset card on the panel surface — model
+   selector (#model in the statusline) and action pills unchanged inside it.
+   It stays pinned to the bottom as the body's last flex child. */
 .composer {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding: 10px var(--pad-x) var(--space-5);
-  background: transparent;
-  border-top: 1px solid var(--line);
+  margin: 0 var(--pad-x) var(--space-4);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  background: var(--omnexx-bg-card);
+  border: 1px solid var(--omnexx-border-subtle);
+  border-radius: var(--omnexx-radius);
+  box-shadow: var(--shadow-md);
   flex: none;
 }
 
@@ -2411,7 +2473,8 @@ body.waking #power {
 .jump {
   position: absolute;
   right: 14px;
-  bottom: 136px;
+  /* Above the floating composer dock (dock height + bottom margin). */
+  bottom: 156px;
   z-index: var(--z-float);
   display: grid;
   place-items: center;
@@ -2951,6 +3014,209 @@ body.waking #power {
 
 @media (prefers-reduced-motion: reduce) {
   .ko-phase {
+    transition: none;
+  }
+}
+
+/* Live terminal drawer (Phase 9): xterm.js canvas in a docked drawer under the
+   conversation, or a fixed right-hand pane in split-view. All surfaces use the
+   --omnexx-* tokens. */
+.terminal-drawer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 260px;
+  min-height: 0;
+  margin: 0 var(--pad-x) var(--space-3);
+  background: var(--omnexx-bg-primary);
+  border: 1px solid var(--omnexx-border-subtle);
+  border-radius: var(--omnexx-radius);
+  overflow: hidden;
+}
+
+.terminal-drawer.collapsed {
+  height: 34px;
+}
+
+.terminal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 34px;
+  padding: 0 var(--space-3);
+  background: var(--omnexx-bg-card);
+  border-bottom: 1px solid var(--omnexx-border-subtle);
+  font-size: var(--fs-xs);
+  color: var(--omnexx-text-muted);
+  user-select: none;
+}
+
+.terminal-head .t-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+
+.terminal-head .t-status {
+  flex: none;
+  font-family: var(--mono);
+}
+
+.terminal-head button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--omnexx-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1;
+}
+
+.terminal-head button:hover {
+  background: color-mix(in srgb, var(--omnexx-accent) 12%, transparent);
+  color: var(--fg);
+}
+
+.terminal-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.terminal-screen {
+  position: absolute;
+  inset: 0;
+  padding: var(--space-2) var(--space-3);
+}
+
+.terminal-screen .xterm {
+  height: 100%;
+}
+
+/* Fallback renderer when xterm.js failed to load: a plain <pre> with a small
+   ANSI color parser (terminal.js) and a one-line input for typing. */
+.terminal-fallback-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-fallback {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-y: auto;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.terminal-fallback-input {
+  flex: none;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--omnexx-border-subtle);
+  background: var(--omnexx-bg-card);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: var(--space-2) var(--space-3);
+}
+
+.ansi-1 {
+  font-weight: 700;
+}
+.ansi-30 {
+  color: #7a7a7a;
+}
+.ansi-31 {
+  color: #f87171;
+}
+.ansi-32 {
+  color: #3fb950;
+}
+.ansi-33 {
+  color: #f59e0b;
+}
+.ansi-34 {
+  color: #58a6ff;
+}
+.ansi-35 {
+  color: #c084fc;
+}
+.ansi-36 {
+  color: #2dd4bf;
+}
+.ansi-37 {
+  color: #d4d4d4;
+}
+.ansi-90 {
+  color: #9d9d9d;
+}
+.ansi-91 {
+  color: #ffa198;
+}
+.ansi-92 {
+  color: #56d364;
+}
+.ansi-93 {
+  color: #e3b341;
+}
+.ansi-94 {
+  color: #79c0ff;
+}
+.ansi-95 {
+  color: #d2a8ff;
+}
+.ansi-96 {
+  color: #39c5cf;
+}
+.ansi-97 {
+  color: #f0f0f0;
+}
+
+/* Split view: conversation on the left, live terminal fixed on the right.
+   The body's right padding narrows every panel child (log, composer) so the
+   fixed drawer never overlaps them. */
+body.split-view {
+  padding-right: min(46%, 720px);
+}
+
+body.split-view .terminal-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-float);
+  width: min(46%, 720px);
+  height: auto;
+  margin: 0;
+  border: 0;
+  border-left: 1px solid var(--omnexx-border-subtle);
+  border-radius: 0;
+}
+
+body.split-view .terminal-drawer.collapsed {
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-head button {
     transition: none;
   }
 }
