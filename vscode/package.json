@@ -238,6 +238,12 @@
         "title": "Reject Patch & Re-roll",
         "category": "omnexx",
         "icon": "$(circle-slash)"
+      },
+      {
+        "command": "omnexx.openSplitDiff",
+        "title": "Open Split Diff Viewer",
+        "category": "omnexx",
+        "icon": "$(split-horizontal)"
       }
     ],
     "menus": {

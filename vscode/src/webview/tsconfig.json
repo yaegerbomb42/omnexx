@@ -18,6 +18,8 @@
     // xterm.js bundle entry (terminal drawer) + the CSS-import declaration it needs.
     "xterm-shim.ts",
     "css.d.ts",
+    // Split-diff viewer bundle entry.
+    "diffView.ts",
     // DOM test of roles.ts: typechecked here, with the DOM lib, not by the root config.
     "../../../test/unit/vscode-roles-providers.test.ts"
   ],

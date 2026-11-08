@@ -47,6 +47,17 @@ await build({
   minify: true,
 });
 
+// Split-diff viewer: its own bundle (out/diff.js) for the webview panel.
+await build({
+  entryPoints: [join(here, 'src/webview/diffView.ts')],
+  outfile: join(here, 'out/diff.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+  minify: true,
+});
+
 await build({
   entryPoints: { index: join(root, 'src/cli/index.ts') },
   outdir: join(here, 'out/cli'),

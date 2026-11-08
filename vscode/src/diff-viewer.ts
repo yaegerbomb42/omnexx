@@ -107,6 +107,104 @@ export async function openPatchDiff(options: OpenPatchOptions): Promise<string> 
   return id;
 }
 
+/**
+ * Open a patch in the virtualized split-diff webview panel (Phase 9,
+ * roadmap 9.3); returns the patch id. The panel is a separate id in the
+ * patches map from any native diff of the same patch, so accepting or
+ * rejecting in one surface never closes the other. Accept/Reject come back
+ * as webview messages and reuse acceptPatch/rejectPatch, so the semantics
+ * are identical to the native diff; the panel closes once the patch is
+ * resolved (a cancelled reject prompt leaves it open). Closing the panel
+ * by hand drops its patch entry.
+ */
+export function openSplitDiffViewer(
+  options: OpenPatchOptions,
+  host: PatchReviewHost,
+  extensionUri: vscode.Uri,
+): string {
+  const id = `patch-${randomBytes(6).toString('hex')}`;
+  const patch: PatchData = {
+    id,
+    file: options.file,
+    original: options.original,
+    proposed: options.proposed,
+    ...(options.taskId ? { taskId: options.taskId } : {}),
+  };
+  patches.set(id, patch);
+  const panel = vscode.window.createWebviewPanel(
+    'omnexxSplitDiff',
+    `${options.file} (split diff)`,
+    vscode.ViewColumn.Beside,
+    {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(extensionUri, 'media'),
+        vscode.Uri.joinPath(extensionUri, 'out'),
+      ],
+    },
+  );
+  panel.webview.html = splitDiffHtml(panel.webview, extensionUri);
+  panel.webview.onDidReceiveMessage((m: { type?: unknown } & Record<string, unknown>) => {
+    const type = typeof m.type === 'string' ? m.type : '';
+    void (async () => {
+      try {
+        if (type === 'ready') {
+          await panel.webview.postMessage({
+            type: 'diff',
+            id,
+            file: patch.file,
+            original: patch.original,
+            proposed: patch.proposed,
+          });
+        } else if (type === 'accept') {
+          await acceptPatch(id);
+          if (!patches.has(id)) panel.dispose();
+        } else if (type === 'reject') {
+          await rejectPatch(id, host);
+          if (!patches.has(id)) panel.dispose();
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `omnexx: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    })();
+  });
+  panel.onDidDispose(() => {
+    patches.delete(id);
+  });
+  return id;
+}
+
+/** Webview panel HTML: tokens.css first, then diff.css, then the diff bundle. */
+function splitDiffHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+  const nonce = randomBytes(16).toString('base64');
+  const tokensCss = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'tokens.css'));
+  const css = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'diff.css'));
+  const js = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'diff.js'));
+  const csp = [
+    "default-src 'none'",
+    `style-src ${webview.cspSource} 'unsafe-inline'`,
+    `script-src 'nonce-${nonce}'`,
+    `img-src ${webview.cspSource} data:`,
+  ].join('; ');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="${tokensCss.toString()}">
+<link rel="stylesheet" href="${css.toString()}">
+<title>omnexx split diff</title>
+</head>
+<body>
+<div id="app"></div>
+<script nonce="${nonce}" src="${js.toString()}"></script>
+</body>
+</html>`;
+}
+
 /** Validate a patch payload passed to omnexx.reviewDiff (e.g. from the chat). */
 export function patchOptionsFromArg(arg: unknown): OpenPatchOptions | null {
   if (!arg || typeof arg !== 'object') return null;
