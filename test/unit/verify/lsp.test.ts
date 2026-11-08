@@ -81,7 +81,7 @@ describe('PersistentLspClient with mock JSON-RPC streams', () => {
     );
     await new Promise((r) => setTimeout(r, 20));
     expect(received.length).toBe(1);
-    expect(received[0].diags.length).toBe(1);
+    expect(received[0]?.diags.length).toBe(1);
     await client.close();
   });
 

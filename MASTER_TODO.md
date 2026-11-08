@@ -118,7 +118,7 @@ flowchart TD
   - **Dependencies:** Step 1.6
   - **Acceptance:** Python files edit and format cleanly via Ruff; Go files format via gofmt; Rust files format via rustfmt.
 
-- [ ] **Step 1.8: Persistent Pyright & Rust-Analyzer LSP Integration**
+- [x] **Step 1.8: Persistent Pyright & Rust-Analyzer LSP Integration**
   - **Files:** `src/verify/lsp/client.ts`, `src/verify/lsp/manager.ts`, `src/verify/lsp/pyright.ts`, `src/verify/lsp/rust-analyzer.ts`
   - **Action:** Implement persistent JSON-RPC client wrapping `vscode-jsonrpc` stdio streams. Maintain `Map<"${root}:${language}", PersistentLspClient>`. Register child processes with Omnexx's `process-registry.ts`. Add Pyright (`pyright-langserver --stdio`) with CLI fallback and `rust-analyzer` with `checkOnSave`.
   - **Dependencies:** Step 1.7
