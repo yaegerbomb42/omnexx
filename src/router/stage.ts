@@ -98,3 +98,84 @@ export function rankCandidatesForStage(
 
   return list;
 }
+
+export interface ComplexityContext {
+  prompt?: string;
+  filesChanged?: number | string[];
+  isArchitecture?: boolean;
+  hasAuthOrDb?: boolean;
+  priorTestFailures?: boolean;
+  tokenCount?: number;
+}
+
+export interface ComplexityScore {
+  tier: 1 | 2 | 3;
+  score: number;
+  reasons: string[];
+}
+
+const AUTH_DB_REGEX = /\b(?:auth|jwt|token|login|credential|password|session|oauth|db|database|migration|schema|sql|postgres|sqlite|prisma|typeorm)\b/i;
+const ARCH_REGEX = /\b(?:architecture|refactor|migration|redesign|restructure|subsystem|boundary|breaking)\b/i;
+const RECON_REGEX = /^\s*(?:read|cat|view|ls|list|dir|find|grep|rg|status|diff|check)\b/i;
+
+/**
+ * Step 4.3: Semantic Complexity Scoring & Stage Policies.
+ *
+ * Fast classification into 3 tiers:
+ * - Tier 3 (Frontier): Multi-file tasks (>3 files), architectural changes, auth/db layers, prior test failures, or >100k tokens.
+ * - Tier 2 (Mid-tier): Single-module unit test authoring, localized fixes with stack traces.
+ * - Tier 1 (Deterministic/Recon): Read-only reconnaissance, listings, static syntax/format checks.
+ */
+export function scoreComplexity(ctx: ComplexityContext): ComplexityScore {
+  const reasons: string[] = [];
+  let score = 0;
+
+  // 1. Context window ceiling
+  if (ctx.tokenCount && ctx.tokenCount >= 100_000) {
+    score += 5;
+    reasons.push('Context window exceeds 100k tokens');
+  }
+
+  // 2. Multi-file scope
+  const fileCount = Array.isArray(ctx.filesChanged) ? ctx.filesChanged.length : (ctx.filesChanged ?? 0);
+  if (fileCount > 3) {
+    score += 4;
+    reasons.push(`Multi-file task (${String(fileCount)} files > 3)`);
+  }
+
+  // 3. Critical auth / DB layers
+  const text = ctx.prompt ?? '';
+  if (ctx.hasAuthOrDb || AUTH_DB_REGEX.test(text)) {
+    score += 4;
+    reasons.push('Touches critical auth, database, security, or migration layers');
+  }
+
+  // 4. Architectural refactors
+  if (ctx.isArchitecture || ARCH_REGEX.test(text)) {
+    score += 3;
+    reasons.push('Architectural or cross-module restructuring');
+  }
+
+  // 5. Prior test failures requiring deep root-cause diagnosis
+  if (ctx.priorTestFailures) {
+    score += 3;
+    reasons.push('Prior test regression requires frontier root-cause diagnosis');
+  }
+
+  // Tier 3 threshold
+  if (score >= 3) {
+    return { tier: 3, score, reasons };
+  }
+
+  // Recon / Tier 1 checks
+  if (RECON_REGEX.test(text) && fileCount === 0 && !ctx.priorTestFailures) {
+    return { tier: 1, score: 0, reasons: ['Deterministic reconnaissance / read-only query'] };
+  }
+
+  // Mid-tier default for localized work
+  return {
+    tier: 2,
+    score: Math.max(1, score),
+    reasons: reasons.length > 0 ? reasons : ['Localized single-module edit or test update'],
+  };
+}

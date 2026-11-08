@@ -104,3 +104,66 @@ describe('rankCandidatesForStage', () => {
     expect(ranked[1]?.ref).toBe('anthropic:claude-3-7-sonnet');
   });
 });
+
+describe('Step 4.3: scoreComplexity', () => {
+  it('routes multi-file tasks (>3 files) to Tier 3', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ filesChanged: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] });
+    expect(result.tier).toBe(3);
+    expect(result.reasons.some((r) => r.includes('Multi-file task'))).toBe(true);
+  });
+
+  it('routes auth, token, and database mutations to Tier 3', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ prompt: 'Fix jwt authentication refresh token issue' });
+    expect(result.tier).toBe(3);
+    expect(result.reasons.some((r) => r.includes('auth'))).toBe(true);
+  });
+
+  it('routes tasks with >100k tokens to Tier 3', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ tokenCount: 120_000 });
+    expect(result.tier).toBe(3);
+    expect(result.reasons.some((r) => r.includes('100k tokens'))).toBe(true);
+  });
+
+  it('routes prior test failure regressions to Tier 3', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ priorTestFailures: true });
+    expect(result.tier).toBe(3);
+    expect(result.reasons.some((r) => r.includes('test regression'))).toBe(true);
+  });
+
+  it('routes localized single-module edits to Tier 2', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ prompt: 'Add a helper to format numbers', filesChanged: 1 });
+    expect(result.tier).toBe(2);
+  });
+
+  it('routes deterministic reconnaissance and reads to Tier 1', async () => {
+    const { scoreComplexity } = await import('../../../src/router/stage.js');
+    const result = scoreComplexity({ prompt: 'grep for function definition in src/' });
+    expect(result.tier).toBe(1);
+  });
+});
+
+describe('Step 4.2: pruneToolsForTier', () => {
+  it('prunes tool schemas for Tier 1 to only reconnaissance tools', async () => {
+    const { pruneToolsForTier } = await import('../../../src/router/router.js');
+    const tools = [
+      { name: 'read_file', description: 'read', inputSchema: {} },
+      { name: 'grep', description: 'search', inputSchema: {} },
+      { name: 'edit', description: 'mutate file', inputSchema: {} },
+      { name: 'bash', description: 'execute shell', inputSchema: {} },
+    ];
+
+    const prunedTier1 = pruneToolsForTier(tools, 1);
+    expect(prunedTier1.map((t) => t.name)).toEqual(['read_file', 'grep']);
+
+    const tier2 = pruneToolsForTier(tools, 2);
+    expect(tier2.length).toBe(4);
+
+    const tier3 = pruneToolsForTier(tools, 3);
+    expect(tier3.length).toBe(4);
+  });
+});

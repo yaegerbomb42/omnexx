@@ -289,13 +289,13 @@ flowchart TD
   - **Dependencies:** Phase 3
   - **Acceptance:** 100% of standard file-read and grep actions classify to Tier 1 with <1ms latency.
 
-- [ ] **Step 4.2: Cheap Role Chain Binding & Tool Schema Pruning**
+- [x] **Step 4.2: Cheap Role Chain Binding & Tool Schema Pruning**
   - **Files:** `src/router/router.ts`, `src/router/pool.ts`
   - **Action:** Bind Tier 1 directly to Omnexx's `roleChains.cheap` pool (Gemini Flash, Claude Haiku, or local Ollama). Prune tool schemas sent to Tier 1 to only include tools relevant to reconnaissance, saving tokens.
   - **Dependencies:** Step 4.1
   - **Acceptance:** Tier 1 calls execute against cheap models with lightweight context payloads.
 
-- [ ] **Step 4.3: Semantic Complexity Scoring & Stage Policies**
+- [x] **Step 4.3: Semantic Complexity Scoring & Stage Policies**
   - **Files:** `src/router/stage.ts`, `src/router/classify.ts`
   - **Action:** Implement fast complexity classification:
     - Tier 3 (Frontier): Multi-file tasks (>3 files), architectural changes, auth/db layers, prior test failures.
@@ -314,13 +314,13 @@ flowchart TD
   - **Dependencies:** Step 4.3
   - **Acceptance:** A Tier 1 model generating a syntax error triggers immediate escalation to Tier 2 on turn 2.
 
-- [ ] **Step 4.5: Context-Preserving Escalation Handoff**
-  - **Files:** `src/agent/loop.ts`, `src/router/router.ts`
+- [x] **Step 4.5: Context-Preserving Escalation Handoff**
+  - **Files:** `src/router/escalation-handoff.ts`, `src/agent/loop.ts`, `src/router/router.ts`
   - **Action:** When escalating to Tier 3, summarize accumulated lower-tier turns using the Edge Summary pattern before invoking the frontier model. Inject an escalation steering note: `"ESCALATION: Lower-tier model encountered [trigger]. Elevating to frontier reasoning to resolve root cause."`
   - **Dependencies:** Step 4.4
   - **Acceptance:** Frontier models receive concise context upon escalation without duplicate raw tool dumps.
 
-- [ ] **Step 4.6: Real-Time Tier Cost Accounting Ledger**
+- [x] **Step 4.6: Real-Time Tier Cost Accounting Ledger**
   - **Files:** `src/providers/pricing.ts`, `src/providers/usage-ledger.ts`
   - **Action:** Attribute token counts and dollar spend to specific tiers (`tier1_cost`, `tier2_cost`, `tier3_cost`). Calculate cumulative savings against the all-frontier baseline ($C_{single} = C_3 \times T_3 / 1000$). Emit `router.escalation` and `router.decision` events.
   - **Dependencies:** Step 4.5
