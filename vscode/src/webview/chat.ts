@@ -127,11 +127,7 @@ type Incoming =
   | { type: 'pillOutput'; id: number; chunk: string }
   | { type: 'pillEnd'; id: number; status: PillStatus; elapsedMs: number }
   | ({
-      type:
-        | 'sandboxState'
-        | 'sandboxCheckpoints'
-        | 'sandboxRollbackResult'
-        | 'sandboxError';
+      type: 'sandboxState' | 'sandboxCheckpoints' | 'sandboxRollbackResult' | 'sandboxError';
     } & Record<string, unknown>)
   | { type: 'ui'; action: string }
   | { type: 'files'; items: string[] }
