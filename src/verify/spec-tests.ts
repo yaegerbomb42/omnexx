@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { OmnexxConfig } from '../config/schema.js';
 import { workModeOf } from '../config/work-mode.js';
@@ -301,4 +304,275 @@ export function suiteImplausible(counts: { pass: number; fail: number } | undefi
   if (!counts) return false;
   const total = counts.pass + counts.fail;
   return total > 0 && counts.fail / total > MAX_FAIL_SHARE;
+}
+
+/**
+ * ============================================================================
+ * Step 5.1 — Symptom-focused reproduction test synthesizer.
+ *
+ * When a bug report reaches the pipeline, a model writes a standalone test that
+ * reproduces the *observed* symptom. The prompt is built from the issue body,
+ * the stack trace, the suspect function's interface excerpt, and the nearest
+ * existing test patterns — and it is explicitly scrubbed of causal/fix clues so
+ * the writer cannot lean on the intended fix (synthesizer bias). The writer
+ * returns a structured answer: either a valid test body or a typed
+ * "insufficient_evidence" refusal.
+ * ============================================================================
+ */
+
+/** Directory (repo root) that generated reproduction tests are written to. */
+export const REPRO_DIR = '.omnexx-repro';
+/** Prefix for generated reproduction test files in that directory. */
+export const REPRO_FILE_PREFIX = '__repro_';
+/** Hard cap on a generated reproduction test body. */
+export const REPRO_MAX_FILE_CHARS = 24_000;
+/** A stack trace or a non-trivial issue body is enough to ask the writer. */
+const MIN_SYMPTOM_LEN = 40;
+
+/** What the synthesizer has to work with. The issue is the only required field. */
+export interface ReproEvidence {
+  /** The issue/report text (what the user observed), before causal scrubbing. */
+  issue: string;
+  /** Stack trace attached to the report, when the harness captured one. */
+  stackTrace?: string;
+  /** Suspect function source excerpt (signature + nearby lines) for the writer. */
+  suspectExcerpt?: string;
+  /** Nearest existing test files the writer may mirror (bodies are allowed here). */
+  nearestTests?: string;
+}
+
+/** Section headers after which the whole block is a cause/fix note; dropped until a blank line. */
+const CAUSE_SECTION = /^(?:root cause|cause|why|why it happens|fix|solution|resolution|patch|what i changed|how i fixed)[:\-….]?\s*$/i;
+/** Inline phrases that betray the cause or the intended fix. */
+const CAUSE_PHRASE =
+  /\b(?:this is because|that is because|because of|caused by|due to|root cause|reason is|the bug is caused|the fix (?:is|was)|fixed by|was fixed|(?:the |a )?patch(?:ed)? (?:is|was|fixes)|fix is|the solution is|the real issue is|underlying issue is)\b/i;
+
+export interface StrippedReport {
+  /** The report with causal/fix clues removed. */
+  text: string;
+  /** The lines that were removed. */
+  removed: readonly string[];
+}
+
+/**
+ * Remove statements that reveal the root cause or the intended fix, keeping only
+ * the observable symptom. This is the anti-bias gate for the synthesizer: the
+ * writer must never see how the bug is caused or how it will be fixed.
+ */
+export function stripCausalClues(report: string): StrippedReport {
+  const kept: string[] = [];
+  const removed: string[] = [];
+  let inCauseSection = false;
+  for (const raw of report.split('\n')) {
+    const line = raw.trim();
+    if (line === '') {
+      inCauseSection = false;
+      kept.push(raw);
+      continue;
+    }
+    if (CAUSE_SECTION.test(line)) {
+      inCauseSection = true;
+      removed.push(raw);
+      continue;
+    }
+    if (inCauseSection || CAUSE_PHRASE.test(line)) {
+      removed.push(raw);
+      continue;
+    }
+    kept.push(raw);
+  }
+  const text = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { text, removed };
+}
+
+/**
+ * Build the symptom-focused writer prompt. Fix clues are stripped from the issue
+ * before anything is sent; the stack trace and interface excerpt are passed
+ * through untouched.
+ */
+export function buildReproPrompt(evidence: ReproEvidence): StrippedReport & { prompt: string } {
+  const stripped = stripCausalClues(evidence.issue);
+  const parts: string[] = [`# Symptom (observed behaviour)\n${stripped.text || '(no usable symptom text)'}`];
+  const trace = evidence.stackTrace?.trim();
+  if (trace !== undefined && trace !== '') parts.push(`# Stack trace\n${trace}`);
+  const excerpt = evidence.suspectExcerpt?.trim();
+  if (excerpt !== undefined && excerpt !== '') parts.push(`# Suspect function (interface excerpt)\n${excerpt}`);
+  const tests = evidence.nearestTests?.trim();
+  if (tests !== undefined && tests !== '') parts.push(`# Nearest test patterns (mirror these)\n${tests.slice(0, 12_000)}`);
+  return { ...stripped, prompt: parts.join('\n\n') };
+}
+
+/** Structured output for the synthesizer: a test body, or a typed refusal. */
+export const reproResultSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('ok'),
+    testContent: z.string().min(10).max(REPRO_MAX_FILE_CHARS),
+  }),
+  z.object({
+    status: z.literal('insufficient_evidence'),
+    reason: z.string().min(1).max(1_000),
+  }),
+]);
+export type ReproResult = z.infer<typeof reproResultSchema>;
+
+/** Validate the writer's structured answer; a string means it was unusable. */
+export function parseReproResult(input: unknown): ReproResult | string {
+  const r = reproResultSchema.safeParse(input);
+  if (!r.success) return z.prettifyError(r.error).slice(0, 400);
+  return r.data;
+}
+
+/** Whether there is enough evidence to ask the writer at all. */
+export function reproEvidenceSufficient(evidence: ReproEvidence): boolean {
+  const trace = evidence.stackTrace ?? '';
+  return evidence.issue.trim().length >= MIN_SYMPTOM_LEN || trace.trim().length > 0;
+}
+
+const REPRO_WRITER_SYSTEM = `You write a standalone reproduction test for a software bug, from its symptom only.
+You never see the cause or the intended fix: the report is already stripped of fix clues. If the remaining
+symptom is not something a test could reliably assert (it depends on timing you cannot control, external
+services, or has no concrete observable failure), answer {"status":"insufficient_evidence","reason":"..."}
+instead of guessing.
+
+Write one Vitest test file ("*.test.ts") under ${REPRO_DIR}/ that fails today on the buggy code and would pass
+once the bug is fixed:
+- assert the *observable* broken behaviour described in the symptom, not a mechanism;
+- use only the public API and fixtures the symptom implies exist;
+- do NOT import vi, beforeEach or afterEach — determinism controls are already injected by the harness;
+- keep the file self-contained and runnable by \`vitest run\`.
+
+Reply only by calling the answer tool.`;
+
+/** Single synthesizer call: the writer's structured answer, or undefined on failure (fail open). */
+export async function synthesizeRepro(run: Run, evidence: ReproEvidence): Promise<ReproResult | undefined> {
+  if (!reproEvidenceSufficient(evidence)) {
+    return { status: 'insufficient_evidence', reason: 'no reproducible symptom (issue body or stack trace) given' };
+  }
+  const { prompt } = buildReproPrompt(evidence);
+  try {
+    const ask = (text: string) =>
+      askTool(run, REPRO_WRITER_SYSTEM, text, reproResultSchema, 'repro_synth', REPRO_WRITER_MAX_TOKENS);
+    const first = parseReproResult(await ask(prompt));
+    if (typeof first !== 'string') return first;
+    const second = parseReproResult(
+      await ask(
+        `${prompt}\n\nYour last answer was unusable (${first}). Reply only via the answer tool with exactly {"status":...}.`,
+      ),
+    );
+    if (typeof second !== 'string') return second;
+    run.events.emit('repro_synth.unavailable', { error: second });
+    return undefined;
+  } catch (err) {
+    run.events.emit('repro_synth.unavailable', { error: (err as Error).message });
+    return undefined;
+  }
+}
+
+/**
+ * ============================================================================
+ * Step 5.2 — Determinism controls & test file isolation.
+ *
+ * Generated reproduction tests are written to a dedicated, git-excluded
+ * directory with a content-hashed name, and are wrapped in determinism mocks
+ * (fake timers, a seeded PRNG, NODE_ENV=test) so they behave identically on
+ * every run.
+ * ============================================================================
+ */
+
+const REPRO_WRITER_MAX_TOKENS = 14_000;
+/** How many hex characters of the content hash seed the injected PRNG. */
+const REPRO_SEED_HEX = 16;
+/** The exact line added to .git/info/exclude (trailing slash = whole directory). */
+export const REPRO_GIT_EXCLUDE_LINE = `${REPRO_DIR}/`;
+
+/** sha256 hex digest of a string (used for filenames and PRNG seeds). */
+export function reproSha256(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/** The deterministic file name for a generated test: __repro_<sha256>.test.ts. */
+export function reproFileName(content: string): string {
+  return `${REPRO_FILE_PREFIX}${reproSha256(content)}.test.ts`;
+}
+
+/** Full path of a generated test inside a repo root. */
+export function reproTestPath(repoRoot: string, content: string): string {
+  return join(repoRoot, REPRO_DIR, reproFileName(content));
+}
+
+/** The determinism preamble injected at the top of every generated reproduction test. */
+export function determinismPreamble(content: string): string {
+  const seed = reproSha256(content).slice(0, REPRO_SEED_HEX);
+  return [
+    '// Determinism controls injected by omnexx (repro synthesizer). Do not edit.',
+    "process.env.NODE_ENV = 'test';",
+    '',
+    "import { afterEach, beforeEach, vi } from 'vitest';",
+    '',
+    `const SEED = 0x${seed};`,
+    '',
+    '/** Deterministic PRNG (mulberry32): the test never depends on ambient randomness. */',
+    'function seededRandom(seed = SEED): () => number {',
+    '  let a = seed >>> 0;',
+    '  return () => {',
+    '    a |= 0; a = (a + 0x6D2B79F5) | 0;',
+    '    let t = Math.imul(a ^ (a >>> 15), 1 | a);',
+    '    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;',
+    '    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;',
+    '  };',
+    '}',
+    '',
+    'beforeEach(() => {',
+    '  vi.useFakeTimers();',
+    '  vi.spyOn(Math, \'random\').mockImplementation(seededRandom(SEED));',
+    '});',
+    '',
+    'afterEach(() => {',
+    '  vi.restoreAllMocks();',
+    '  vi.useRealTimers();',
+    '});',
+    '',
+  ].join('\n');
+}
+
+/** Prepend the determinism controls to a generated test body. */
+export function injectDeterminism(testContent: string): string {
+  const trimmed = testContent.trimStart();
+  return determinismPreamble(testContent) + trimmed + (trimmed.endsWith('\n') ? '' : '\n');
+}
+
+/**
+ * Write a generated test (with determinism inject) to `.omnexx-repro/` and
+ * return its path. The file name is derived from the raw content hash, so the
+ * same test is idempotent and never clobbers a different one.
+ */
+export async function writeReproTest(repoRoot: string, content: string): Promise<string> {
+  const injected = injectDeterminism(content);
+  const dir = join(repoRoot, REPRO_DIR);
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, reproFileName(content));
+  await writeFile(path, injected, 'utf8');
+  return path;
+}
+
+/**
+ * Ensure `.omnexx-repro/` is ignored by git by adding it to `.git/info/exclude`
+ * (a local, per-repo ignore that stays out of tracked files). Returns whether the
+ * exclude file changed. Idempotent.
+ */
+export async function ensureGitExclude(repoRoot: string): Promise<boolean> {
+  const infoDir = join(repoRoot, '.git', 'info');
+  await mkdir(infoDir, { recursive: true });
+  const excludePath = join(infoDir, 'exclude');
+  let existing = '';
+  try {
+    existing = await readFile(excludePath, 'utf8');
+  } catch {
+    /* ignore a missing exclude file: it will be created */
+  }
+  if (existing.split('\n').some((line) => line.trim() === REPRO_GIT_EXCLUDE_LINE)) return false;
+  const body = existing.trimEnd();
+  const next = `${body}${body ? '\n' : ''}${REPRO_GIT_EXCLUDE_LINE}\n`;
+  await writeFile(excludePath, next, 'utf8');
+  return true;
 }
