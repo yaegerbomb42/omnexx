@@ -592,13 +592,13 @@ flowchart TD
   - **Dependencies:** Step 9.1
   - **Acceptance:** Diff review opens beside editor in VS Code webview with high-efficiency context folding and hunk actions.
 
-- [ ] **Step 9.4: Sandbox Mounts, Permissions & Airgap Drawer**
+- [x] **Step 9.4: Sandbox Mounts, Permissions & Airgap Drawer**
   - **Files:** `vscode/src/webview/sandboxSettings.ts`
   - **Action:** Implement flyout drawer displaying mounted workspace directories, read-only vs read-write toggles, environment variable masks, and outbound network isolation toggle (airgap mode).
   - **Dependencies:** Step 8.1, Step 8.3
   - **Acceptance:** Toggling network airgap blocks outbound network requests within the sandbox container.
 
-- [ ] **Step 9.5: Checkpoint Scrubber & One-Click Rollback UI**
+- [x] **Step 9.5: Checkpoint Scrubber & One-Click Rollback UI**
   - **Files:** `vscode/src/webview/sandboxScrubber.ts`
   - **Action:** Implement timeline scrubber bar above the sandbox terminal displaying execution checkpoints ($t_0$ to $t_{current}$). Provide one-click "Rollback VM & Git State" button triggering `GitTreeSnapshotter` and container filesystem rollback.
   - **Dependencies:** Step 3.6, Step 8.1
