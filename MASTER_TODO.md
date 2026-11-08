@@ -268,7 +268,7 @@ flowchart TD
   - **Dependencies:** Step 3.6
   - **Acceptance:** A destructive bash failure triggers automatic workspace restore and conversation rollback, removing corrupted output from context.
 
-- [ ] **Step 3.8: Layer 0 Characterization & Concurrency Test Suite**
+- [x] **Step 3.8: Layer 0 Characterization & Concurrency Test Suite**
   - **Files:** `test/unit/agent/loop-characterization.test.ts`, `test/unit/agent/loop.spec.ts`
   - **Action:** Record golden message transcripts from the legacy loop. Run characterization tests asserting byte-for-byte transcript equality with `maxToolConcurrency: 1`. Author unit tests asserting concurrent tool speedup, interrupt pairing invariants, and checkpoint rollback.
   - **Dependencies:** Steps 3.1–3.7
