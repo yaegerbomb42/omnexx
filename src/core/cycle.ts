@@ -18,6 +18,12 @@ import { TurnBudgetAllocator } from '../agent/turn-budget.js';
 import { factsBlockFor } from './facts.js';
 import { briefInput, tokensPerTurnOf } from '../config/agent-settings.js';
 import { renderCodemap, type Codemap } from '../agent/codemap.js';
+import {
+  failureZoomEvidence,
+  readRunRepoMap,
+  repoMapEnabled,
+  refreshRunRepoMap,
+} from './repomap-slot.js';
 import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
 import type { ResolvedModel } from '../providers/pricing.js';
 import { actAsThinkLoop, renderGateFailures, usesThinkLoop } from './think-loop-run.js';
@@ -226,6 +232,14 @@ export async function runBaseline(run: Run): Promise<void> {
 }
 
 async function loadCodemap(run: Run): Promise<string> {
+  // Flag-gated ranked repository map (REPOMAP_ENABLE=1); falls back to the codemap view.
+  if (repoMapEnabled()) {
+    const cached = await readRunRepoMap(run);
+    if (cached) return cached;
+    await refreshRunRepoMap(run);
+    const built = await readRunRepoMap(run);
+    if (built) return built;
+  }
   const text = await readTextOr(run.store.file('codemap.json'), '');
   if (!text) return '# Codebase map\n(not built yet; explore with search and outline)';
   return renderCodemap(JSON.parse(text) as Codemap, run.config.context.repo_map_max_tokens);
@@ -455,6 +469,11 @@ export async function stepAct(run: Run): Promise<void> {
       ? buildToolIndexForPrompt(run.loadedToolsState, availableToolNames)
       : undefined;
 
+  // Failure-path zoom (REPOMAP_ENABLE=1): dependent call-path around the latest stack trace,
+  // as one extra volatile evidence item. Never persisted to the plan.
+  const zoom = await failureZoomEvidence(run, task.evidence);
+  const cycleEvidence = [...task.evidence.slice(-3), ...(zoom ? [zoom] : [])];
+
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
   const tokensPerTurn = tokensPerTurnOf(run.config);
   const budgetPlan =
@@ -469,7 +488,7 @@ export async function stepAct(run: Run): Promise<void> {
     plan,
     task,
     progressTail,
-    evidence: task.evidence.slice(-3),
+    evidence: cycleEvidence,
     ...(assembled.text ? { memory: assembled.text } : {}),
     ...(runningText ? { runningContext: runningText } : {}),
     role: await loadRoleCard(run.store, task, run.state.repoRoot),
