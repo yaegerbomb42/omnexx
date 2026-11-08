@@ -574,7 +574,7 @@ _Implement complete workspace isolation, multi-runtime containment (worktree jai
 
 _Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extension (`vscode/src/webview`, `vscode/UI_OVERHAUL.md`), implementing the 24 layout screens with native terminal streaming._
 
-- [ ] **Step 9.1: Native VS Code Pseudoterminal Integration**
+- [x] **Step 9.1: Native VS Code Pseudoterminal Integration**
   - **Files:** `vscode/src/terminal/sandbox-terminal.ts`, `vscode/src/extension.ts`
   - **Action:** Implement `vscode.Pseudoterminal`. Connect to `pty-bridge.ts` via IPC or extension port. When an agent run starts, automatically open and focus the native terminal tab: `vscode.window.createTerminal({ name: 'Omnexx: Sandbox', pty })`.
   - **Dependencies:** Step 8.5
@@ -628,8 +628,8 @@ _Expose the zero-trust sandbox and autonomous capabilities in the VS Code Extens
 | **Phase 6** | Decoupled Issue-Resolution FSM       |      8      |    8 / 8    |        ~30%        |  Bounded (11 nom)   | Bounded Cost ($1.00 max) + Replayability  |
 | **Phase 7** | Oracle-Guided Tree Search (OGTS)     |      7      |    5 / 7    |      Adaptive      |    High Accuracy    |   +15–25% Relative SWE-bench Pass Rate    |
 | **Phase 8** | Zero-Trust Sandbox & PTY Engine      |      7      |    6 / 7    |    N/A (Safety)    |    Fast Tool PTY    |       Total Host & Kernel Isolation       |
-| **Phase 9** | VS Code Extension & UI System        |      6      |    5 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
-| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **67 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **Phase 9** | VS Code Extension & UI System        |      6      |    6 / 6    |      DX / UX       |     Interactive     |  Native PTY Terminal + 24 Screen Design   |
+| **TOTAL**   | **Full Omnexx Engineering Overhaul** |   **71**    | **68 / 71** |  **~60–80% Net**   | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
 ---
 

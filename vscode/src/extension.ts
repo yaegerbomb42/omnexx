@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AutonomousQueueProvider } from './autonomousQueue.js';
 import { ChatViewProvider } from './chatView.js';
+import { openSandboxTerminal } from './terminal/sandbox-terminal.js';
 import { initEngine } from './engine.js';
 import {
   control,
@@ -261,6 +262,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return openTerminal('omnexx', [], primaryFolder());
     }),
     cmd('omnexx.openTerminal', () => chat.openTerminal()),
+    cmd('omnexx.openSandboxTerminal', () => openSandboxTerminal()),
     cmd('omnexx.toggleSplitView', () => {
       chat.toggleSplitView();
     }),
