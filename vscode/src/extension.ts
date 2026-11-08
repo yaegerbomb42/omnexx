@@ -27,6 +27,7 @@ import {
   PatchDiffProvider,
   acceptPatch,
   openPatchDiff,
+  openSplitDiffViewer,
   patchOptionsFromArg,
   rejectPatch,
 } from './diff-viewer.js';
@@ -219,6 +220,19 @@ export function activate(context: vscode.ExtensionContext): void {
       const options = patchOptionsFromArg(arg);
       if (!options) throw new Error('Review a patch by opening it from a diff or the chat.');
       return openPatchDiff(options);
+    }),
+    cmd('omnexx.openSplitDiff', (arg) => {
+      const options = patchOptionsFromArg(arg);
+      if (!options) throw new Error('Review a patch by opening it from a diff or the chat.');
+      return openSplitDiffViewer(
+        options,
+        {
+          postToChat: (text) => {
+            chat.sendMessage(text);
+          },
+        },
+        context.extensionUri,
+      );
     }),
     cmd('omnexx.acceptPatch', (arg) => acceptPatch(arg, refreshQueue)),
     cmd('omnexx.rejectPatch', (arg) =>

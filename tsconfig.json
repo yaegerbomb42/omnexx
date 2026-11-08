@@ -29,6 +29,7 @@
     "vscode/src/webview/chat.ts",
     "vscode/src/webview/xterm-shim.ts",
     "vscode/src/webview/css.d.ts",
+    "vscode/src/webview/diffView.ts",
     "vscode/src/webview/settings.ts",
     "vscode/src/webview/modelPicker.ts",
     "vscode/src/webview/crew.ts",
