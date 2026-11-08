@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stableJsonStringify, sortJsonKeys, prefixHash } from '../../../src/providers/cache-pinning.js';
+import { stableJsonStringify, prefixHash } from '../../../src/providers/cache-pinning.js';
 import type { ToolSpec } from '../../../src/providers/types.js';
 
 describe('Step 2.3: Deterministic Serialization for OpenAI / DeepSeek Endpoints', () => {
