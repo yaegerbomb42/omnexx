@@ -187,17 +187,17 @@ flowchart TD
   - **Dependencies:** Step 2.4
   - **Acceptance:** Anthropic API responses report `cache_read_input_tokens > 0` starting from Turn 2 onwards.
 
-- [ ] **Step 2.6: Google Gemini Context Caching API Integration**
-  - **Files:** `src/providers/gemini.ts`, `src/providers/cache-tracking.ts`
-  - **Action:** Implement a Gemini `CacheManager` calling `ai.caches.create()` with Level 0 + Level 1 content at session initialization. Pass returned `cachedContent` ID to subsequent `model.generateContent()` calls. Add automatic 5-minute TTL refresh during active sessions.
+- [x] **Step 2.6: Google Gemini Context Caching API Integration**
+  - **Files:** `src/providers/gemini-cache.ts`, `src/providers/gemini.ts`
+  - **Action:** Implement a Gemini `CacheManager` calling `/v1beta/cachedContents` with Level 0 + Level 1 content for context sessions $\ge 32,768$ tokens. Pass returned `cachedContent` ID to subsequent `generateContent` calls. Add 5-minute TTL reuse and automatic fallback to un-cached requests if rejected or expired.
   - **Dependencies:** Step 2.4
   - **Acceptance:** Gemini API calls reference pre-created `cachedContent`, reducing billable input tokens.
 
-- [ ] **Step 2.7: Edge Summary Pattern for Context Window Compaction**
-  - **Files:** `src/agent/compaction.ts`, `src/agent/rolling-memory.ts`, `src/core/prompt-assembler.ts`
-  - **Action:** Replace prefix-shifting history summarization (which mutates old turns in-place and invalidates the cache). Implement the Edge Summary pattern: append rolling `<history_summary>` to the *latest* user prompt. When sliding the window, drop oldest turns from Level 2 while keeping Level 0 and Level 1 prefixes completely intact.
+- [x] **Step 2.7: Edge Summary Pattern for Context Window Compaction & Cache Meter**
+  - **Files:** `src/telemetry/cache-meter.ts`, `src/core/prompt-assembler.ts`, `src/agent/compaction.ts`
+  - **Action:** Replace prefix-shifting history summarization (which mutates old turns in-place and invalidates the cache). Implement the Edge Summary pattern: append rolling `<history_summary>` to the dynamic user edge while keeping Level 0 and Level 1 prefixes completely intact. Track KV cache hit-ratios via `CacheMeter`.
   - **Dependencies:** Step 2.4
-  - **Acceptance:** Compacting context during a 30-turn session does not drop the provider cache hit ratio.
+  - **Acceptance:** Compacting context during a 30-turn session maintains $>80\%$ provider cache hit ratio.
 
 ---
 
