@@ -8,3 +8,5 @@ export * from './differential-tdr.js';
 export * from './spec-tests.js';
 export * from './impact-analysis.js';
 export * from './diagnostic-baseline.js';
+export * from './bounded-runner.js';
+export * from './evidence.js';

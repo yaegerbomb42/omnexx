@@ -350,13 +350,13 @@ flowchart TD
   - **Dependencies:** Step 0.1, Step 0.2
   - **Acceptance:** Candidate diffs apply and execute in isolated worktrees with zero modification to the primary git checkout.
 
-- [ ] **Step 5.4: Resource-Bounded Sandboxed Test Runner**
+- [x] **Step 5.4: Resource-Bounded Sandboxed Test Runner**
   - **Files:** `src/verify/serve.ts`, `src/tools/bash.ts`
   - **Action:** Wrap test execution using `node:child_process.execFile` (strictly avoid shell interpolation). Enforce bounds: `timeoutMs: 60_000`, `maxBuffer: 20 * 1024 * 1024`. Bound V8 heap and concurrency via environment: `--max-old-space-size=512`, `VITEST_MAX_THREADS=2`.
   - **Dependencies:** Step 5.3
   - **Acceptance:** Tests exceeding 60s or 512MB RAM terminate cleanly without hanging the runner.
 
-- [ ] **Step 5.5: 3-Way Differential Matrix Orchestrator & 4-Way Gate Evaluator**
+- [x] **Step 5.5: 3-Way Differential Matrix Orchestrator & 4-Way Gate Evaluator**
   - **Files:** `src/verify/gates.ts`, `src/verify/flaky.ts`
   - **Action:**
     - Build `runDifferentialMatrix(repoRoot, baseSha, candidateDiff, reproTestPath)`.
@@ -367,7 +367,7 @@ flowchart TD
   - **Dependencies:** Step 5.4
   - **Acceptance:** Candidates introducing regressions or failing to reproduce the issue on baseline are rejected with typed exit codes.
 
-- [ ] **Step 5.6: Strategy Branching & Immutable Evidence Bundle**
+- [x] **Step 5.6: Strategy Branching & Immutable Evidence Bundle**
   - **Files:** `src/git/rollback.ts`, `src/verify/evidence.ts`, `src/agent/loop.ts`
   - **Action:**
     - On gate rejection, force-remove transient worktrees and route to strategy branches:
