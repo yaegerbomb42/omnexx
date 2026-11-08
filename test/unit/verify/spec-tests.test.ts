@@ -1,14 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configSchema } from '../../../src/config/schema.js';
+import type { Run } from '../../../src/core/run.js';
 import {
+  buildReproPrompt,
   countRequirements,
+  determinismPreamble,
+  ensureGitExclude,
+  injectDeterminism,
+  parseReproResult,
   parseSuite,
   publicInterface,
+  reproEvidenceSufficient,
+  reproFileName,
+  reproSha256,
+  reproTestPath,
   specTestsWanted,
+  stripCausalClues,
   suiteBroken,
   suiteImplausible,
+  synthesizeRepro,
   testCounts,
+  writeReproTest,
 } from '../../../src/verify/spec-tests.js';
+import type { ReproEvidence } from '../../../src/verify/spec-tests.js';
 
 const config = (review: object = {}, plan: object = {}) =>
   configSchema.parse({ review: { spec_tests: 'auto', ...review }, plan });
@@ -133,5 +150,191 @@ describe('suiteBroken', () => {
   it('tells a suite that never ran from one that failed', () => {
     expect(suiteBroken('No test files found, exiting with code 1')).toBe(true);
     expect(suiteBroken('not ok 1 - fulfil ships reserved stock')).toBe(false);
+  });
+});
+
+describe('stripCausalClues & buildReproPrompt', () => {
+  it('removes fix/cause statements but keeps the observable symptom', () => {
+    const report = [
+      'The list shows duplicate entries after refresh.',
+      'Root cause: the reducer mutates state in place.',
+      'Fixed by adding an immutable copy.',
+      'Steps: open page, click refresh, see duplicates.',
+    ].join('\n');
+    const { text, removed } = stripCausalClues(report);
+    expect(text).toContain('The list shows duplicate entries');
+    expect(text).toContain('open page, click refresh');
+    expect(text).not.toContain('Root cause');
+    expect(text).not.toContain('Fixed by');
+    expect(removed).toHaveLength(2);
+  });
+
+  it('builds a symptom-focused prompt with trace and interface but no fix clues', () => {
+    const evidence: ReproEvidence = {
+      issue: 'Credit transaction lands twice when retried after a timeout.\nRoot cause: the idempotency key is regenerated per attempt.',
+      stackTrace: 'at submitTx (src/pay.ts:41)',
+      suspectExcerpt: 'submitTx(input: TxInput): Promise<Tx>',
+    };
+    const { prompt } = buildReproPrompt(evidence);
+    expect(prompt).toContain('lands twice');
+    expect(prompt).toContain('at submitTx');
+    expect(prompt).toContain('submitTx(input: TxInput)');
+    expect(prompt).not.toContain('Root cause');
+  });
+});
+
+describe('parseReproResult', () => {
+  it('accepts ok and insufficient_evidence shapes; rejects anything else', () => {
+    const ok = { status: 'ok' as const, testContent: 'x'.repeat(20) };
+    expect(parseReproResult(ok)).toEqual(ok);
+    const insufficient = { status: 'insufficient_evidence' as const, reason: 'flaky timing' };
+    expect(parseReproResult(insufficient)).toEqual(insufficient);
+    expect(typeof parseReproResult({ status: 'ok' })).toBe('string');
+    expect(typeof parseReproResult({ status: 'maybe' })).toBe('string');
+    expect(typeof parseReproResult(null)).toBe('string');
+  });
+});
+
+describe('reproEvidenceSufficient', () => {
+  it('requires a long enough symptom or a stack trace', () => {
+    const long = 'A very long reproducible symptom: the queue overflows after 1000 enqueues and throws RangeError here.';
+    expect(reproEvidenceSufficient({ issue: long })).toBe(true);
+    expect(reproEvidenceSufficient({ issue: 'short' })).toBe(false);
+    expect(reproEvidenceSufficient({ issue: 'short', stackTrace: 'at overflow (queue.ts:10)' })).toBe(
+      true,
+    );
+  });
+});
+
+function scriptedReproRun(answers: unknown[]) {
+  const prompts: string[] = [];
+  const events: { type: string; data: Record<string, unknown> }[] = [];
+  const run = {
+    config: { review: { spec_tests_models: 'planner' }, context: {} },
+    redactor: { text: (text: string) => text },
+    events: {
+      emit: (type: string, data: Record<string, unknown> = {}) => {
+        events.push({ type, data });
+      },
+    },
+    cheapComplete: (req: { messages: { content: { text: string }[] }[] }) => {
+      prompts.push(req.messages[0]?.content[0]?.text ?? '');
+      return Promise.resolve({
+        res: {
+          content: [
+            { type: 'tool_use', id: 'a', name: 'answer', input: answers.shift() },
+          ],
+          stopReason: 'tool_use',
+        },
+        model: { provider: 'p', id: 'm' },
+      });
+    },
+  } as unknown as Run;
+  return { run, prompts, events };
+}
+
+describe('synthesizeRepro', () => {
+  const symptom = 'When I reserve stock twice in one session it ships double quantity on the second call.';
+
+  it('returns the structured test from a symptom-focused prompt with fix clues stripped', async () => {
+    const testContent = 'import { expect, it } from "vitest";\nit("fails today", () => { expect(1).toBe(2); });';
+    const { run, prompts } = scriptedReproRun([{ status: 'ok', testContent }]);
+    const evidence: ReproEvidence = {
+      issue: `${symptom}\nRoot cause: the reservation re-checks available stock after lowering it.`,
+      stackTrace: 'at fulfil (src/index.js:42:11)',
+      suspectExcerpt: 'fulfil(id) {',
+      nearestTests: 'describe("reservation")',
+    };
+    const result = await synthesizeRepro(run, evidence);
+    expect(result).toEqual({ status: 'ok', testContent });
+    expect(prompts.length).toBeGreaterThanOrEqual(1);
+    expect(prompts[0] ?? '').not.toContain('Root cause');
+    expect(prompts[0] ?? '').toContain('ships double quantity');
+  });
+
+  it('short-circuits to insufficient_evidence without calling the model', async () => {
+    const { run, prompts } = scriptedReproRun([]);
+    const result = await synthesizeRepro(run, { issue: 'tiny' });
+    expect(result).toMatchObject({ status: 'insufficient_evidence' });
+    expect(prompts).toHaveLength(0);
+  });
+
+  it('retries once when the first answer is unusable', async () => {
+    const ok = { status: 'ok' as const, testContent: 'it("t", () => { expect(1).toBe(1); });' };
+    const { run, prompts } = scriptedReproRun([{}, ok]);
+    const result = await synthesizeRepro(run, { issue: symptom });
+    expect(result).toEqual(ok);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('fails open and emits an event when the call rejects', async () => {
+    const events: { type: string; data: Record<string, unknown> }[] = [];
+    const run = {
+      config: { review: { spec_tests_models: 'planner' }, context: {} },
+      redactor: { text: (text: string) => text },
+      events: {
+        emit: (type: string, data: Record<string, unknown> = {}) => {
+          events.push({ type, data });
+        },
+      },
+      cheapComplete: () => Promise.reject(new Error('boom')),
+    } as unknown as Run;
+    const result = await synthesizeRepro(run, { issue: symptom });
+    expect(result).toBeUndefined();
+    expect(events).toEqual([{ type: 'repro_synth.unavailable', data: { error: 'boom' } }]);
+  });
+});
+
+describe('repro hashing & naming', () => {
+  it('sha256 is stable hex; filename matches the required shape', () => {
+    expect(reproSha256('abc')).toBe(reproSha256('abc'));
+    expect(reproSha256('abc')).toMatch(/^[0-9a-f]{64}$/);
+    expect(reproFileName('abc')).toMatch(/^__repro_[0-9a-f]{64}\.test\.ts$/);
+  });
+});
+
+describe('determinismPreamble & injectDeterminism', () => {
+  it('injects fixed timers, a PRNG seed and NODE_ENV=test', () => {
+    const body = 'it("works", () => { expect(1).toBe(1); });';
+    const out = injectDeterminism(body);
+    expect(out).toContain("process.env.NODE_ENV = 'test'");
+    expect(out).toContain('vi.useFakeTimers()');
+    expect(out).toContain('seededRandom');
+    expect(out).toContain('const SEED = 0x');
+    expect(out).toContain('vi.restoreAllMocks()');
+    expect(out).toContain('vi.useRealTimers()');
+    expect(out.endsWith('\n')).toBe(true);
+    expect(out).toContain(body.trim());
+    expect(determinismPreamble('a')).not.toBe(determinismPreamble('b'));
+  });
+});
+
+describe('git exclusion + reproduction file isolation', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'omnexx-repro-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('adds .omnexx-repro/ to .git/info/exclude exactly once', async () => {
+    await mkdir(join(dir, '.git', 'info'), { recursive: true });
+    await writeFile(join(dir, '.git', 'info', 'exclude'), '# git exclude\n', 'utf8');
+    expect(await ensureGitExclude(dir)).toBe(true);
+    expect(await ensureGitExclude(dir)).toBe(false);
+    const exclude = await readFile(join(dir, '.git', 'info', 'exclude'), 'utf8');
+    const matches = exclude.split('\n').filter((line) => line.trim() === '.omnexx-repro/');
+    expect(matches).toHaveLength(1);
+  });
+
+  it('writes an injected reproduction test under .omnexx-repro/ with a hashed name', async () => {
+    const body = 'it("r", () => { expect(1).toBe(1); });';
+    const written = await writeReproTest(dir, body);
+    expect(written).toBe(reproTestPath(dir, body));
+    expect(written).toMatch(/__repro_[0-9a-f]{64}\.test\.ts$/);
+    const content = await readFile(written, 'utf8');
+    expect(content).toContain("process.env.NODE_ENV = 'test'");
+    expect(content).toContain('vi.useFakeTimers()');
   });
 });
