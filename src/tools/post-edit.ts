@@ -356,6 +356,8 @@ const PRETTIER_CONFIGS = [
 export interface PostEditOptions {
   formatTimeoutMs?: number;
   diagTimeoutMs?: number;
+  /** Skip the disk-mutating formatter: a caller (e.g. preflight) already formatted in memory. */
+  skipFormat?: boolean;
 }
 
 /** Formatter and checks run repo code on the host: only when tools run on the host, not in a sandbox. */
@@ -485,7 +487,7 @@ export async function afterEdit(
   const notes: string[] = [];
   try {
     const written = await readFile(abs, 'utf8');
-    const fmt = formatterFor(root, abs);
+    const fmt = opts.skipFormat ? undefined : formatterFor(root, abs);
     let after = written;
     if (fmt) {
       const r = await run(fmt[0], fmt[1], root, opts.formatTimeoutMs ?? FORMAT_TIMEOUT_MS, ctx.env);
