@@ -178,11 +178,12 @@ flowchart TD
   - **Dependencies:** Step 2.3
   - **Acceptance:** Generated prompts strictly maintain Level 0 and Level 1 content before Level 2 dynamic messages.
 
-- [ ] **Step 2.5: Anthropic Dual-Breakpoint Injection**
-  - **Files:** `src/providers/anthropic.ts`, `src/providers/cache-pinning.ts`
-  - **Action:** In `buildAnthropicPayload`, inject `cache_control: { type: "ephemeral" }` at:
+- [x] **Step 2.5: Anthropic Dual-Breakpoint Injection & Provider Cache Headers**
+  - **Files:** `src/providers/cache-headers.ts`, `src/providers/anthropic.ts`, `src/providers/cache-pinning.ts`
+  - **Action:** In `buildAnthropicPayload` and `injectPromptCaching`, inject `cache_control: { type: "ephemeral" }` at:
     - Breakpoint 1: End of Level 0 System Core block.
     - Breakpoint 2: End of Level 1 RepoMap / Environment block.
+    - Breakpoint 3: Rolling checkpoint at 2nd-to-last turn in conversation history.
   - **Dependencies:** Step 2.4
   - **Acceptance:** Anthropic API responses report `cache_read_input_tokens > 0` starting from Turn 2 onwards.
 
@@ -620,7 +621,7 @@ flowchart TD
 |---|---|:---:|:---:|:---:|:---:|:---:|
 | **Phase 0** | SWE-bench Core Remediation | 5 | 5 / 5 | Baseline | Baseline | 100% Valid Patch Formats & Diffs |
 | **Phase 1** | Pre-flight Diagnostic Interceptor | 11 | 7 / 11 | ~15–20% | ~0.7 turns/task | Zero Syntax/Lint Errors to LLM |
-| **Phase 2** | Prompt Topology & KV-Cache | 7 | 0 / 7 | 40–72% Input | N/A (Latency) | >80% Cache Hit Ratio Across Providers |
+| **Phase 2** | Prompt Topology & KV-Cache | 7 | 1 / 7 | 40–72% Input | N/A (Latency) | >80% Cache Hit Ratio Across Providers |
 | **Phase 3** | Async Agent Engine (`runAgentLoop`) | 8 | 0 / 8 | ~25% Output | ~1.5 turns/task | Concurrency Speedup + Zero Orphan Use |
 | **Phase 4** | 3-Tier Model Cascade Router | 6 | 0 / 6 | ~70% Cost | N/A (Cost) | <$0.30 / Exploration Run |
 | **Phase 5** | Differential TDR & Worktrees | 6 | 0 / 6 | ~15% | ~2.0 turns/task | Zero Regression Commits Accepted |
@@ -628,5 +629,5 @@ flowchart TD
 | **Phase 7** | Oracle-Guided Tree Search (OGTS) | 7 | 0 / 7 | Adaptive | High Accuracy | +15–25% Relative SWE-bench Pass Rate |
 | **Phase 8** | Zero-Trust Sandbox & PTY Engine | 7 | 0 / 7 | N/A (Safety) | Fast Tool PTY | Total Host & Kernel Isolation |
 | **Phase 9** | VS Code Extension & UI System | 6 | 0 / 6 | DX / UX | Interactive | Native PTY Terminal + 24 Screen Design |
-| **TOTAL** | **Full Omnexx Engineering Overhaul** | **71** | **12 / 71** | **~60–80% Net** | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
+| **TOTAL** | **Full Omnexx Engineering Overhaul** | **71** | **13 / 71** | **~60–80% Net** | **~4.2 turns/task** | **Production Autonomous Coding Standard** |
 
