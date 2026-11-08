@@ -455,19 +455,19 @@ flowchart TD
 
 *Deploy epoch-based tree search over a Directed Acyclic Graph (DAG) with adaptive branching, two-strike pruning, behavioral clustering, and hybrid verifiers.*
 
-- [ ] **Step 7.1: Search Node Schema & DAG Transposition Table**
+- [x] **Step 7.1: Search Node Schema & DAG Transposition Table**
   - **Files:** `src/agent/search/types.ts`, `src/agent/search/transposition.ts`
   - **Action:** Define `SearchNode`: `{ id, parent, kind, snapshot, patch_hash, context_ref, oracle, Q, N, prior, cost, status }`. Implement `TranspositionTable`: index nodes by `(patch_hash, oracle_signature)` to merge converging branches into a DAG and eliminate redundant test executions.
   - **Dependencies:** Phase 5, Phase 6
   - **Acceptance:** Two distinct exploration trajectories arriving at the same patch diff merge into a single DAG node.
 
-- [ ] **Step 7.2: Search Engine Dispatcher (Best-First, PUCT, Beam Modes)**
+- [x] **Step 7.2: Search Engine Dispatcher (Best-First, PUCT, Beam Modes)**
   - **Files:** `src/agent/search/engine.ts`, `src/agent/search/snapshot.ts`
   - **Action:** Implement Best-First priority queue ($\text{priority}(s) = V(s) + \lambda \cdot \text{novelty}(s) - \mu \cdot \text{cost}(s)$) and PUCT mode with depth-bonus factor for wide/shallow exploration. Implement prefix-reusing forks from parent Git snapshot refs. Add parallel worker virtual loss.
   - **Dependencies:** Step 7.1
   - **Acceptance:** Workers explore divergent branches concurrently without duplicating effort.
 
-- [ ] **Step 7.3: Adaptive Semantic Branching & Stage Temperature Schedule**
+- [x] **Step 7.3: Adaptive Semantic Branching & Stage Temperature Schedule**
   - **Files:** `src/agent/search/branching.ts`, `src/agent/search/sampling.ts`
   - **Action:**
     - Enforce wide-and-shallow defaults: `LOCALIZE` (3–5 branches), `PLAN` (2–3 branches), `EDIT` (4–8 branches), `TEST`/`REPAIR` (1 branch).
@@ -475,7 +475,7 @@ flowchart TD
   - **Dependencies:** Step 7.2
   - **Acceptance:** Branching factor scales dynamically with task ambiguity while intra-epoch tool loops remain linear.
 
-- [ ] **Step 7.4: Two-Strike Pruning Engine**
+- [x] **Step 7.4: Two-Strike Pruning Engine**
   - **Files:** `src/agent/search/pruning.ts`
   - **Action:** Implement normalized error signatures (strip line numbers, addresses, timestamps). Enforce two-strike rules:
     - Kill on 2 consecutive patch apply/parse failures.
