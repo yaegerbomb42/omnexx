@@ -32,6 +32,17 @@ const PKG_NOISE =
 const BUILD_PROGRESS =
   /^\s*(?:transforming\s*\(\d+(?:\/\d+)?\)|rendering chunks\.\.\.|computing gzip size\.\.\.)/i;
 
+/** Pytest warnings summary section start and general pytest section borders. */
+const PYTEST_WARNINGS_START = /^=+\s*warnings summary\s*=+/;
+const PYTEST_SECTION_BORDER = /^=+\s*[^=]+\s*=+/;
+
+/** Compiler / linter error headers (tsc, pyright, rustc, gcc, clang). */
+const COMPILER_ERROR =
+  /^(?:\s*(?:[^\s:]+:\d+(?::\d+)?:?(?:\s*-\s*|\s+)(?:error|ERROR)\b|[^\s:]+\(\d+(?:,\d+)?\):\s+(?:error|ERROR)\b|error\[E\d+\]:|\b(?:error|ERROR):))/i;
+
+/** Hard character cap on compressed tool output returned to the agent loop. */
+export const MAX_COMPRESSED_CHARS = 2_500;
+
 /** A run must be at least this long before it is folded. */
 const MIN_RUN = 3;
 
@@ -157,14 +168,88 @@ function collapseBlankLines(lines: readonly string[]): string[] {
   return out;
 }
 
+export function foldPytestWarnings(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let inWarnings = false;
+  let count = 0;
+  for (const line of lines) {
+    if (PYTEST_WARNINGS_START.test(line)) {
+      inWarnings = true;
+      continue;
+    }
+    if (inWarnings) {
+      if (PYTEST_SECTION_BORDER.test(line)) {
+        inWarnings = false;
+        out.push(`[pytest: warnings summary collapsed (${String(count)} lines)]`);
+        out.push(line);
+      } else {
+        count++;
+      }
+      continue;
+    }
+    out.push(line);
+  }
+  if (inWarnings) {
+    out.push(`[pytest: warnings summary collapsed (${String(count)} lines)]`);
+  }
+  return out;
+}
+
+export function foldCompilerErrors(lines: readonly string[]): string[] {
+  const errorIndices: number[] = [];
+  lines.forEach((line, i) => {
+    if (COMPILER_ERROR.test(line)) {
+      errorIndices.push(i);
+    }
+  });
+
+  if (errorIndices.length <= 5) return [...lines];
+
+  const keepCount = 3;
+  const cutoffIndex = errorIndices[keepCount];
+  if (cutoffIndex === undefined) return [...lines];
+  const collapsedCount = errorIndices.length - keepCount;
+
+  const out = lines.slice(0, cutoffIndex);
+  out.push(`[... ${String(collapsedCount)} more compiler errors collapsed]`);
+
+  const lastErrorIdx = errorIndices[errorIndices.length - 1];
+  if (lastErrorIdx !== undefined) {
+    let tailStart = lastErrorIdx + 1;
+    while (
+      tailStart < lines.length &&
+      (lines[tailStart]?.startsWith(' ') || lines[tailStart]?.startsWith('\t'))
+    ) {
+      tailStart++;
+    }
+    if (tailStart < lines.length) {
+      out.push(...lines.slice(tailStart));
+    }
+  }
+  return out;
+}
+
+export function clampMaxChars(
+  text: string,
+  maxChars = MAX_COMPRESSED_CHARS,
+  headChars = 1_500,
+  tailChars = 800,
+): string {
+  if (text.length <= maxChars) return text;
+  const omitted = text.length - headChars - tailChars;
+  return `${text.slice(0, headChars)}\n\n[… ${String(omitted)} characters omitted …]\n\n${text.slice(-tailChars)}`;
+}
+
 export function compressOutput(output: string): string {
   const rawLines = output.replace(ANSI, '').replace(/\s+$/, '').split('\n').map(lastFrame);
   const filtered = rawLines.filter((l) => !TEST_QUEUED.test(l) && !GIT_ADVICE.test(l));
   const buildFolded = foldBuildProgress(filtered);
   const pkgFolded = foldPackageNoise(buildFolded);
-  const passingFolded = collapsePassing(pkgFolded);
+  const pytestFolded = foldPytestWarnings(pkgFolded);
+  const passingFolded = collapsePassing(pytestFolded);
   const depFolded = foldDependencyFrames(passingFolded);
-  const blankFolded = collapseBlankLines(depFolded);
+  const compilerFolded = foldCompilerErrors(depFolded);
+  const blankFolded = collapseBlankLines(compilerFolded);
   const repeatsFolded = foldRepeats(blankFolded);
-  return repeatsFolded.join('\n');
+  return clampMaxChars(repeatsFolded.join('\n'));
 }

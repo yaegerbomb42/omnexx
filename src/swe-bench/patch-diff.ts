@@ -23,14 +23,27 @@ export async function extractPatchDiff(
   fromRef = 'HEAD~1',
   toRef = 'HEAD',
 ): Promise<PatchDiff> {
-  const diffOut = await git(root, [
+  // If comparing against HEAD or working tree, ensure untracked files are visible to git diff
+  try {
+    await git(root, ['add', '-N', '.']);
+  } catch {
+    // Ignore when not in a valid git repository or add fails
+  }
+
+  const args = [
     'diff',
+    '--binary',
     `--unified=${contextLines}`,
     '--no-color',
-    '--no-prefix',
-    fromRef,
-    toRef,
-  ]);
+  ];
+
+  if (toRef === 'HEAD' || !toRef) {
+    args.push(fromRef);
+  } else {
+    args.push(fromRef, toRef);
+  }
+
+  const diffOut = await git(root, args);
 
   if (diffOut.exitCode !== 0 || !diffOut.stdout.trim()) {
     return { files: [], diff: '', stats: { additions: 0, deletions: 0 } };

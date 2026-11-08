@@ -73,4 +73,19 @@ describe('anchors short hash (2-char) behavior', () => {
     const result = locateRange(shiftedLines, 10, 10, line10tag);
     assertOk(result, 15, 15, true);
   });
+
+  it('4-char hash on multi-line range resolves dynamically when lines were inserted inside the block', () => {
+    // Range 10-20 originally has span 10.
+    const originalHash = rangeHash(lines, 10, 20);
+    // Insert 2 extra lines between line 12 and 13.
+    // Line 10 stays at line 10, line 20 is now at line 22 (span drifted by +2).
+    const modifiedLines = [
+      ...lines.slice(0, 12),
+      'inserted line a',
+      'inserted line b',
+      ...lines.slice(12),
+    ];
+    const result = locateRange(modifiedLines, 10, 20, originalHash);
+    assertOk(result, 10, 22, true);
+  });
 });

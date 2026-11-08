@@ -59,6 +59,21 @@ class Greeter:
       expect(names).toContain('Greeter');
     });
 
+    it('correctly uses symbol AST line rather than earlier comment or import occurrences', () => {
+      const code = `// Note: execute() will be defined below
+import { type execute } from './other.js';
+
+export function execute(): void {
+  console.log('done');
+}
+`;
+      const skeleton = buildSkeleton('src/task.ts', code);
+      const executeEntry = skeleton.entries.find((e) => e.name === 'execute');
+      expect(executeEntry).toBeDefined();
+      // The function declaration is on line 4, not line 1 or 2
+      expect(executeEntry?.startLine).toBe(4);
+    });
+
     it('handles empty files', () => {
       const skeleton = buildSkeleton('empty.ts', '');
       expect(skeleton.entries).toEqual([]);

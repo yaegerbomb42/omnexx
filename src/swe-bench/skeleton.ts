@@ -83,18 +83,26 @@ export function buildSkeleton(path: string, content: string): FileSkeleton {
   const entries: SkeletonEntry[] = [];
 
   for (const sym of symbols) {
-    const lineIdx = lines.findIndex((l) => l.includes(sym.name));
-    if (lineIdx < 0) continue;
+    // Prefer the exact 1-based line number emitted by extractSymbols; fallback to index lookup only if missing
+    const lineIdx =
+      typeof sym.line === 'number' && sym.line >= 1 && sym.line <= lines.length
+        ? sym.line - 1
+        : lines.findIndex((l) => l.includes(sym.name));
 
-    const signature = extractSignature(lines[lineIdx] ?? '', lang);
-    const endLine = findEndLine(lines, lineIdx, lang);
+    if (lineIdx < 0 || lineIdx >= lines.length) continue;
+
+    const signature = sym.signature ?? extractSignature(lines[lineIdx] ?? '', lang);
+    const endLine =
+      typeof sym.endLine === 'number' && sym.endLine >= sym.line
+        ? sym.endLine
+        : findEndLine(lines, lineIdx, lang) + 1;
 
     entries.push({
       name: sym.name,
       kind: sym.kind,
       signature,
       startLine: lineIdx + 1,
-      endLine: endLine + 1,
+      endLine,
     });
   }
 

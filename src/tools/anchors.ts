@@ -93,25 +93,48 @@ export function locateRange(
     }
   }
 
-  // Fuzzy recovery for multi-line ranges: nearby window search matching both boundary tags
+  // Fuzzy recovery for multi-line ranges: nearby window search matching both boundary tags with dynamic span resolution
   if (span > 0 && want.length === 4) {
     const startTag = want.slice(0, 2);
     const endTag = want.slice(2, 4);
     const nearbyRadius = 15;
     const minS = Math.max(1, start - nearbyRadius);
-    const maxS = Math.min(lines.length - span, start + nearbyRadius);
-    const nearbyHits: number[] = [];
-    for (let s = minS; s <= maxS && nearbyHits.length < 2; s++) {
+    const maxS = Math.min(lines.length, start + nearbyRadius);
+    const nearbyHits: { start: number; end: number }[] = [];
+
+    // First attempt: search with exact span
+    for (let s = minS; s <= Math.min(lines.length - span, maxS) && nearbyHits.length < 2; s++) {
       if (
         lineTag(lines[s - 1] ?? '') === startTag &&
         lineTag(lines[s - 1 + span] ?? '') === endTag
       ) {
-        nearbyHits.push(s);
+        nearbyHits.push({ start: s, end: s + span });
       }
     }
+
+    // Dynamic span resolution: if exact span fails, allow end tag to drift by ±10 lines
+    if (nearbyHits.length === 0) {
+      const spanDriftRadius = 10;
+      let hitCount = 0;
+      outer: for (let s = minS; s <= maxS; s++) {
+        if (lineTag(lines[s - 1] ?? '') === startTag) {
+          const expectedEnd = s + span;
+          const minEnd = Math.max(s, expectedEnd - spanDriftRadius);
+          const maxEnd = Math.min(lines.length, expectedEnd + spanDriftRadius);
+          for (let e = minEnd; e <= maxEnd; e++) {
+            if (lineTag(lines[e - 1] ?? '') === endTag) {
+              nearbyHits.push({ start: s, end: e });
+              hitCount++;
+              if (hitCount >= 2) break outer;
+            }
+          }
+        }
+      }
+    }
+
     const [nearbyOnly] = nearbyHits;
     if (nearbyHits.length === 1 && nearbyOnly !== undefined) {
-      return { ok: true, start: nearbyOnly, end: nearbyOnly + span, moved: true };
+      return { ok: true, start: nearbyOnly.start, end: nearbyOnly.end, moved: true };
     }
   }
 

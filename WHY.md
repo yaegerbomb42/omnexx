@@ -32,8 +32,6 @@
 ## 5. Session History & Log
 
 - **2026-10-28 (Session Init)**: Cloned `yaegerbomb42/omnexx` repository into `/Users/yaeger/Desktop/omnexx`. Initialized `WHY.md` institutional knowledge base. Working tree is clean on `origin/main`.
-  <<<<<<< HEAD
-  <<<<<<< HEAD
 - **2026-10-28 (Release v0.21.1 / Extension 0.17.1)**:
   - Prepared release for VS Code Marketplace overhaul: bumped root `package.json` to `0.21.1` and `vscode/package.json` to `0.17.1`.
   - Replaced low-quality cropped snippet screenshot with high-fidelity visual assets ([`panel.png`](file:///Users/yaeger/Desktop/omnexx/vscode/media/panel.png), [`model-picker.png`](file:///Users/yaeger/Desktop/omnexx/vscode/media/model-picker.png), and [`demo.gif`](file:///Users/yaeger/Desktop/omnexx/vscode/media/demo.gif)).
@@ -42,15 +40,6 @@
   - Resolved duplicate assignment in `src/cli/program.ts` and duplicate import in `src/core/supervisor.ts`.
   - Updated [CHANGELOG.md](file:///Users/yaeger/Desktop/omnexx/CHANGELOG.md).
   - All unit tests, typechecks, ESLint, and Prettier checks passing.
-    <<<<<<< HEAD
-    <<<<<<< HEAD
-    <<<<<<< HEAD
-    \=======
-
-> > > > > > > origin/feat/subagent-research-sandbox
-> > > > > > > \=======
-> > > > > > > origin/feat/acceptance-contract-gate
-
 - **2026-10-28 (Task 1: Prompt Cache Pinning & Dynamic State Quarantine)**:
   - Enforced `pinPrefix(req.system)` in Anthropic wire payload generation (`src/providers/anthropic.ts`).
   - Placed ephemeral dynamic session state (`ctx.volatilePrompt`) at the user prompt suffix.
@@ -98,9 +87,15 @@
   - Hardened tool argument parser (`src/providers/repair.ts`) with `escapeControlCharsInStrings` to handle literal unescaped newlines/tabs inside JSON string literals and resilient boundary extraction for surrounding conversational prose.
   - Enhanced doom-loop ratchet precision in `src/agent/loop.ts` by keying errors on `toolName + targetPath` rather than varying raw input slices, preventing hallucinated edit retry loops from evading the 2-strike intervention.
   - Tested on Nemotron models (`nvidia/nemotron-3-ultra-550b-a55b` via OpenRouter / NVIDIA NIM): verified that multi-turn reasoning and tool invocation pairs remain intact past turn 7 without premature truncation or context loss.
-- **2026-11-07 (Task 11: Frontier Claude Code Parity — Preamble Elimination, Parallel Batching & Token Efficiency)**:
-  - Enforced zero-speculation preambles in `src/agent/prompts.ts` (`WORKER_SYSTEM`, bumped to `omnexx-prompts-7`) and `src/tui/code-chat.ts` (`CHAT_SYSTEM`), cutting ~200-300 expensive output tokens per turn.
-  - Mandated parallel multi-tool exploration batches in Turn 1, eliminating serialized read/grep rounds.
-  - Enforced immediate self-termination once verification checks exit 0, eliminating lingering post-test turns.
-  - Tightened `WORKER_SYSTEM` phrasing to strictly adhere to the $\le$ 4,500 token budget for fresh first-call contexts (`test/unit/agent/first-call-budget.test.ts`).
-  - Tightened edit confirmation echo snippet from 20 lines to 10 lines (`ECHO_SNIPPET_LINES = 10`) in `src/tools/edit.ts`, halving edit feedback token footprint.
+- **2026-11-08 (Task 12: SWE-bench Remediation, Precision Edit Recovery & Preflight Architecture)**:
+  - Phase 0 SWE-bench Remediation:
+    - Fixed `src/swe-bench/patch-diff.ts` by removing `--no-prefix` to generate valid `a/` and `b/` unified diffs compatible with standard `git apply` and `patch -p1`.
+    - Added `git add -N .` so untracked and uncommitted files are properly tracked in patch diff comparisons.
+    - Updated `src/swe-bench/skeleton.ts` to use AST line boundaries (`sym.line`..`sym.endLine`) instead of substring `indexOf` to eliminate false comment/import matches.
+    - Upgraded `src/swe-bench/reproduce.ts` to use `runShell` with process-group kill (`-pid`) and Docker awareness, added symptom validation rejecting syntax/import errors, and guaranteed workspace cleanup in `finally` blocks.
+  - Phase 1 Preflight & Precision Edits:
+    - Updated `src/tools/anchors.ts` with dynamic span resolution ($s + \text{span} \pm 10$ lines) for multi-line anchor hashes, allowing successful anchor location even when prior edits inserted or removed interior lines.
+    - Hardened `src/tools/output-compress.ts` with `foldCompilerErrors()` (>5 errors collapsed to first 3), `foldPytestWarnings()` (collapsing pytest warning sections), and `MAX_COMPRESSED_CHARS` (hard 2,500-char cap).
+    - Built self-healing symbol-level matching in `src/tools/edit-recovery.ts` via `findMatchingSymbol()`, snapping recovery windows in `closestRegion()` to exact function/class boundaries when edits drift.
+    - Implemented `src/verify/preflight-types.ts`, `src/verify/diagnostics.ts`, and `src/verify/preflight.ts` providing normalized diagnostics across LSP, TSC, and ESLint, with a bounded 4,000ms execution hub.
+    - Verified against Vitest: 328/328 test files and 2,221 tests passing green with 0 type errors.

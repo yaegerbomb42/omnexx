@@ -161,4 +161,53 @@ describe('compressOutput', () => {
     expect(compressed).toContain('[3 dependency frames folded]');
     expect(compressed).toContain('[package manager: 3 warning/notice lines collapsed]');
   });
+
+  it('folds pytest warnings summary section', () => {
+    const raw = [
+      'rootdir: /repo',
+      'collected 2 items',
+      '============================= warnings summary ==============================',
+      'tests/test_foo.py:12: DeprecationWarning: pkg_resources is deprecated',
+      '  import pkg_resources',
+      'tests/test_bar.py:34: UserWarning: specific warning',
+      '  warnings.warn("specific warning")',
+      '-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html',
+      '=========================== short test summary info ============================',
+      'FAILED tests/test_foo.py::test_repro - AssertionError',
+      '========================= 1 failed, 1 passed in 0.12s =========================',
+    ].join('\n');
+
+    const compressed = compressOutput(raw);
+    expect(compressed).toContain('[pytest: warnings summary collapsed (5 lines)]');
+    expect(compressed).not.toContain('pkg_resources is deprecated');
+    expect(compressed).toContain('FAILED tests/test_foo.py::test_repro - AssertionError');
+    expect(compressed).toContain('1 failed, 1 passed in 0.12s');
+  });
+
+  it('folds compiler errors when there are more than 5 errors', () => {
+    const errorLines = Array.from({ length: 8 }, (_, i) => [
+      `src/file${i}.ts:${i + 1}:1 - error TS2322: Type 'string' is not assignable to type 'number'.`,
+      `  const x${i}: number = "str";`,
+    ]).flat();
+    const raw = [
+      ...errorLines,
+      'Found 8 errors in 8 files.',
+    ].join('\n');
+
+    const compressed = compressOutput(raw);
+    expect(compressed).toContain("src/file0.ts:1:1 - error TS2322: Type 'string' is not assignable to type 'number'.");
+    expect(compressed).toContain("src/file2.ts:3:1 - error TS2322: Type 'string' is not assignable to type 'number'.");
+    expect(compressed).toContain('[... 5 more compiler errors collapsed]');
+    expect(compressed).not.toContain("src/file4.ts:5:1 - error TS2322");
+    expect(compressed).toContain('Found 8 errors in 8 files.');
+  });
+
+  it('enforces hard character capping on output exceeding MAX_COMPRESSED_CHARS', () => {
+    // Generate a 4,000 character output
+    const longOutput = 'A'.repeat(2_000) + '\nMIDDLE_MARKER\n' + 'Z'.repeat(2_000);
+    const compressed = compressOutput(longOutput);
+    expect(compressed.length).toBeLessThanOrEqual(2_500);
+    expect(compressed).toContain('characters omitted');
+    expect(compressed).not.toContain('MIDDLE_MARKER');
+  });
 });

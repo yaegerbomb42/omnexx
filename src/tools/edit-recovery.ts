@@ -1,4 +1,5 @@
 import { lineTag, rangeHash } from './anchors.js';
+import { extractSymbols } from './outline.js';
 import { MAX_LINE_CHARS } from './read.js';
 
 /** Shown region is about as long as old_str, never a whole large file. */
@@ -63,11 +64,8 @@ export interface ClosestRegion {
   end: number;
 }
 
-/**
- * The window of about `oldStr`'s line count whose whitespace-normalized text is closest,
- * breaking ties by token overlap, then the earlier window.
- */
-export function closestRegion(text: string, oldStr: string): ClosestRegion {
+/** Sliding-window search without symbol snap. */
+function basicClosestRegion(text: string, oldStr: string): ClosestRegion {
   const fileLines = text.split('\n');
   const needle = trimBlankEdges(oldStr.split('\n'));
   const width = Math.min(Math.max(needle.length, 1), fileLines.length, MAX_SNIPPET_LINES);
@@ -88,6 +86,18 @@ export function closestRegion(text: string, oldStr: string): ClosestRegion {
     }
   }
   return { start: bestAt + 1, end: bestAt + width };
+}
+
+/**
+ * The window of about `oldStr`'s line count whose whitespace-normalized text is closest,
+ * breaking ties by token overlap, snapping to unique matching symbols when detected.
+ */
+export function closestRegion(text: string, oldStr: string): ClosestRegion {
+  const sym = findMatchingSymbol(text, oldStr);
+  if (sym) {
+    return { start: sym.start, end: sym.end };
+  }
+  return basicClosestRegion(text, oldStr);
 }
 
 function clipLine(line: string): string {
@@ -114,4 +124,60 @@ export function missText(index: number, path: string, text: string, oldStr: stri
     `edit ${index}: old_str did not match in ${path}. No changes were written. Closest lines are ${region.start}-${region.end}; replace_lines can use expected_hash ${hash} (the tags shown).`,
     body,
   ].join('\n');
+}
+
+export interface SymbolMatch {
+  start: number;
+  end: number;
+  symbolName: string;
+  similarity: number;
+}
+
+/**
+ * Self-healing symbol locator for drifted edits. When exact matching and whitespace
+ * windows fail, identifies target symbols with >0.5 Dice similarity.
+ */
+export function findMatchingSymbol(text: string, oldStr: string): SymbolMatch | undefined {
+  const fileLines = text.split('\n');
+  const fileSymbols = extractSymbols(text);
+  const needleSymbols = extractSymbols(oldStr);
+
+  const norm = (s: string): string => s.split('\n').map(normLine).join('\n');
+  const normalizedOld = norm(oldStr);
+
+  // 1. Direct symbol declaration match in oldStr
+  if (needleSymbols.length === 1 && needleSymbols[0]) {
+    const symName = needleSymbols[0].name;
+    const candidates = fileSymbols.filter((s) => s.name === symName);
+    if (candidates.length === 1 && candidates[0]) {
+      const match = candidates[0];
+      const start = match.line;
+      const end = match.endLine ?? Math.min(fileLines.length, start + 20);
+      const targetText = norm(fileLines.slice(start - 1, end).join('\n'));
+      const sim = dice(normalizedOld, targetText);
+      if (sim > 0.5) {
+        return { start, end, symbolName: symName, similarity: sim };
+      }
+    }
+  }
+
+  // 2. Scan for unique symbol definitions within ±20 lines of basic closest region
+  const region = basicClosestRegion(text, oldStr);
+  const windowMin = Math.max(1, region.start - 20);
+  const windowMax = Math.min(fileLines.length, region.start + 20);
+  const nearbySymbols = fileSymbols.filter(
+    (s) => s.line >= windowMin && s.line <= windowMax,
+  );
+
+  if (nearbySymbols.length === 1 && nearbySymbols[0]) {
+    const sym = nearbySymbols[0];
+    const end = sym.endLine ?? Math.min(fileLines.length, sym.line + 20);
+    const targetText = norm(fileLines.slice(sym.line - 1, end).join('\n'));
+    const sim = dice(normalizedOld, targetText);
+    if (sim > 0.5) {
+      return { start: sym.line, end, symbolName: sym.name, similarity: sim };
+    }
+  }
+
+  return undefined;
 }

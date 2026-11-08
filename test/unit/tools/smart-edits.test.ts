@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { lineTag, locateRange, rangeHash } from '../../../src/tools/anchors.js';
 import { closeMatches } from '../../../src/tools/did-you-mean.js';
+import { closestRegion } from '../../../src/tools/edit-recovery.js';
 import { multiEditTool, strReplaceTool, writeFileTool } from '../../../src/tools/edit.js';
 import { fuzzyReplace } from '../../../src/tools/fuzzy-match.js';
 import { outlineTool } from '../../../src/tools/outline.js';
@@ -116,6 +117,33 @@ describe('whitespace-tolerant str_replace', () => {
     expect(fuzzyReplace('  x\ny\n x\n', 'x', 'z')).toEqual({ found: 'many', lines: [1, 3] });
     expect(fuzzyReplace('a\n', 'nope', 'z')).toEqual({ found: 0 });
     expect(fuzzyReplace('a\n', '\n\n', 'z')).toEqual({ found: 0 });
+  });
+
+  it('recovers drifted function boundaries via self-healing symbol matching in closestRegion', () => {
+    const originalFile = [
+      '// header comment',
+      'export function calculateTax(amount: number): number {',
+      '  // drifted comment added recently',
+      '  const rate = 0.05;',
+      '  return amount * rate;',
+      '}',
+      '',
+      'export function calculateDiscount(amount: number): number {',
+      '  return amount * 0.1;',
+      '}',
+    ].join('\n');
+
+    // The model provided an old_str that matches calculateTax before the comment was added
+    const oldStr = [
+      'export function calculateTax(amount: number): number {',
+      '  const rate = 0.05;',
+      '  return amount * rate;',
+      '}',
+    ].join('\n');
+
+    const region = closestRegion(originalFile, oldStr);
+    expect(region.start).toBe(2);
+    expect(region.end).toBe(6);
   });
 
   it('str_replace applies the loose match and says so; ambiguity writes nothing', async () => {

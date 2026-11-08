@@ -2,14 +2,11 @@ import type { SweBenchConfig } from '../config/sections/swe-bench.js';
 import type { Run } from '../core/run.js';
 import { join } from 'node:path';
 import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
-import { exec as execCb } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runShell, type Executor } from '../core/exec.js';
 import { estimateTokens } from '../core/tokens.js';
 import { z } from 'zod';
 import { publicInterface } from '../verify/spec-tests.js';
 import type { LocalizationResult } from './localize.js';
-
-const exec = promisify(execCb);
 
 /**
  * Bug reproduction test harness for SWE-bench-style tasks.
@@ -204,17 +201,23 @@ export async function runReproTest(
   worktree: string,
   test: ReproTest,
   env: Record<string, string>,
+  executor: Executor = runShell,
 ): Promise<ReproResult> {
   try {
-    const { stdout, stderr } = await exec(test.command, {
+    const res = await executor(test.command, {
       cwd: worktree,
-      timeout: REPRO_TIMEOUT_MS,
-      env: { ...process.env, ...env },
-      maxBuffer: 1024 * 1024,
+      env,
+      timeoutMs: REPRO_TIMEOUT_MS,
+      oneShot: true,
     });
 
-    const output = [stdout, stderr].filter(Boolean).join('\n').slice(-MAX_OUTPUT_CHARS);
-    return { pass: true, output, exitCode: 0 };
+    const output = res.output.slice(-MAX_OUTPUT_CHARS);
+    const pass = res.exitCode === 0 && !res.timedOut;
+    return {
+      pass,
+      output,
+      exitCode: res.timedOut ? null : res.exitCode,
+    };
   } catch (err) {
     const error = err as { code?: number; stdout?: string; stderr?: string; killed?: boolean };
     const output = [error.stdout, error.stderr].filter(Boolean).join('\n').slice(-MAX_OUTPUT_CHARS);
@@ -231,12 +234,52 @@ export async function validateReproFails(
   worktree: string,
   test: ReproTest,
   env: Record<string, string>,
-): Promise<{ valid: boolean; result: ReproResult }> {
-  await writeReproTest(worktree, test);
-  const result = await runReproTest(worktree, test, env);
+  executor: Executor = runShell,
+  expectedFailurePattern?: RegExp | string,
+): Promise<{ valid: boolean; result: ReproResult; reason?: string }> {
+  try {
+    await writeReproTest(worktree, test);
+    const result = await runReproTest(worktree, test, env, executor);
 
-  const valid = !result.pass;
-  return { valid, result };
+    if (result.pass) {
+      return { valid: false, result, reason: 'test passed on buggy baseline' };
+    }
+
+    if (result.exitCode === null) {
+      return { valid: false, result, reason: 'test timed out' };
+    }
+
+    // Check for obvious syntax or import failure indicators
+    if (
+      /SyntaxError|IndentationError|ModuleNotFoundError|Cannot find module|import error/i.test(
+        result.output,
+      )
+    ) {
+      return { valid: false, result, reason: 'test failed due to syntax or import error' };
+    }
+
+    if (expectedFailurePattern) {
+      const matches =
+        typeof expectedFailurePattern === 'string'
+          ? result.output.includes(expectedFailurePattern)
+          : expectedFailurePattern.test(result.output);
+      if (!matches) {
+        return {
+          valid: false,
+          result,
+          reason: 'test failure output did not match expected failure signature',
+        };
+      }
+    }
+
+    return { valid: true, result };
+  } finally {
+    try {
+      await cleanReproTest(worktree);
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
 }
 
 /**
