@@ -96,6 +96,12 @@
   --omnexx-accent-alt: #06b6d4;
   --omnexx-text-muted: var(--muted);
   --omnexx-radius: var(--radius-lg);
+
+  /* Short aliases for the terminal pill (roadmap 9.2) and future Phase 9
+     surfaces: same values as the --omnexx-* surface set, shorter names. */
+  --ox-bg: var(--omnexx-bg-secondary);
+  --ox-border: var(--omnexx-border-subtle);
+  --ox-accent: var(--omnexx-accent);
 }
 
 body.vscode-light {

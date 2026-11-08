@@ -8,6 +8,7 @@ import { ChatProcess, type ServerMessage } from './chatProcess.js';
 import { BUNDLED_VERSION, engine, refreshEngine } from './engine.js';
 import { FORWARD } from './forward.js';
 import { parseLocation } from './location.js';
+import { TerminalPillManager } from './terminal-pill.js';
 import { TerminalView } from './terminal-view.js';
 import { primaryFolder } from './tree.js';
 
@@ -34,10 +35,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private modelsWaiterId = 0;
   /** The live terminal drawer session (host side); the webview owns its UI. */
   private readonly terminal: TerminalView;
+  /** Terminal pills for bash tool calls (host side); the webview owns the UI. */
+  private readonly pills: TerminalPillManager;
 
   constructor(private readonly extensionUri: vscode.Uri) {
     this.server = new ChatProcess(primaryFolder());
     this.terminal = new TerminalView((msg) => {
+      this.post(msg);
+    });
+    this.pills = new TerminalPillManager((msg) => {
       this.post(msg);
     });
     this.subscriptions.push(
@@ -151,6 +157,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         autoApproveDefault: approvalDefault(),
         lazyToolDiscovery: lazyToolDiscoveryPref(),
       });
+      // Fresh session: pills rebuild from the state frames that follow.
+      this.pills.reset();
     }
     if (m.type === 'contextFiles' && Array.isArray(m.files)) {
       this.contextPaths = new Map(
@@ -165,6 +173,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       for (const resolve of this.modelsWaiters.values()) resolve(items, unreachable);
       this.modelsWaiters.clear();
     }
+    // Terminal pills derive from the transcript (see terminal-pill.ts): the
+    // manager posts pillStart/pillOutput/pillEnd before the state frame lands,
+    // so the webview has the pill state when it renders the tool cluster.
+    if (m.type === 'state') this.pills.observeState(m);
+    else if (m.type === 'down') this.pills.endAll('error');
     this.post(m);
   }
 
@@ -172,6 +185,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const type = typeof m.type === 'string' ? m.type : '';
     if (type === 'ready') {
       // A reloaded panel gets the whole conversation again; a first one starts omnexx.
+      // The pill manager resets first so the sync replay rebuilds its pills.
+      this.pills.reset();
       if (this.server.running) this.server.send({ type: 'sync' });
       else this.server.start();
       return;

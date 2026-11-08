@@ -20,6 +20,8 @@
     "css.d.ts",
     // Split-diff viewer bundle entry.
     "diffView.ts",
+    // Terminal pill renderer (rides in out/chat.js via the chat.ts import).
+    "terminalPill.ts",
     // DOM test of roles.ts: typechecked here, with the DOM lib, not by the root config.
     "../../../test/unit/vscode-roles-providers.test.ts"
   ],

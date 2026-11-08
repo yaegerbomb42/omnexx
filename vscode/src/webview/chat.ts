@@ -27,8 +27,10 @@ import {
   stepLabel,
   stepsPercent,
   stepStates,
+  termPillItemHtml,
   type Block,
   type Entry,
+  type PillStatus,
   type TodoItem,
   toolBadgeLabel,
   toolKind,
@@ -45,6 +47,7 @@ import * as domain from './domain.js';
 import * as inspector from './inspector.js';
 import * as modelPicker from './modelPicker.js';
 import * as posture from './posture.js';
+import * as terminalPill from './terminalPill.js';
 import type { KernelSnapshot } from './kernelObserve.js';
 import * as settings from './settings.js';
 import * as stats from './stats.js';
@@ -118,6 +121,9 @@ type Incoming =
   | ({ type: 'browserFrame' } & browserCockpit.BrowserFrameMsg)
   | ({ type: 'browserDiagnostics' } & browserCockpit.BrowserDiagnosticsMsg)
   | ({ type: 'browserVisual' } & browserCockpit.BrowserVisualMsg)
+  | { type: 'pillStart'; id: number; cmd: string }
+  | { type: 'pillOutput'; id: number; chunk: string }
+  | { type: 'pillEnd'; id: number; status: PillStatus; elapsedMs: number }
   | { type: 'ui'; action: string }
   | { type: 'files'; items: string[] }
   | { type: 'insert'; text: string }
@@ -425,6 +431,20 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
     const kind = toolKind(line);
     const isLiveItem = isActiveTail && idx === validLines.length - 1;
     const liveClass = isLiveItem ? ' is-live' : '';
+    if (kind === 'run') {
+      // One bash tool call per block (act entries never join), so the block id
+      // is the pill id the host manager posts for this call. Open while the
+      // tool runs unless the person closed it; closed once done unless they
+      // opened it — the disclosure sets track deliberate toggles.
+      const pillId = b.id;
+      const view = terminalPill.getPillView(pillId);
+      const discId = `pill-${String(pillId)}`;
+      const open =
+        view?.status === 'running'
+          ? !userClosedDisclosures.has(discId)
+          : openDisclosures.has(discId);
+      return termPillItemHtml(pillId, line, view, open);
+    }
     return `<li class="tool k-${kind}${liveClass}"><span class="tool-ico">${iconForToolKind(kind)}</span><span class="tool-badge k-${kind}">${toolBadgeLabel(kind)}</span><span class="tool-text">${toolLineHtml(line)}</span>${isLiveItem ? '<span class="tool-pulse" aria-hidden="true"></span>' : ''}</li>`;
   };
 
@@ -539,6 +559,7 @@ function drawConversation(): void {
     blocksRoot.innerHTML = chatEmptyStateHtml();
     liveRoot.innerHTML = '';
     lastLiveHtml = '';
+    terminalPill.syncPills();
     return;
   }
 
@@ -584,6 +605,9 @@ function drawConversation(): void {
     next.push(slot);
   }
   blocksRoot.replaceChildren(...next);
+  // Terminal pills: attach xterm instances to open shells, drop them for
+  // closed or unmounted ones (block re-renders destroy their DOM).
+  terminalPill.syncPills();
 
   // Render the high-frequency live streaming & active tool cockpit region
   const liveParts: string[] = [];
@@ -897,6 +921,25 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     browserCockpit.drawVisual(m);
     return;
   }
+  if (m.type === 'pillStart' && typeof m.id === 'number' && typeof m.cmd === 'string') {
+    terminalPill.handlePillStart(m.id, m.cmd);
+    return;
+  }
+  if (m.type === 'pillOutput' && typeof m.id === 'number' && typeof m.chunk === 'string') {
+    terminalPill.handlePillOutput(m.id, m.chunk);
+    return;
+  }
+  if (
+    m.type === 'pillEnd' &&
+    typeof m.id === 'number' &&
+    typeof m.status === 'string' &&
+    typeof m.elapsedMs === 'number'
+  ) {
+    const status: PillStatus =
+      m.status === 'error' ? 'error' : m.status === 'running' ? 'running' : 'success';
+    terminalPill.handlePillEnd(m.id, status, m.elapsedMs);
+    return;
+  }
   if (m.type === 'models')
     modelPicker.setModels(
       (m.items as modelPicker.ModelItem[] | undefined) ?? [],
@@ -924,6 +967,7 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     openDisclosures.clear();
     userClosedDisclosures.clear();
     blockSeenAt.clear();
+    terminalPill.resetPills();
     lastStepsSignature = '';
     stepsWasBusy = false;
     blocksRoot.replaceChildren();

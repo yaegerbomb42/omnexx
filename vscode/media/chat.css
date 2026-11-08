@@ -1917,6 +1917,110 @@ details.msg.think[open] > summary::after {
   margin: var(--space-2) 0 0;
 }
 
+/* Terminal pill: an interactive xterm accordion inside a bash tool line.
+   The terminal is output-only (the chat server owns the tool process); the
+   pill replays the narrated command + failure lines the server sends. */
+.term-pill {
+  list-style: none;
+}
+
+.term-pill-fold > summary.term-pill-head {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  font-size: var(--fs-xs);
+  user-select: none;
+}
+
+.term-pill-fold > summary.term-pill-head::-webkit-details-marker {
+  display: none;
+}
+
+.term-pill-fold[open] > summary .chev {
+  transform: rotate(45deg) translateY(-2px);
+}
+
+.term-pill-cmd {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+}
+
+.term-pill-cmd code {
+  font-family: inherit;
+}
+
+.term-pill-prompt {
+  color: var(--ox-accent);
+}
+
+.term-pill-status {
+  flex: none;
+  font-size: var(--fs-xs);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+}
+
+.term-pill-status.is-running {
+  color: var(--ox-accent);
+  background: color-mix(in srgb, var(--ox-accent) 16%, transparent);
+}
+
+.term-pill-status.is-success {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+}
+
+.term-pill-status.is-error {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 16%, transparent);
+}
+
+.term-pill-head .tool-elapsed {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--omnexx-accent);
+}
+
+.term-pill-body {
+  margin-top: var(--space-2);
+}
+
+.term-pill-term {
+  height: 220px;
+  max-height: 40vh;
+  overflow: hidden;
+  background: var(--ox-bg);
+  border: 1px solid var(--ox-border);
+  border-radius: var(--radius-sm);
+}
+
+.term-pill-term .xterm {
+  height: 100%;
+}
+
+.term-pill-fallback {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-2);
+  height: 100%;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg);
+}
+
 /* Active Working Cockpit HUD */
 .working.cockpit-hud {
   display: flex;
