@@ -384,13 +384,13 @@ flowchart TD
 
 *Replace divergent ReAct loops with a deterministic Finite State Machine (FSM) where code controls flow and the model only fills typed slots, incorporating bounded agency and lexicographical candidate ranking.*
 
-- [ ] **Step 6.1: FSM State Schema, Context & Visit Caps**
+- [x] **Step 6.1: FSM State Schema, Context & Visit Caps**
   - **Files:** `src/agent/fsm/types.ts`
   - **Action:** Define states: `INTAKE`, `A_LOCALIZE`, `B_SPECIFY`, `C_SYNTHESIZE`, `D_VERIFY`, `E_SELECT`, `F_FINALIZE`, and terminal states (`DONE_VERIFIED`, `DONE_UNVERIFIED`, `DONE_NO_PATCH`, `ABORT_ENV`, `ABORT_BUDGET`). Define `FsmContext` tracking visits, transitions, rung, evidence, tombstones, and seen input hashes. Enforce `VISIT_CAP` and `MAX_TRANSITIONS = 40`.
   - **Dependencies:** Phase 0–5
   - **Acceptance:** Transition graph conforms to Zod schemas; exceeding visit caps takes exhausted edges.
 
-- [ ] **Step 6.2: Pure Transition Machine & Crash-Safe Runner**
+- [x] **Step 6.2: Pure Transition Machine & Crash-Safe Runner**
   - **Files:** `src/agent/fsm/machine.ts`, `src/agent/fsm/runner.ts`
   - **Action:** Implement pure `step(ctx, ev): { ctx, next, effect }`. Implement crash-safe runner: read `ctx.json` $\to$ `step()` $\to$ atomic write `ctx.json` (fsync + rename) $\to$ execute effect $\to$ emit next event. Implement artifact persistence under `$OMNEXX_HOME/runs/<runId>/fsm/`. Implement idempotent crash resume matching `inputHash`.
   - **Dependencies:** Step 6.1
@@ -439,7 +439,7 @@ flowchart TD
   - **Dependencies:** Step 6.6
   - **Acceptance:** Candidates execute tests in parallel; false greens from host package resolution are caught.
 
-- [ ] **Step 6.8: Lexicographical Candidate Ranker (`rankKey`) & Circuit Breakers**
+- [x] **Step 6.8: Lexicographical Candidate Ranker (`rankKey`) & Circuit Breakers**
   - **Files:** `src/agent/fsm/phases/select.ts`, `src/agent/fsm/breakers.ts`
   - **Action:**
     - Implement `rankKey`: 1. `clean` $\to$ 2. `newFailures.length` $\to$ 3. `repro` pass/fail $\to$ 4. `extraCasesFailed` $\to$ 5. `literalLeaks` (overfitting guard checking verbatim literals from issue/test) $\to$ 6. `-clusterSize` $\to$ 7. `diffLines`, `filesTouched`, `index`.
@@ -515,7 +515,7 @@ flowchart TD
 
 *Implement complete workspace isolation, multi-runtime containment (worktree jails, rootless Docker, Colima/Apple microVMs), and real-time bi-directional PTY streaming under `src/sandbox/`.*
 
-- [ ] **Step 8.1: Workspace Sandbox Manager & Domain Detection**
+- [x] **Step 8.1: Workspace Sandbox Manager & Domain Detection**
   - **Files:** `src/sandbox/types.ts`, `src/sandbox/workspace-manager.ts`
   - **Action:**
     - Define `SandboxSession`, `SandboxMode` (`'worktree' | 'docker' | 'vm' | 'vault'`), and `SandboxStatus`.
@@ -527,7 +527,7 @@ flowchart TD
   - **Dependencies:** Phase 0, Phase 5
   - **Acceptance:** Sandbox provisioning creates isolated worktree shadows for git repos and initialized vaults for non-code goals.
 
-- [ ] **Step 8.2: Worktree Path-Jail Containment Runtime**
+- [x] **Step 8.2: Worktree Path-Jail Containment Runtime**
   - **Files:** `src/sandbox/runtime/runtime.interface.ts`, `src/sandbox/runtime/worktree-runtime.ts`
   - **Action:**
     - Define `ISandboxRuntime`: `{ id, mode, start(), execute(cmd, opts), spawnPty(cmd, args, opts), cleanup() }`.
@@ -535,7 +535,7 @@ flowchart TD
   - **Dependencies:** Step 8.1
   - **Acceptance:** Commands attempting to read or write files outside `~/.omnexx/sandboxes/<id>` throw access denied errors.
 
-- [ ] **Step 8.3: Rootless Ephemeral Docker Containment Runtime**
+- [x] **Step 8.3: Rootless Ephemeral Docker Containment Runtime**
   - **Files:** `src/sandbox/runtime/docker-runtime.ts`
   - **Action:** Build `DockerRuntime` spawning rootless ephemeral containers mounting only `~/.omnexx/sandboxes/<id>:/workspace:rw`. Drop all Linux capabilities (`--cap-drop=ALL`), configure optional network isolation (`--network=none` or proxy), and enforce memory/CPU limits (`--memory=4g`, `--cpus=2`).
   - **Dependencies:** Step 8.2
@@ -547,7 +547,7 @@ flowchart TD
   - **Dependencies:** Step 8.2
   - **Acceptance:** On macOS systems with Colima/Lima present, commands run inside isolated microVMs without host kernel sharing.
 
-- [ ] **Step 8.5: Bi-Directional PTY Bridge (`node-pty`)**
+- [x] **Step 8.5: Bi-Directional PTY Bridge (`node-pty`)**
   - **Files:** `src/sandbox/pty-bridge.ts`
   - **Action:** Implement `PtyBridge` wrapping `node-pty` to spawn real pseudoterminal sessions inside the active sandbox runtime. Expose EventEmitter and WebSocket endpoints streaming raw ANSI/VT100 bytes and accepting user input (`write`, `resize`).
   - **Dependencies:** Step 8.2
@@ -559,7 +559,7 @@ flowchart TD
   - **Dependencies:** Steps 8.1–8.5
   - **Acceptance:** All agent actions throughout a full goal run execute strictly inside the provisioned sandbox session.
 
-- [ ] **Step 8.7: Sandbox & Path-Jail Vitest Suite**
+- [x] **Step 8.7: Sandbox & Path-Jail Vitest Suite**
   - **Files:** `test/unit/sandbox/workspace-manager.test.ts`, `test/unit/sandbox/path-jail.test.ts`, `test/unit/sandbox/pty-bridge.test.ts`
   - **Action:**
     - Unit test worktree shadow provisioning, branch isolation, and cleanup.
@@ -580,7 +580,7 @@ flowchart TD
   - **Dependencies:** Step 8.5
   - **Acceptance:** VS Code launches a dedicated "Omnexx: Sandbox" terminal tab streaming compilers, test runners, and git commands live with ANSI color.
 
-- [ ] **Step 9.2: Collapsible xterm.js Webview Terminal Pill**
+- [x] **Step 9.2: Collapsible xterm.js Webview Terminal Pill**
   - **Files:** `vscode/src/webview/chatView.ts`, `vscode/media/chat.css`
   - **Action:** Embed interactive `xterm.js` terminal accordion inside the chat message tool pill (using `@xterm/addon-fit`). Allow users to expand/collapse live command output inline within the chat stream.
   - **Dependencies:** Step 9.1

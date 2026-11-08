@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import {
 const dirs: string[] = [];
 
 async function temp(prefix = 'omnexx-jail-'): Promise<string> {
-  const d = await mkdtemp(join(tmpdir(), prefix));
+  const d = realpathSync.native(await mkdtemp(join(tmpdir(), prefix)));
   dirs.push(d);
   return d;
 }
