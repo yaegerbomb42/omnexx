@@ -1,6 +1,6 @@
 # Omnexx VS Code UI Gallery
 
-Captured at: `2026-11-09T19:38:26.030Z`
+Captured at: `2026-11-09T19:38:46.159Z`
 Viewport: **400 × 820 px** (Standard VS Code sidebar panel)
 Theme: **VS Code Dark Modern**
 
@@ -14,7 +14,7 @@ File: `01_welcome.png` (54.3 KB)
 ---
 
 ### 02. Active Streaming & Chain-of-Thought
-File: `02_streaming_think.png` (60.4 KB)
+File: `02_streaming_think.png` (60.3 KB)
 
 ![02. Active Streaming & Chain-of-Thought](./02_streaming_think.png)
 
@@ -28,7 +28,7 @@ File: `03_tools_diffs.png` (55.1 KB)
 ---
 
 ### 04. Approval Gate (Command Review)
-File: `04_approval_gate.png` (50.3 KB)
+File: `04_approval_gate.png` (50.2 KB)
 
 ![04. Approval Gate (Command Review)](./04_approval_gate.png)
 
@@ -42,7 +42,7 @@ File: `05_context_cockpit.png` (69.9 KB)
 ---
 
 ### 06. Settings & Model Matrix
-File: `06_settings.png` (37.9 KB)
+File: `06_settings.png` (36.7 KB)
 
 ![06. Settings & Model Matrix](./06_settings.png)
 
