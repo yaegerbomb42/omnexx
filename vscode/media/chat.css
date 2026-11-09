@@ -367,6 +367,26 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   text-shadow: none;
 }
 
+/* High contrast: the faint 7–10% borders that read as subtle depth in dark
+   mode are invisible against an HC background — force them to the contrast
+   border (--line resolves to --vscode-contrastBorder here). The live-state
+   accent borders are untouched: --accent is the focus color in HC, so they
+   already read. */
+body.vscode-high-contrast .msg.assistant,
+body.vscode-high-contrast .msg.user,
+body.vscode-high-contrast .tool,
+body.vscode-high-contrast pre,
+body.vscode-high-contrast .tools-fold > summary.tools-summary,
+body.vscode-high-contrast .tools-count-pill,
+body.vscode-high-contrast-light .msg.assistant,
+body.vscode-high-contrast-light .msg.user,
+body.vscode-high-contrast-light .tool,
+body.vscode-high-contrast-light pre,
+body.vscode-high-contrast-light .tools-fold > summary.tools-summary,
+body.vscode-high-contrast-light .tools-count-pill {
+  border-color: var(--line);
+}
+
 .posture-ico {
   font-size: 0.95em;
   line-height: 1;
@@ -657,7 +677,7 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   position: fixed;
   left: 10px;
   right: 10px;
-  z-index: var(--z-pop);
+  z-index: var(--z-picker);
   max-height: min(60vh, 460px);
   display: flex;
   flex-direction: column;
@@ -1319,20 +1339,20 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   padding: var(--space-5) var(--pad-x) var(--space-6);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .blocks-root,
 .live-root {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .block-slot {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .history-overflow {
@@ -1632,7 +1652,15 @@ pre[data-streaming='true'] {
   margin: 0;
   border: 0;
   border-radius: 0;
-  border-top: 1px solid var(--line);
+  /* No top border: the code-bar's bottom border is the only divider, so the
+     header + code-bar read as one unified toolbar above the diff lines. */
+}
+
+/* Inside a diff card the code-bar sits flush on the diff lines (no 4px gap)
+   and its label lines up with the diff text (pre padding + span padding). */
+.diff-card .code-bar {
+  margin-bottom: 0;
+  padding-left: calc(var(--space-4) + var(--space-2));
 }
 
 code {
@@ -1769,6 +1797,27 @@ details.msg.think[open] .think-body {
   animation: think-in var(--dur-base) var(--ease);
 }
 
+/* Collapse/expand animates the accordion's height instead of snapping
+   (Chrome 131+ ::details-content + interpolate-size): the wrapper grows
+   0 → auto while the body's own max-height + internal scroll keep long
+   traces from hijacking the page scroll. */
+details.msg.think {
+  interpolate-size: allow-keywords;
+}
+
+details.msg.think::details-content {
+  height: 0;
+  overflow: clip;
+  transition:
+    height var(--dur-base) var(--ease),
+    content-visibility var(--dur-base) var(--ease) allow-discrete;
+  transition-behavior: allow-discrete;
+}
+
+details.msg.think[open]::details-content {
+  height: auto;
+}
+
 @keyframes think-in {
   from {
     opacity: 0;
@@ -1874,7 +1923,10 @@ details.msg.think[open] > summary::after {
 .tool.is-live {
   background: color-mix(in srgb, var(--accent) 10%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 16%, transparent);
+  /* Same glow pattern as the running terminal pill: 1px ring + outer glow. */
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
+    0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
   color: var(--fg);
 }
 
@@ -1987,7 +2039,10 @@ details.msg.think[open] > summary::after {
 
 .msg.tool-card.is-active {
   border-color: color-mix(in srgb, var(--omnexx-accent) 35%, transparent);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--omnexx-accent) 20%, transparent);
+  /* Same glow pattern as the running terminal pill: 1px ring + outer glow. */
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--omnexx-accent) 30%, transparent),
+    0 0 14px color-mix(in srgb, var(--omnexx-accent) 22%, transparent);
 }
 
 .tool-card-fold > summary.tool-card-head {
@@ -3490,53 +3545,56 @@ body.waking #power {
 .ansi-1 {
   font-weight: 700;
 }
+/* Terminal ANSI colors resolve through the VS Code terminal palette (hex is
+   only the fallback when the theme does not define the variable), so high
+   contrast themes recolor them instead of leaving hardcoded colors. */
 .ansi-30 {
-  color: #7a7a7a;
+  color: var(--vscode-terminal-ansiBlack, #7a7a7a);
 }
 .ansi-31 {
-  color: #f87171;
+  color: var(--vscode-terminal-ansiRed, #f87171);
 }
 .ansi-32 {
-  color: #3fb950;
+  color: var(--vscode-terminal-ansiGreen, #3fb950);
 }
 .ansi-33 {
-  color: #f59e0b;
+  color: var(--vscode-terminal-ansiYellow, #f59e0b);
 }
 .ansi-34 {
-  color: #58a6ff;
+  color: var(--vscode-terminal-ansiBlue, #58a6ff);
 }
 .ansi-35 {
-  color: #c084fc;
+  color: var(--vscode-terminal-ansiMagenta, #c084fc);
 }
 .ansi-36 {
-  color: #2dd4bf;
+  color: var(--vscode-terminal-ansiCyan, #2dd4bf);
 }
 .ansi-37 {
-  color: #d4d4d4;
+  color: var(--vscode-terminal-ansiWhite, #d4d4d4);
 }
 .ansi-90 {
-  color: #9d9d9d;
+  color: var(--vscode-terminal-ansiBrightBlack, #9d9d9d);
 }
 .ansi-91 {
-  color: #ffa198;
+  color: var(--vscode-terminal-ansiBrightRed, #ffa198);
 }
 .ansi-92 {
-  color: #56d364;
+  color: var(--vscode-terminal-ansiBrightGreen, #56d364);
 }
 .ansi-93 {
-  color: #e3b341;
+  color: var(--vscode-terminal-ansiBrightYellow, #e3b341);
 }
 .ansi-94 {
-  color: #79c0ff;
+  color: var(--vscode-terminal-ansiBrightBlue, #79c0ff);
 }
 .ansi-95 {
-  color: #d2a8ff;
+  color: var(--vscode-terminal-ansiBrightMagenta, #d2a8ff);
 }
 .ansi-96 {
-  color: #39c5cf;
+  color: var(--vscode-terminal-ansiBrightCyan, #39c5cf);
 }
 .ansi-97 {
-  color: #f0f0f0;
+  color: var(--vscode-terminal-ansiBrightWhite, #f0f0f0);
 }
 
 /* Split view: conversation on the left, live terminal fixed on the right.

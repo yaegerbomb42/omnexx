@@ -171,17 +171,22 @@ function startsBlock(line: string): boolean {
 
 /** Renders unified diff lines with semantic line classes for instant visual scanning. */
 function renderDiffLines(lines: readonly string[]): string {
-  return lines
-    .map((raw) => {
-      const esc = escapeHtml(raw);
-      if (raw.startsWith('+++') || raw.startsWith('---'))
-        return `<span class="diff-line diff-meta">${esc}</span>`;
-      if (raw.startsWith('@@')) return `<span class="diff-line diff-hunk">${esc}</span>`;
-      if (raw.startsWith('+')) return `<span class="diff-line diff-add">${esc}</span>`;
-      if (raw.startsWith('-')) return `<span class="diff-line diff-del">${esc}</span>`;
-      return `<span class="diff-line">${esc}</span>`;
-    })
-    .join('\n');
+  return (
+    lines
+      .map((raw) => {
+        const esc = escapeHtml(raw);
+        if (raw.startsWith('+++') || raw.startsWith('---'))
+          return `<span class="diff-line diff-meta">${esc}</span>`;
+        if (raw.startsWith('@@')) return `<span class="diff-line diff-hunk">${esc}</span>`;
+        if (raw.startsWith('+')) return `<span class="diff-line diff-add">${esc}</span>`;
+        if (raw.startsWith('-')) return `<span class="diff-line diff-del">${esc}</span>`;
+        return `<span class="diff-line">${esc}</span>`;
+      })
+      // Joined with no separator: the spans are display:block inside <pre>, so
+      // a '\n' between them would render as a blank line after every diff line
+      // (doubling the card's height). Plain-text code below keeps '\n' joins.
+      .join('')
+  );
 }
 
 /** The file a unified diff touches, from its `+++` (or `---`) header line. */
@@ -234,12 +239,14 @@ function fenceBlock(lines: readonly string[], start: number): Parsed {
   const numbered = [...body];
   if (numbered.at(-1) === '') numbered.pop();
   if (numbered.length > 5) {
+    // Joined with no separator: the rows are display:flex inside <pre>, so a
+    // '\n' between them would render as a blank line after every code line.
     const rows = numbered
       .map(
         (line, n) =>
           `<span class="code-line"><span class="code-ln" aria-hidden="true">${String(n + 1)}</span><span>${escapeHtml(line)}</span></span>`,
       )
-      .join('\n');
+      .join('');
     return { html: `<pre${attr}><code>${rows}</code></pre>`, next: i + 1 };
   }
   return {

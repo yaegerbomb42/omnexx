@@ -151,6 +151,41 @@ describe('renderMarkdown', () => {
     expect(evil).toContain('&lt;img src=x&gt;');
     expect(evil).not.toContain('<img');
   });
+
+  it('does not put blank lines between diff lines (spans join with no separator)', () => {
+    const html = renderMarkdown(
+      [
+        '```diff',
+        '--- a/src/app.ts',
+        '+++ b/src/app.ts',
+        ' const a = 1;',
+        '-const b = 2;',
+        '+const b = 3;',
+        '```',
+      ].join('\n'),
+    );
+    // The spans are display:block inside <pre>: a '\n' between them would
+    // render as a blank line after every diff line, doubling the card height.
+    expect(html).toContain('</span><span class="diff-line');
+    expect(html).not.toContain('</span>\n<span class="diff-line');
+  });
+
+  it('does not put blank lines between numbered code rows', () => {
+    const html = renderMarkdown(
+      [
+        '```ts',
+        'const a = 1;',
+        'const b = 2;',
+        'const c = 3;',
+        'const d = 4;',
+        'const e = 5;',
+        'const f = 6;',
+        '```',
+      ].join('\n'),
+    );
+    expect(html).toContain('</span><span class="code-line');
+    expect(html).not.toContain('</span>\n<span class="code-line');
+  });
 });
 
 describe('looksLikePath', () => {
