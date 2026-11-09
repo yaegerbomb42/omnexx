@@ -52,7 +52,7 @@ const ANCHOR_RE =
  * so "read the auth module and fix it" never takes the deterministic path.
  */
 const MUTATION_RE =
-  /\b(?:fix|fixing|change|update|modify|edit|write|add|remove|delete|create|implement|refactor|rename|migrate|build|debug|repair|patch|optimize|optimise|improve|design|rewrite|generate|apply|ship)\b/i;
+  /\b(?:fix|fixing|change|update|modify|edit|write|add|remove|rm|mv|replace|delete|create|implement|refactor|rename|migrate|build|debug|repair|patch|optimize|optimise|improve|design|rewrite|generate|apply|ship)\b/i;
 
 interface TierRule {
   re: RegExp;
@@ -149,12 +149,13 @@ const FILE_RE =
 const MAX_SINGLE_MODULE_FILES = 3;
 
 function fastPathReason(prompt: string): string | undefined {
-  if (GIT_QUERY_RE.test(prompt)) return 'read-only git query';
-  if (STATIC_CHECK_RE.test(prompt)) return 'static lint/type check';
-  if (FORMAT_RE.test(prompt)) return 'deterministic format pass';
-  if (ANCHOR_RE.test(prompt)) return 'symbol/anchor lookup';
-  if (FAST_READ_RE.test(prompt) && !MUTATION_RE.test(prompt)) return 'file read/list';
-  if (SEARCH_RE.test(prompt) && !MUTATION_RE.test(prompt)) {
+  const mutates = MUTATION_RE.test(prompt);
+  if (GIT_QUERY_RE.test(prompt) && !mutates) return 'read-only git query';
+  if (STATIC_CHECK_RE.test(prompt) && !mutates) return 'static lint/type check';
+  if (FORMAT_RE.test(prompt) && !mutates) return 'deterministic format pass';
+  if (ANCHOR_RE.test(prompt) && !mutates) return 'symbol/anchor lookup';
+  if (FAST_READ_RE.test(prompt) && !mutates) return 'file read/list';
+  if (SEARCH_RE.test(prompt) && !mutates) {
     if (DIRECT_SEARCH_RE.test(prompt) || SEARCH_TARGET_RE.test(prompt)) {
       return 'search/reconnaissance';
     }
