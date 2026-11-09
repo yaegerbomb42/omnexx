@@ -1,6 +1,6 @@
 # Omnexx VS Code UI Gallery
 
-Captured at: `2026-11-09T19:19:17.896Z`
+Captured at: `2026-11-09T19:30:34.626Z`
 Viewport: **400 × 820 px** (Standard VS Code sidebar panel)
 Theme: **VS Code Dark Modern**
 
@@ -42,7 +42,7 @@ File: `05_context_cockpit.png` (69.9 KB)
 ---
 
 ### 06. Settings & Model Matrix
-File: `06_settings.png` (37.9 KB)
+File: `06_settings.png` (36.7 KB)
 
 ![06. Settings & Model Matrix](./06_settings.png)
 
