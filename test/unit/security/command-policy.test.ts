@@ -34,6 +34,9 @@ describe('command policy: allowed', () => {
     'sed -i s/a/b/ src/a.ts',
     'echo $HOME $PATH',
     'grep -rn "foo" src # find usages',
+    'cmd | tee /dev/tty',
+    'cmd > /tmp/output.txt',
+    'cmd > /tmp/typecheck_errors.log',
   ])('%s', (cmd) => {
     expect(verdict(cmd)).toEqual({ allowed: true });
   });

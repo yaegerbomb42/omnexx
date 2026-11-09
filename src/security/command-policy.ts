@@ -1,4 +1,5 @@
-import { basename, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, resolve } from 'node:path';
 import { parse, type ParseEntry } from 'shell-quote';
 import { isInside, isSecretPath } from './paths.js';
 import { isSecretEnvName } from './redact.js';
@@ -140,13 +141,30 @@ class Checker {
   }
 
   private writable(p: string): boolean {
-    if (p === '/dev/null' || p === '/dev/stdout' || p === '/dev/stderr') return true;
+    if (
+      p === '/dev/null' ||
+      p === '/dev/stdout' ||
+      p === '/dev/stderr' ||
+      p === '/dev/tty'
+    )
+      return true;
     const a = this.abs(p);
     if (a === this.ctx.root || basename(a) === '.git') return false;
     if (isInside(this.ctx.root, a)) return !isInside(resolve(this.ctx.root, '.git'), a);
     // Only the run's own scratch dir, never its root: a broad "/tmp/omnexx-*" rule would also
     // match OMNEXX_HOME under the system temp dir and let `rm -rf ../` reach other worktrees.
-    return this.ctx.scratch.some((s) => isInside(s, a) && a !== s);
+    if (this.ctx.scratch.some((s) => isInside(s, a) && a !== s)) return true;
+    // Allow diagnostic redirect files directly in system tmp (e.g. /tmp/*.txt, /tmp/*.log),
+    // but not subdirectories of /tmp (which could belong to other runs).
+    const tmp = tmpdir();
+    const parent = dirname(a);
+    const isDirectTmpChild =
+      (parent === tmp || parent === '/tmp' || parent === '/private/tmp') &&
+      !basename(a).startsWith('omnexx-');
+    if (isDirectTmpChild && /\.(txt|log|out|json|diff|patch|tmp)$/i.test(basename(a))) {
+      return true;
+    }
+    return false;
   }
 
   check(command: string, depth = 0): PolicyVerdict {
