@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { GitError } from '../errors.js';
 import { git } from '../git/git.js';
+import { clearStaleGitLocks } from '../git/locks.js';
 import { resolveRef } from '../git/repo.js';
 
 /**
@@ -270,6 +271,9 @@ export class WorktreeManager {
   /** Remove the worktree and its wip ref. */
   async destroy(taskId: string): Promise<void> {
     const path = this.pathFor(taskId);
+    // Clear stale git locks so a worktree left by a killed process cannot wedge
+    // the removal (a stale index.lock would otherwise abort `worktree remove`).
+    await clearStaleGitLocks(path).catch(() => undefined);
     await git(this.repoRoot, ['worktree', 'remove', '--force', path], { allowFailure: true });
     await git(this.repoRoot, ['update-ref', '-d', this.wipRef(taskId)], { allowFailure: true });
     await rm(path, { recursive: true, force: true });

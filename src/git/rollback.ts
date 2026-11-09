@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { isSecretPath } from '../security/paths.js';
 import { git } from './git.js';
+import { clearStaleGitLocks } from './locks.js';
 import { workingTreeDiff } from './repo.js';
 
 /** Drop per-file sections for credential-looking paths, then redact what's left. */
@@ -34,6 +35,12 @@ export async function rollbackTo(
       exact = patch === raw;
     }
   }
+  // A git process that died mid-run may have left an `index.lock` in the
+  // worktree's git dir, which would wedge the hard reset below and leave the
+  // speculative changes in place. Clear lock files first (best-effort).
+  // Rollback is a recovery path on an Omnexx-owned worktree — no git process
+  // should be writing to it concurrently — so clear regardless of age.
+  await clearStaleGitLocks(cwd, { minAgeMs: 0 }).catch(() => undefined);
   await git(cwd, ['reset', '-q', '--hard', lastGreen]);
   await git(cwd, [
     'clean',

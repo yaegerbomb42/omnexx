@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { GitError } from '../errors.js';
 import { git } from './git.js';
+import { clearStaleGitLocks } from './locks.js';
 import { resolveRef } from './repo.js';
 
 export interface Worktree {
@@ -81,6 +82,9 @@ export async function removeWorktreeByPath(path: string): Promise<boolean> {
     const dotGit = await readFile(join(path, '.git'), 'utf8');
     const gitDir = /^gitdir: (.+)$/m.exec(dotGit.trim())?.[1];
     if (gitDir) {
+      // Remove any stale lock (e.g. index.lock) left by a killed git process so
+      // `git worktree remove` cannot wedge on it.
+      await clearStaleGitLocks(path).catch(() => undefined);
       // <repo>/.git/worktrees/<name> -> <repo>
       await removeWorktree(resolve(gitDir, '..', '..', '..'), path);
       return true;
@@ -161,6 +165,9 @@ export async function createVerificationWorktree(
   const cleanup = async (): Promise<void> => {
     if (cleaned) return;
     cleaned = true;
+    // Clear stale git locks so the removal cannot wedge on a lock left by a
+    // killed process (e.g. SIGKILL mid-verification).
+    await clearStaleGitLocks(worktreePath).catch(() => undefined);
     await git(repoRoot, ['worktree', 'remove', '--force', worktreePath], {
       allowFailure: true,
     });
