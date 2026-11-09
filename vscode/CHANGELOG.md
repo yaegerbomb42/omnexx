@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+- **Milestone Version 1 Release**: Complete engineering overhaul (Phases 0–9) & 6-Subsystem frontier model audit.
+- **24/7 Autonomous Daemon**: Real-time daemon status synchronization, one-click toggle in chat statusline and VS Code status bar, active status glow, and autonomous queue tree view.
+- **Enterprise Design System & UI Overhaul**: Full design token layer (`tokens.css`), minimal charcoal surface theme, Context Inspector HUD, Terminal Pill with pseudoterminal streaming, virtualized diff viewer, and live sandbox scrubber.
+- **Resilient Runtime Engine**: Wave-pipelined concurrency scheduler, provider KV-cache pinning, MicroVM and path-jail isolation, anti-doom-loop 2-strike rollbacks, and bounded preflight diagnostics.
+
 ## 0.15.0
 
 - Built on omnexx 0.19.0. **Panel redesign:** native title-bar actions and workbench tokens,

@@ -2463,6 +2463,15 @@ textarea::placeholder {
   font-size: var(--fs-xs);
 }
 
+#status-daemon.on {
+  color: var(--omnexx-accent-cyan, #06b6d4);
+  font-weight: 600;
+}
+
+#status-daemon.on:hover {
+  color: var(--accent);
+}
+
 /* Power: the control board. Dormant by default (body[data-power='off']):
    the whole panel is desaturated and dimmed; only the logo power button
    stays lit, pulsing gently until it is woken. Waking replays a ~600ms

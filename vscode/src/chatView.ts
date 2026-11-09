@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { ChatProcess, type ServerMessage } from './chatProcess.js';
 import { BUNDLED_VERSION, engine, refreshEngine } from './engine.js';
+import { daemonStatus } from './cli.js';
 import { FORWARD } from './forward.js';
 import { parseLocation } from './location.js';
 import { TerminalPillManager } from './terminal-pill.js';
@@ -187,6 +188,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // A reloaded panel gets the whole conversation again; a first one starts omnexx.
       // The pill manager resets first so the sync replay rebuilds its pills.
       this.pills.reset();
+      const folder = primaryFolder();
+      if (folder) {
+        void daemonStatus(folder).then((running) => this.updateDaemonState(running));
+      }
       if (this.server.running) this.server.send({ type: 'sync' });
       else this.server.start();
       return;

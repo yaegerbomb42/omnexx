@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0
+
+- **Omnexx Version 1.0.0 Launch**: Complete 71-step core engineering overhaul (Phases 0–9) and 6-subsystem frontier model audit.
+- **24/7 Autonomous Daemon**: Unattended daemon loop with discovery, triage, planner, executor, verifier, and shipper; live daemon control bar and queue view in VS Code extension.
+- **Enterprise Design System**: Single token layer (`tokens.css`), minimal charcoal surface palette, Context Inspector HUD, Terminal Pill with live pseudoterminal streaming, virtualized diff viewer, and sandbox scrubber.
+- **Resilient Multi-Model Runtime**: Wave-pipelined concurrency scheduler, provider KV-cache pinning (Anthropic 4-breakpoint budget, deterministic JSON serialization), MicroVM & path-jail sandboxing, and anti-doom-loop 2-strike rollbacks.
+- **SWE-bench Patch & Verification Engine**: Hardened patch diff generation (`git apply -p1` compatibility), nested file tracking, and bounded preflight diagnostics.
+
 ## 0.22.0
 
 Extension 0.22.0 (extension now versioned with the CLI).
