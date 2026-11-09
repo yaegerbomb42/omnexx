@@ -120,12 +120,17 @@ export function unregisterChild(pid: number, runId?: string): void {
 
 /** SIGTERM a process group (falling back to the bare pid), tolerating "already gone". */
 function termEntry(entry: ChildEntry): void {
-  try {
-    process.kill(-entry.pgid, 'SIGTERM');
-  } catch {
-    // No such group (a non-detached child is not a group leader): fall through to the pid.
+  // A failed spawn leaves pid/pgid -1: process.kill(-(-1)) would target PID 1,
+  // and process.kill(-1) would broadcast to every process the caller may signal.
+  // Never signal an invalid pid or group.
+  if (entry.pgid > 0) {
+    try {
+      process.kill(-entry.pgid, 'SIGTERM');
+    } catch {
+      // No such group (a non-detached child is not a group leader): fall through to the pid.
+    }
   }
-  if (pidAlive(entry.pid)) {
+  if (entry.pid > 0 && pidAlive(entry.pid)) {
     try {
       process.kill(entry.pid, 'SIGTERM');
     } catch {
@@ -135,12 +140,15 @@ function termEntry(entry: ChildEntry): void {
 }
 
 function killEntry(entry: ChildEntry): void {
-  try {
-    process.kill(-entry.pgid, 'SIGKILL');
-  } catch {
-    // no such group
+  // See termEntry: never signal an invalid pid or group.
+  if (entry.pgid > 0) {
+    try {
+      process.kill(-entry.pgid, 'SIGKILL');
+    } catch {
+      // no such group
+    }
   }
-  if (pidAlive(entry.pid)) {
+  if (entry.pid > 0 && pidAlive(entry.pid)) {
     try {
       process.kill(entry.pid, 'SIGKILL');
     } catch {

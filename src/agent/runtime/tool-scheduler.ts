@@ -119,6 +119,40 @@ export interface SchedulerOptions {
 export type ToolExecutor = (call: ToolUseCall, signal: AbortSignal) => Promise<ToolResultBlock>;
 
 /**
+ * Race an executor promise against the turn's abort signal. An executor that
+ * ignores the signal and never settles would otherwise hang the wave forever
+ * (Promise.allSettled waits on it); the race lets the wave synthesize a
+ * cancellation envelope and move on. The abort listener is removed once the
+ * race settles, and racing attaches a rejection handler to the executor
+ * promise, so a late settlement can never surface as an unhandled rejection.
+ * An executor that already resolved before the abort fired still wins the race,
+ * so a tool that triggers the interrupt and then returns keeps its real result.
+ */
+async function withAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  // The abort reason may be any value (a string, an Error, ...); the race must
+  // reject with an Error so callers can treat it as a failure, not a bare value.
+  const abortError = (): Error =>
+    signal.reason instanceof Error ? signal.reason : new Error('aborted');
+  let onAbort: () => void = () => undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    onAbort = () => {
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * Concurrently executes tool waves while strictly preserving the model's original
  * call order in the resulting tool_result envelopes.
  *
@@ -165,15 +199,28 @@ export async function executeToolWaves(
           if (!currentCall) break;
 
           try {
-            const res = await executor(currentCall.call, signal ?? new AbortController().signal);
+            const res = await withAbort(
+              executor(currentCall.call, signal ?? new AbortController().signal),
+              signal,
+            );
             orderedResults[currentCall.originalIndex] = res;
           } catch (err) {
-            orderedResults[currentCall.originalIndex] = {
-              type: 'tool_result',
-              toolUseId: currentCall.call.id,
-              content: `Error executing tool ${currentCall.call.name}: ${err instanceof Error ? err.message : String(err)}`,
-              isError: true,
-            };
+            // An abort that beat the executor to the finish line is a skip, not an
+            // executor error: the tool never got to answer.
+            orderedResults[currentCall.originalIndex] =
+              signal?.aborted === true
+                ? {
+                    type: 'tool_result',
+                    toolUseId: currentCall.call.id,
+                    content: '[Tool execution skipped: previous tool failed or turn interrupted]',
+                    isError: true,
+                  }
+                : {
+                    type: 'tool_result',
+                    toolUseId: currentCall.call.id,
+                    content: `Error executing tool ${currentCall.call.name}: ${err instanceof Error ? err.message : String(err)}`,
+                    isError: true,
+                  };
           }
         }
       };
@@ -185,15 +232,28 @@ export async function executeToolWaves(
       const scheduled = wave.calls[0];
       if (scheduled) {
         try {
-          const res = await executor(scheduled.call, signal ?? new AbortController().signal);
+          const res = await withAbort(
+            executor(scheduled.call, signal ?? new AbortController().signal),
+            signal,
+          );
           orderedResults[scheduled.originalIndex] = res;
         } catch (err) {
-          orderedResults[scheduled.originalIndex] = {
-            type: 'tool_result',
-            toolUseId: scheduled.call.id,
-            content: `Error executing tool ${scheduled.call.name}: ${err instanceof Error ? err.message : String(err)}`,
-            isError: true,
-          };
+          // An abort that beat the executor to the finish line is a skip, not an
+          // executor error: the tool never got to answer.
+          orderedResults[scheduled.originalIndex] =
+            signal?.aborted === true
+              ? {
+                  type: 'tool_result',
+                  toolUseId: scheduled.call.id,
+                  content: '[Tool execution skipped: previous tool failed or turn interrupted]',
+                  isError: true,
+                }
+              : {
+                  type: 'tool_result',
+                  toolUseId: scheduled.call.id,
+                  content: `Error executing tool ${scheduled.call.name}: ${err instanceof Error ? err.message : String(err)}`,
+                  isError: true,
+                };
         }
       }
     }
@@ -221,7 +281,9 @@ export async function executeToolWaves(
     const originalCall = callMap.get(i);
     const targetId = originalCall?.id ?? existing?.toolUseId ?? `unknown-${String(i)}`;
 
-    if (existing && existing.type === 'tool_result') {
+    // `existing` is typed ToolResultBlock | undefined, so the type check is
+    // redundant: a defined entry is always a tool_result envelope.
+    if (existing !== undefined) {
       finalized.push({
         ...existing,
         toolUseId: targetId,
@@ -230,9 +292,8 @@ export async function executeToolWaves(
       finalized.push({
         type: 'tool_result',
         toolUseId: targetId,
-        content:
-          existing?.content ?? '[Tool execution skipped: previous tool failed or turn interrupted]',
-        isError: existing?.isError ?? true,
+        content: '[Tool execution skipped: previous tool failed or turn interrupted]',
+        isError: true,
       });
     }
   }

@@ -1138,7 +1138,7 @@ export async function runAgentLoop(
 
     const finished = { now: false };
     const branchState = { riskyToolFailed: false };
-    const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
+    const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
       // Lazy mode: auto-load tool group if tool exists but isn't loaded
       if (deps.loadedToolsState && !deps.loadedToolsState.toolToGroup.has(call.name)) {
         // Tool not in any group (e.g., MCP tools) - allow it
@@ -1410,6 +1410,28 @@ export async function runAgentLoop(
         content,
         ...(isError ? { isError: true } : {}),
       };
+    };
+    /**
+     * Every tool_use block must produce a tool_result at the same position in the
+     * next message, or the provider rejects the next call (400). A throw anywhere
+     * inside runCallInner (tool.run, a systemOne/kernel hook, the ratchet) used to
+     * escape through Promise.all and abort the turn with the assistant tool_use
+     * already pushed and no tool_result appended. Convert any failure into an error
+     * envelope instead; only StopRequested (a control-flow abort) propagates.
+     */
+    const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
+      try {
+        return await runCallInner(call);
+      } catch (err) {
+        if (err instanceof StopRequested) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          type: 'tool_result',
+          toolUseId: call.id,
+          content: `Error executing tool ${call.name}: ${message}`,
+          isError: true,
+        };
+      }
     };
     const results: ContentBlock[] = [];
     const ratchetInterventions: string[] = [];
