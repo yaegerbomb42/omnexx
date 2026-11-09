@@ -65,8 +65,12 @@ const ALL_PINNED: SectionModes = {
   progress: 'pinned',
 };
 
-const clampSlot = (text: string, maxChars: number): string =>
-  text.length <= maxChars ? text : `${text.slice(0, maxChars - 24)}\n...[slot-truncated]`;
+export const clampSlot = (text: string, maxChars: number): string => {
+  if (text.length <= maxChars) return text;
+  const marker = '\n...[slot-truncated]';
+  if (maxChars <= marker.length) return text.slice(0, Math.max(0, maxChars));
+  return `${text.slice(0, maxChars - marker.length)}${marker}`;
+};
 
 /**
  * Clamp living-state text from the FRONT: progress and running context are
@@ -74,9 +78,11 @@ const clampSlot = (text: string, maxChars: number): string =>
  * (clampSlot) would drop the newest entries — exactly the ones the next cycle
  * needs most. The marker goes first so the model knows the head was dropped.
  */
-const clampSlotTail = (text: string, maxChars: number): string => {
+export const clampSlotTail = (text: string, maxChars: number): string => {
   if (text.length <= maxChars) return text;
   const marker = '...[slot-truncated: oldest dropped]\n';
+  if (maxChars <= 0) return '';
+  if (maxChars <= marker.length) return text.slice(-maxChars);
   return `${marker}${text.slice(-(maxChars - marker.length))}`;
 };
 
@@ -98,14 +104,21 @@ export function sortJsonKeys(val: unknown): unknown {
 
 /**
  * Normalizes text to UTF-8 Unicode NFC normalization form and standardizes line endings (\r\n -> \n).
- * Replaces repo absolute path with '$REPO' if repoRoot is supplied.
+ * Replaces repo absolute path with '$REPO' if repoRoot is supplied. The replacement only fires
+ * on whole path segments: the match must not be preceded by a word character or followed by a
+ * path-continuation character (a letter, digit, dot or hyphen), so a root that is merely a
+ * prefix of a longer sibling path (e.g. `/…/project` vs `/…/projector`) is never rewritten.
  */
 export function canonicalizePrefixText(text: string, repoRoot?: string): string {
   let normalized = text.normalize('NFC').replace(/\r\n/g, '\n');
   if (repoRoot) {
     const cleanRoot = repoRoot.replace(/[/\\]+$/, '');
     if (cleanRoot.length > 0) {
-      normalized = normalized.split(cleanRoot).join('$REPO');
+      const escaped = cleanRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      normalized = normalized.replace(
+        new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9._-])`, 'g'),
+        () => '$REPO',
+      );
     }
   }
   return normalized;
