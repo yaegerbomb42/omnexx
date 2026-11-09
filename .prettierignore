@@ -8,6 +8,7 @@ test/fixtures
 test/.build
 .claude/
 vscode/out
+vscode/preview
 bench/suites/*/*/solution/
 bench/suites/*/*/repo/
 bench/suites/*/*/hidden/

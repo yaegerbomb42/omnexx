@@ -141,12 +141,7 @@ class Checker {
   }
 
   private writable(p: string): boolean {
-    if (
-      p === '/dev/null' ||
-      p === '/dev/stdout' ||
-      p === '/dev/stderr' ||
-      p === '/dev/tty'
-    )
+    if (p === '/dev/null' || p === '/dev/stdout' || p === '/dev/stderr' || p === '/dev/tty')
       return true;
     const a = this.abs(p);
     if (a === this.ctx.root || basename(a) === '.git') return false;

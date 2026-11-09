@@ -171,6 +171,9 @@ export const DEFAULT_ESSENTIAL_TOOLS: readonly string[] = [
   'search',
   'outline',
   'bash',
+  // `execute_command` is an alternate shell-tool name used by some deployments; it must
+  // never be pruned (the recovery path depends on it). Kept alongside `bash`.
+  'execute_command',
   'str_replace',
   'write_file',
   'multi_edit',

@@ -137,8 +137,14 @@ describe('gate 2: continuation', () => {
     const prompt = 'Implement Milestone 1: add TypeScript config and convert Engine.js';
     const openingText =
       'The user wants me to implement Milestone 1. Let me start by exploring the codebase to understand the structure.';
-    t.record([{ name: 'read', input: { path: 'package.json' }, isError: false, readOnly: true }], openingText);
-    t.record([{ name: 'read', input: { path: 'src/core/Engine.js' }, isError: false, readOnly: true }], openingText);
+    t.record(
+      [{ name: 'read', input: { path: 'package.json' }, isError: false, readOnly: true }],
+      openingText,
+    );
+    t.record(
+      [{ name: 'read', input: { path: 'src/core/Engine.js' }, isError: false, readOnly: true }],
+      openingText,
+    );
     expect(t.eligible(openingText, prompt)).toBe(false);
     const v = await assessCompletion(local(), t.state(prompt, openingText), 0.7);
     expect(v.stop).toBe(false);

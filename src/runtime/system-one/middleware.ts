@@ -243,7 +243,8 @@ export class SystemOneMiddleware {
     turn: number,
   ): Promise<string | undefined> {
     this.tracker.record(calls, assistantText);
-    if (!this.settings.gates.earlyStop || !this.tracker.eligible(assistantText, this.prompt)) return undefined;
+    if (!this.settings.gates.earlyStop || !this.tracker.eligible(assistantText, this.prompt))
+      return undefined;
     try {
       const v = await assessCompletion(
         this.client,
