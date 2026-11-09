@@ -529,7 +529,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
       seenAt !== undefined
         ? new Date(seenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
-    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,#7c5cff,#f5a623)"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span>${time ? `<span class="msg-time">${time}</span>` : ''}<button class="icon small" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}</button></div><div class="text">${escapeHtml(body)}</div></div>`;
+    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,#7c5cff,#f5a623)"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span><button class="reuse-btn" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}<span class="reuse-label">Edit / Resend</span></button>${time ? `<span class="msg-time">${time}</span>` : ''}</div><div class="text">${escapeHtml(body)}</div></div>`;
   }
 
   if (b.kind === 'act') {

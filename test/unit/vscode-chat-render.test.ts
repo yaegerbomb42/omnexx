@@ -153,6 +153,49 @@ describe('renderMarkdown', () => {
   });
 });
 
+describe('renderMarkdown tables', () => {
+  const table = [
+    '| Tool | Speed | Note |',
+    '| :--- | ---: | --- |',
+    '| **A** | `fast` | [docs](https://x.io) |',
+    '| B | slow | <img src=x> |',
+  ].join('\n');
+
+  it('renders a GFM table with header, rows and inline formatting', () => {
+    const html = renderMarkdown(table);
+    expect(html).toContain('<div class="table-wrap"><table>');
+    expect(html).toContain('<table>');
+    expect(html).toContain('<thead><tr><th>Tool</th><th>Speed</th><th>Note</th></tr></thead>');
+    expect(html).toContain('<tbody>');
+    expect(html).toContain('<tr><td><strong>A</strong></td><td><code>fast</code></td>');
+    expect(html).toContain('<a href="https://x.io">docs</a>');
+    expect(html).toContain('<td>B</td>');
+  });
+
+  it('escapes raw HTML inside cells', () => {
+    const html = renderMarkdown(table);
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x&gt;');
+  });
+
+  it('keeps a lone pipe line a paragraph', () => {
+    expect(renderMarkdown('just a | pipe')).toBe('<p>just a | pipe</p>');
+  });
+
+  it('wraps the table and keeps following blocks intact', () => {
+    const html = renderMarkdown(`${table}\n\nAfter the table.`);
+    expect(html).toContain('<table>');
+    expect(html).toContain('</table>');
+    expect(html).toContain('<p>After the table.</p>');
+  });
+
+  it('renders a header-only table without body rows', () => {
+    const html = renderMarkdown('| a | b |\n| --- | --- |');
+    expect(html).toContain('<thead><tr><th>a</th><th>b</th></tr></thead>');
+    expect(html).not.toContain('<tbody>');
+  });
+});
+
 describe('looksLikePath', () => {
   it('accepts file paths and rejects commands, versions and URLs', () => {
     for (const p of ['src/a.ts', './x.js', 'README.md', 'a/b/c.test.tsx:40'])

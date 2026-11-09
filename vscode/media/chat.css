@@ -1285,21 +1285,21 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
 }
 
 .msg.user {
+  position: relative;
   border-radius: var(--radius-lg);
-  /* Crystal glass card: translucent surface with a soft blur, one subtle border. */
   background: color-mix(in srgb, var(--card) 72%, transparent);
-  border: 1px solid var(--border);
-  box-shadow: none;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 1px 0 rgb(0 0 0 / 4%);
   padding: 10px 14px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   transition:
     border-color var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease);
 }
 
 .msg.user:hover {
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--line) 110%, transparent);
   background: color-mix(in srgb, var(--card) 82%, transparent);
 }
 
@@ -1307,9 +1307,6 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  justify-content: space-between;
-
-  gap: var(--space-3);
   font-size: var(--fs-xs);
   color: var(--muted);
   font-weight: 600;
@@ -1320,17 +1317,49 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   margin-left: auto;
 }
 
-.msg.user .who .icon {
+/* Reuse action: a labeled pill ("Edit / Resend") that fades in next to the
+   sender name on hover / focus, with the timestamp anchored to the right edge. */
+.reuse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+  font-size: var(--fs-xs);
+  font-weight: 500;
   opacity: 0;
+  transform: translateY(1px);
   transition:
-    opacity var(--dur-fast),
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
 
-.msg.user:hover .who .icon,
-.msg.user .who .icon:focus-visible {
+.reuse-btn svg {
+  flex: none;
+}
+
+.reuse-label {
+  white-space: nowrap;
+}
+
+.msg.user:hover .reuse-btn,
+.msg.user .reuse-btn:focus-visible,
+.msg.user .reuse-btn:focus-within {
   opacity: 1;
+  transform: translateY(0);
+}
+
+.reuse-btn:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 /* Hover Edit / Resend: a small pill button with icon + label, not a bare glyph. */
@@ -1411,6 +1440,50 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   letter-spacing: -0.02em;
 }
 
+/* GFM tables inside assistant replies: a light-bordered grid with roomy cells,
+   a zebra tint, and horizontal scroll on narrow panes. The header row sits on
+   a solid surface so it reads as pinned ("sticky-feel") under thin lines. */
+.msg.assistant .table-wrap {
+  margin: var(--space-3) 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.msg.assistant table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.msg.assistant th,
+.msg.assistant td {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.msg.assistant thead th {
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 600;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 130%, transparent);
+}
+
+.msg.assistant tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+}
+
+.msg.assistant tbody tr:hover {
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.msg.assistant th code,
+.msg.assistant td code {
+  font-size: 0.92em;
+}
+
 .stream-cursor {
   display: inline-block;
   width: 6px;
@@ -1476,10 +1549,12 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   font-size: var(--fs-xs);
 }
 .msg-time {
+  margin-left: auto;
   font-size: var(--fs-xs);
   color: var(--muted);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 .msg-accent {
   display: block;
@@ -1492,20 +1567,16 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   border: 0;
 }
 .msg-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--fs-sm);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1.3;
+  display: block;
   margin-bottom: var(--space-2);
-  /* Subtle gradient brand header: accent → violet, token-only colors. */
-  background: linear-gradient(90deg, var(--accent) 0%, var(--violet) 100%);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  background: linear-gradient(100deg, var(--accent), var(--violet));
   -webkit-background-clip: text;
   background-clip: text;
+  color: transparent;
   -webkit-text-fill-color: transparent;
-  color: var(--accent);
 }
 
 /* Code Blocks & Inline Diff Highlighting — code renders as a "stream" panel;
@@ -1549,24 +1620,54 @@ pre code {
 .code-lang {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 1px var(--space-3);
+  gap: 5px;
+  padding: 1px 9px;
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: var(--radius-full);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
   font-family: var(--mono);
   font-size: var(--fs-xs);
-  font-weight: 600;
+  color: var(--muted);
   letter-spacing: 0.02em;
-  color: var(--accent);
-  line-height: 1.5;
+  text-transform: uppercase;
 }
 
 .code-lang:empty::before {
   content: 'text';
 }
 
-/* Streaming pulse dot: visible only while the fence is still open. */
+/* Code copy: the button fades in over the bar on hover / focus. */
+.code-bar [data-copy-code] {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+pre:hover .code-bar [data-copy-code],
+.code-bar [data-copy-code]:focus-visible {
+  opacity: 1;
+}
+
+/* Copied feedback: a spring pop in the success color while the check shows. */
+[data-copy-code].copied,
+[data-copy-block].copied {
+  color: var(--ok);
+  animation: copied-pop var(--dur-base) var(--ease-spring);
+}
+
+@keyframes copied-pop {
+  0% {
+    transform: scale(0.8);
+  }
+  55% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 .code-stream-dot {
   flex: none;
   width: 6px;
