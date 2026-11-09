@@ -295,15 +295,28 @@ svg {
 Execution Posture pill, cockpit telemetry, swarm crew cards
    ========================================================================== */
 
-/* The posture pill sits in the chat header; the same markup renders in Settings. */
+/* The posture + work-mode pills sit together in a single compact segmented strip in the
+   chat header; the same markup renders in Settings cards. Descriptions live in tooltips,
+   so the strip stays one short row instead of tall multi-line text. */
 .posture {
   flex: none;
-  padding: 10px var(--pad-x) 9px;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px var(--pad-x);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 
+/* Merge both slots into the one flex row so the two groups form a single strip. */
+.posture [data-posture-slot],
+.posture [data-domain-slot] {
+  display: contents;
+}
+
 .posture-pill {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   gap: 3px;
   padding: 3px;
@@ -339,24 +352,15 @@ Execution Posture pill, cockpit telemetry, swarm crew cards
   color: var(--fg);
 }
 
+/* Selected segment: a subtle glass card background with a hairline ring and a sleek
+   accent glow — shared by the posture and work-mode groups. */
 .posture-pill button[aria-pressed='true'] {
-  color: var(--vscode-button-foreground, #fff);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 28%);
-}
-
-.posture-pill button[data-posture='efficient'][aria-pressed='true'] {
-  background: var(--ok);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--ok) 30%, transparent);
-}
-
-.posture-pill button[data-posture='normal'][aria-pressed='true'] {
-  background: var(--violet);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--violet) 28%, transparent);
-}
-
-.posture-pill button[data-posture='extreme'][aria-pressed='true'] {
-  background: var(--warn);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--warn) 30%, transparent);
+  background: var(--card);
+  color: var(--fg);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 8px color-mix(in srgb, var(--accent) 32%, transparent);
+  text-shadow: none;
 }
 
 body.vscode-high-contrast .posture-pill button[aria-pressed='true'],
@@ -364,7 +368,6 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   background: var(--surface);
   color: var(--fg);
   box-shadow: inset 0 0 0 2px var(--vscode-focusBorder);
-  text-shadow: none;
 }
 
 .posture-ico {
@@ -372,82 +375,11 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   line-height: 1;
 }
 
-.posture-caption {
-  margin: 6px 2px 0;
-  font-size: var(--fs-sm);
-  color: var(--fg);
-  opacity: 0.88;
-}
-
-.posture-note {
-  margin: 2px 2px 0;
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-/* In chat the posture/domain selectors share one compact pill row (UI_OVERHAUL §5):
-   the captions and the "Work mode" label live only in the buttons' titles
-   and in Settings — the header keeps a single row so the conversation starts
-   higher. On a narrow panel the row wraps to two; a squeezed segment
-   truncates instead of spilling (see the ellipsis on .posture-pill button). */
-#posture {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--pad-x);
-}
-
-#posture .posture-note,
-#posture .posture-caption,
-#posture .domain-head {
-  display: none;
-}
-
-#posture [data-posture-slot] {
-  flex: 3 1 200px;
-  min-width: 0;
-}
-
-#posture [data-domain-slot] {
-  flex: 2 1 140px;
-  min-width: 0;
-  margin-top: 0;
-}
-
-/* Work Domain selector: the posture pill's neutral sibling — a label row, the same
-   segmented track, but the active segment is a plain raised surface, no gradient:
-   the domain is a category, not an intensity. */
+/* Work Domain selector: the posture pill's neutral sibling. In the header it joins the
+   posture strip above; in Settings cards it keeps a little breathing room. */
 [data-domain-slot] {
   display: block;
   margin-top: 10px;
-}
-
-.domain-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-4);
-  margin: 0 2px var(--space-3);
-}
-
-.domain-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--fg);
-}
-
-.domain-hint {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-.domain-pill button[aria-pressed='true'] {
-  background: var(--card);
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--line);
-  text-shadow: none;
 }
 
 /* Cockpit telemetry strip (real session usage), over the crew cards. */

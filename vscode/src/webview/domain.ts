@@ -60,17 +60,13 @@ export function sourceNote(source: DomainSource): string {
 let current: WorkDomain = 'swe';
 let source: DomainSource = 'default';
 
-/** The selector: a label, the two segments, the active domain's caption, any override note. */
+/** The selector: two compact segments. Each domain's description lives in its title tooltip. */
 export function pillHtml(): string {
-  const meta = metaFor(current);
   const buttons = DOMAINS.map(
     (d) =>
       `<button data-domain="${d.id}"${d.id === current ? ' class="active"' : ''} aria-pressed="${String(d.id === current)}" title="${escapeHtml(d.caption)}"><span class="posture-ico" aria-hidden="true">${d.icon}</span>${d.name}</button>`,
   ).join('');
-  return `<div class="domain-head"><span class="domain-label">Work mode</span><span class="domain-hint">what kind of work runs do</span></div>
-<div class="posture-pill domain-pill" role="group" aria-label="Work mode">${buttons}</div>
-<p class="posture-caption">${escapeHtml(meta.caption)}</p>
-<p class="posture-note">${escapeHtml(sourceNote(source))}</p>`;
+  return `<div class="posture-pill domain-pill" role="group" aria-label="Work mode" data-source="${source}">${buttons}</div>`;
 }
 
 /** The Settings card wrapping the selector (the chat header uses the bare selector). */
