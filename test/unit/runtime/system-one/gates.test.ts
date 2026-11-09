@@ -131,6 +131,19 @@ describe('gate 2: continuation', () => {
     t.record([{ name: 'read', input: { path: 'b.ts' }, isError: false, readOnly: true }], summary);
     expect(t.eligible(summary)).toBe(false);
   });
+
+  it('never stops early when prompt wants edits but filesModified is zero or assistant is starting', async () => {
+    const t = new ContinuationTracker();
+    const prompt = 'Implement Milestone 1: add TypeScript config and convert Engine.js';
+    const openingText =
+      'The user wants me to implement Milestone 1. Let me start by exploring the codebase to understand the structure.';
+    t.record([{ name: 'read', input: { path: 'package.json' }, isError: false, readOnly: true }], openingText);
+    t.record([{ name: 'read', input: { path: 'src/core/Engine.js' }, isError: false, readOnly: true }], openingText);
+    expect(t.eligible(openingText, prompt)).toBe(false);
+    const v = await assessCompletion(local(), t.state(prompt, openingText), 0.7);
+    expect(v.stop).toBe(false);
+    expect(v.prob).toBeLessThan(0.1);
+  });
 });
 
 describe('gate 3: output triage', () => {

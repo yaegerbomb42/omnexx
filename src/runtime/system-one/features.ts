@@ -150,11 +150,24 @@ export interface ContinuationState {
   assistantSummary: string;
   /** Tool calls still waiting for results. */
   pendingCalls: number;
+  prompt?: string;
 }
 
 /** P(the user's request is fully resolved) from the loop's recent trace. */
 export function completionProb(s: ContinuationState): number {
   if (s.testsFailed || s.pendingCalls > 0) return 0.02;
+  const isStartingOrIncomplete =
+    /\b(let me|i will|i'll start|let's start|i need to|first,|step 1|shall i|plan:)\b/i.test(
+      s.assistantSummary,
+    );
+  if (isStartingOrIncomplete) return 0.01;
+  const wantsEdits =
+    s.prompt &&
+    /\b(implement|create|add|convert|update|fix|refactor|delete|write|modify|edit|build|install)\b/i.test(
+      s.prompt,
+    );
+  if (wantsEdits && s.filesModified === 0) return 0.01;
+
   let z = -3;
   if (s.filesModified > 0) z += s.testsPassed ? 3 : -2;
   else if (s.assistantSummary.length >= 200) z += 2.2;

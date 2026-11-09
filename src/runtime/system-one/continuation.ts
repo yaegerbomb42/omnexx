@@ -89,8 +89,19 @@ export class ContinuationTracker {
   }
 
   /** Only ask System-1 once the work is verified (or answered) and the loop is re-inspecting. */
-  eligible(assistantSummary: string): boolean {
+  eligible(assistantSummary: string, prompt?: string): boolean {
     if (this.failed || this.errorsLastTurn || this.redundantReadOnly < 2) return false;
+    const isStartingOrIncomplete =
+      /\b(let me|i will|i'll start|let's start|i need to|first,|step 1|shall i|plan:)\b/i.test(
+        assistantSummary,
+      );
+    if (isStartingOrIncomplete) return false;
+    const wantsEdits =
+      prompt &&
+      /\b(implement|create|add|convert|update|fix|refactor|delete|write|modify|edit|build|install)\b/i.test(
+        prompt,
+      );
+    if (wantsEdits && this.filesModified.size === 0) return false;
     return this.filesModified.size > 0 ? this.green : assistantSummary.length >= 200;
   }
 

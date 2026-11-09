@@ -31,6 +31,7 @@ function continuationOf(state: Record<string, unknown>): ContinuationState {
     redundantReadOnly: num(state.redundantReadOnly),
     assistantSummary: str(state.assistantSummary),
     pendingCalls: num(state.pendingCalls),
+    prompt: str(state.prompt),
   };
 }
 
