@@ -1823,7 +1823,9 @@ pre:hover .code-bar [data-copy-code],
 }
 
 .diff-card {
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
 .diff-card:hover {
@@ -2097,11 +2099,6 @@ details.msg.think[open] .think-summary-text {
   opacity: 0.94;
 }
 
-/* Opening the accordion fades the body in with a 4px rise (motion rules). */
-details.msg.think[open] .think-body {
-  animation: think-in var(--dur-base) var(--ease);
-}
-
 /* Collapse/expand animates the accordion's height instead of snapping
    (Chrome 131+ ::details-content + interpolate-size): the wrapper grows
    0 → auto while the body's own max-height + internal scroll keep long
@@ -2123,15 +2120,6 @@ details.msg.think[open]::details-content {
   height: auto;
 }
 
-@keyframes think-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  to {
-    opacity: 1;
-
 details.msg.think[open] .think-body {
   animation: think-reveal var(--dur-base) var(--ease);
 }
@@ -2146,7 +2134,6 @@ details.msg.think[open] .think-body {
     transform: translateY(0);
   }
 }
-
 
 details.msg.think > summary.think-summary::after,
 details.msg.think > summary::after {
@@ -2295,12 +2282,30 @@ details.msg.think[open] > summary::after {
   color: var(--fg);
 }
 
-.tool-badge.k-read { color: var(--omnexx-accent-cyan, #06b6d4); background: color-mix(in srgb, var(--omnexx-accent-cyan, #06b6d4) 16%, transparent); }
-.tool-badge.k-edit { color: var(--violet); background: color-mix(in srgb, var(--violet) 16%, transparent); }
-.tool-badge.k-run { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 16%, transparent); }
-.tool-badge.k-test { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 18%, transparent); }
-.tool-badge.k-diff { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
-.tool-badge.k-search { color: var(--teal); background: color-mix(in srgb, var(--teal) 16%, transparent); }
+.tool-badge.k-read {
+  color: var(--omnexx-accent-cyan, #06b6d4);
+  background: color-mix(in srgb, var(--omnexx-accent-cyan, #06b6d4) 16%, transparent);
+}
+.tool-badge.k-edit {
+  color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 16%, transparent);
+}
+.tool-badge.k-run {
+  color: var(--emerald);
+  background: color-mix(in srgb, var(--emerald) 16%, transparent);
+}
+.tool-badge.k-test {
+  color: var(--emerald);
+  background: color-mix(in srgb, var(--emerald) 18%, transparent);
+}
+.tool-badge.k-diff {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+}
+.tool-badge.k-search {
+  color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 16%, transparent);
+}
 
 .tool .tool-ico {
   background: none !important;
@@ -4143,17 +4148,26 @@ body.split-view .terminal-drawer.collapsed {
 }
 
 @keyframes empty-fade {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .empty-hint code {
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .empty-hint code:hover {
   background: color-mix(in srgb, var(--accent) 10%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
 
 /* ==========================================================================
    #inspector — Context Cockpit: segmented token progress bar with glowing
@@ -4232,8 +4246,7 @@ body.split-view .terminal-drawer.collapsed {
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--muted);
-  transition:
-    all var(--dur-fast) var(--ease);
+  transition: all var(--dur-fast) var(--ease);
 }
 
 #inspector .ci-leg-item:hover,
