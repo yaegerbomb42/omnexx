@@ -157,8 +157,11 @@ export class CacheOptimizedAssembler {
       dynamicMessages.push(msg);
     }
 
-    // 5. Compute deterministic prefix hash
-    const prefixHash = computePrefixHash(canonicalTools, systemBlocks, firstUserContent);
+    // 5. Compute deterministic prefix hash. This is the FROZEN prefix fingerprint, so it covers
+    // only Level 0 tools + non-volatile Level 1 system blocks. The Level 2 anchor carries dynamic
+    // content (clock, task, edge summary); including it would make the digest move every turn and
+    // defeat the provider KV-cache the fingerprint exists to verify.
+    const prefixHash = computePrefixHash(canonicalTools, systemBlocks, '');
 
     const level0Text = systemBlocks[0]?.text ?? '';
     const level0Bytes =
