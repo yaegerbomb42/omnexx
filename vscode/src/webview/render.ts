@@ -315,14 +315,15 @@ function tableBlock(lines: readonly string[], start: number): Parsed {
   i++;
   const head = `<thead><tr>${headers.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead>`;
   const body: string[] = [];
-  while (
-    i < lines.length &&
-    isTableRow(lines[i] ?? '') &&
-    !isTableSeparator(lines[i] ?? '')
-  ) {
+  while (i < lines.length && isTableRow(lines[i] ?? '') && !isTableSeparator(lines[i] ?? '')) {
     const cells = tableCells(lines[i] ?? '');
     while (cells.length < headers.length) cells.push('');
-    body.push(`<tr>${cells.slice(0, headers.length).map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`);
+    body.push(
+      `<tr>${cells
+        .slice(0, headers.length)
+        .map((cell) => `<td>${inline(cell)}</td>`)
+        .join('')}</tr>`,
+    );
     i++;
   }
   const tbody = body.length ? `<tbody>${body.join('')}</tbody>` : '';

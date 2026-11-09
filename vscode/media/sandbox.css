@@ -147,18 +147,12 @@
   font-size: var(--fs-xs);
   font-weight: 700;
   white-space: nowrap;
-<<<<<<< HEAD
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
-=======
   letter-spacing: 0.02em;
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
->>>>>>> feat/ui-overlays-cockpit
 }
 
 .sb-rollback:hover:not(:disabled) {
