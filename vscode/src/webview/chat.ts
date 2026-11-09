@@ -778,7 +778,9 @@ function drawStats(s: State): void {
   const pct = contextPercent(s.context);
   const parts = s.context?.parts;
   const statusTokens = el('status-tokens', HTMLElement);
-  statusTokens.textContent = `${formatTokens(tokens)} tok`;
+  const statusTokensLabel = document.getElementById('status-tokens-label');
+  if (statusTokensLabel) statusTokensLabel.textContent = `${formatTokens(tokens)} tok`;
+  else statusTokens.textContent = `${formatTokens(tokens)} tok`;
   statusTokens.title = u
     ? `${formatTokens(u.tokens.input)} in (${String(cacheHitPercent(u))}% from cache), ${formatTokens(u.tokens.output)} out`
     : 'No tokens used yet';
@@ -818,8 +820,11 @@ function placeholderFor(s: State): string {
 function drawControls(s: State): void {
   const modelBtn = el('model', HTMLButtonElement);
   /* The button shows the model only: the routing mode ("Fallback on quota")
-     lives in the title tooltip, where it does not eat the button's width. */
-  modelBtn.textContent = s.model ?? 'Pick a model';
+     lives in the title tooltip, where it does not eat the button's width.
+     The label is its own span so the chip icon and caret survive updates. */
+  const modelLabel = document.getElementById('model-label');
+  if (modelLabel) modelLabel.textContent = s.model ?? 'Pick a model';
+  else modelBtn.textContent = s.model ?? 'Pick a model';
   const spent = s.usage ? formatUsd(s.usage.usd) : null;
   modelBtn.title = s.model
     ? `Model: ${s.model}${s.routing ? ` · using your ranked list as ${s.routing}` : ''}${spent ? ` · session spend ${spent}` : ''}. Click to see your models in Settings.`
