@@ -125,7 +125,9 @@ body.settings-open .composer {
 
 .set-tab:hover {
   color: var(--fg);
-  background: color-mix(in srgb, var(--sec) 10%, transparent);
+  background: color-mix(in srgb, var(--sec) 12%, transparent);
+  transform: translateY(-1px);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--sec) 20%, transparent);
 }
 
 .set-tab:focus-visible {
@@ -136,8 +138,30 @@ body.settings-open .composer {
 
 .set-tab[aria-selected='true'] {
   color: var(--fg);
-  background: color-mix(in srgb, var(--sec) 14%, transparent);
+  background: color-mix(in srgb, var(--sec) 16%, transparent);
   border-bottom-color: var(--sec);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--sec) 25%, transparent);
+}
+
+/* Smooth panel cross-fade when switching tabs. */
+.set-panel {
+  display: grid;
+  gap: 12px;
+  transition:
+    opacity var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--ease);
+}
+
+.set-panel.active {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.set-panel:not(.active) {
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
 }
 
 .set-tab .sec-icon {
@@ -186,11 +210,24 @@ body.settings-open .composer {
 
 .set-chip:hover,
 .set-chip:focus-visible {
-  background: color-mix(in srgb, var(--sec) 24%, transparent);
+  background: color-mix(in srgb, var(--sec) 26%, transparent);
   border-color: var(--sec);
   transform: translateY(-1px);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--sec) 25%, transparent);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--sec) 30%, transparent);
   outline: none;
+}
+
+/* Model badge chips: refined, slightly emphasized with a crisper border
+   and a soft accent glow on hover. */
+.set-chip[data-sec='model'],
+.set-chip[data-sec='models'] {
+  border-width: 1.5px;
+}
+
+.set-chip[data-sec='model']:hover,
+.set-chip[data-sec='models']:hover {
+  border-color: var(--vscode-charts-blue, #3794ff);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 35%, transparent);
 }
 
 .set-chip .sec-icon {
@@ -270,8 +307,9 @@ kbd {
 
 .settings .set-section:hover {
   border-color: color-mix(in srgb, var(--sec, var(--line)) 45%, transparent);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
   box-shadow: var(--shadow-md);
+  z-index: 1;
 }
 
 .settings .set-section[data-sec] {
