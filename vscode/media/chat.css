@@ -4203,6 +4203,7 @@ body.split-view .terminal-drawer.collapsed {
 .empty-hint code:hover {
   background: color-mix(in srgb, var(--accent) 10%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
 
 /* ==========================================================================
    #inspector — Context Cockpit: segmented token progress bar with glowing
