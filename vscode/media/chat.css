@@ -2048,13 +2048,6 @@ details.msg.think[open] .think-summary-text {
 .think-body {
   margin-top: var(--space-3);
   padding-top: var(--space-3);
-  border-top: 1px solid color-mix(in srgb, var(--violet) 20%, var(--line));
-  /* The model's inner monologue reads in monospace — it is a transcript of
-     thought, not prose. */
-  font-family: var(--mono);
-  font-style: normal;
-  color: var(--fg);
-
   border-top: 1px solid color-mix(in srgb, var(--violet) 18%, var(--line));
   font-family: var(--vscode-editor-font-family, var(--mono));
   font-style: italic;
@@ -2068,20 +2061,6 @@ details.msg.think[open] .think-summary-text {
   white-space: pre-wrap;
   opacity: 0.94;
 }
-
-/* Opening the accordion fades the body in with a 4px rise (motion rules). */
-details.msg.think[open] .think-body {
-  animation: think-in var(--dur-base) var(--ease);
-}
-
-@keyframes think-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  to {
-    opacity: 1;
 
 details.msg.think[open] .think-body {
   animation: think-reveal var(--dur-base) var(--ease);

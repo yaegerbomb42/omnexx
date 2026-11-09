@@ -389,10 +389,11 @@ function renderThinkAccordion(
   const wordCount = clean ? clean.split(/\s+/).length : 0;
   const estTokens = Math.max(1, Math.round(wordCount * 1.3));
   const streamClass = isStreaming ? ' is-streaming' : '';
-  const statusLabel = isStreaming ? 'Reasoning…' : 'Thought Process';
+  const statusLabel = 'Thought Process';
+  const liveDot = '<span class="think-live-dot" aria-hidden="true"></span>';
+  const tokenChip = `<span class="think-token-chip" title="Estimated reasoning size">~${formatTokens(estTokens)} tokens</span>`;
   const depthBadge =
     trails > 1 ? `<span class="think-badge">${String(trails)} thought trails</span>` : '';
-  const countBadge = `<span class="think-badge">${String(wordCount)} words · ~${formatTokens(estTokens)} tokens</span>`;
   // Open while streaming so live reasoning is visible; collapsed by default once
   // it stops, unless the person opened it — and a deliberate close always sticks.
   const isOpen =
@@ -406,10 +407,10 @@ function renderThinkAccordion(
   const previewAttr = preview.full ? ` title="${escapeHtml(preview.full)}"` : '';
 
   if (lines.length <= 1 && !isStreaming) {
-    return `<div class="msg think compact${streamClass}"><span class="think-header">${ICON.brain} <span>${statusLabel}</span> ${countBadge}${depthBadge}</span><div class="think-body">${escapeHtml(clean)}</div></div>`;
+    return `<div class="msg think compact${streamClass}" data-disclosure-id="${disclosureId}"><div class="think-summary"><span class="think-header">${liveDot}${ICON.brain}<span class="think-title">${statusLabel}</span>${tokenChip}${depthBadge}</span></div><div class="think-body">${escapeHtml(clean)}</div></div>`;
   }
 
-  return `<details class="msg think${streamClass}" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary><span class="think-header">${ICON.brain} <span>${statusLabel}</span> ${countBadge}${depthBadge}</span><span class="think-summary-text"${previewAttr}>${escapeHtml(preview.short)}</span></summary><div class="think-body">${escapeHtml(clean)}</div></details>`;
+  return `<details class="msg think${streamClass}" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary class="think-summary"><span class="think-header">${liveDot}${ICON.brain}<span class="think-title">${statusLabel}</span>${tokenChip}${depthBadge}</span><span class="think-summary-text"${previewAttr}>${escapeHtml(preview.short)}</span></summary><div class="think-body">${escapeHtml(clean)}</div></details>`;
 }
 
 /** Per-kind counts for a set of tool lines, e.g. "3 READ · 2 EDIT". */
