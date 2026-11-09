@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { stableJsonStringify } from '../providers/cache-pinning.js';
 import { compactPlanView, type Plan, type PlanNode } from '../core/plan.js';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { contentsBlock, type SectionId, type SectionModes } from './sections.js';
@@ -135,7 +136,7 @@ export function computePrefixHash(
   const hash = createHash('sha256');
   // Hash Slot 0 tools
   for (const t of tools) {
-    hash.update(`tool:${t.name}:${t.description}:${JSON.stringify(t.inputSchema)}\n`);
+    hash.update(`tool:${t.name}:${t.description}:${stableJsonStringify(t.inputSchema)}\n`);
   }
   // Hash Slots 1-5 system blocks — stable ones only. A digest that moves on every
   // clock tick is not a frozen-prefix digest at all; volatile blocks are excluded
