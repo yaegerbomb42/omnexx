@@ -470,6 +470,14 @@ export class WatchdogMonitor {
     if (taskId !== undefined) this.currentTaskId = taskId;
   }
 
+  /** Kill the registered child process group, if any (daemon shutdown hygiene). */
+  killChildProcessGroup(): void {
+    if (this.currentPgid !== undefined) {
+      this.killProcessGroup(this.currentPgid);
+      this.currentPgid = undefined;
+    }
+  }
+
   clearTask(): void {
     this.currentTaskId = undefined;
     this.currentPgid = undefined;
