@@ -168,7 +168,8 @@ function el<T extends HTMLElement>(id: string, type: new () => T): T {
 
 const conversation = el('log', HTMLElement);
 const input = el('input', HTMLTextAreaElement);
-const send = el('send', HTMLButtonElement);
+const send = el('send-btn', HTMLButtonElement);
+const composerForm = el('composer-form', HTMLFormElement);
 const ask = el('ask', HTMLElement);
 const steps = el('steps', HTMLElement);
 const stepsBody = el('steps-body', HTMLElement);
@@ -528,7 +529,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
       seenAt !== undefined
         ? new Date(seenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
-    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,var(--accent),var(--amber))"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span>${time ? `<span class="msg-time">${time}</span>` : ''}<button class="icon small" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}</button></div><div class="text">${escapeHtml(body)}</div></div>`;
+    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,var(--accent),var(--amber))"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span><button class="reuse-btn" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}<span class="reuse-label">Edit / Resend</span></button>${time ? `<span class="msg-time">${time}</span>` : ''}</div><div class="text">${escapeHtml(body)}</div></div>`;
   }
 
   if (b.kind === 'act') {
@@ -775,17 +776,19 @@ function drawStats(s: State): void {
   );
   drawUptime();
   const pct = contextPercent(s.context);
+  const parts = s.context?.parts;
   const statusTokens = el('status-tokens', HTMLElement);
   statusTokens.textContent = `${formatTokens(tokens)} tok`;
   statusTokens.title = u
     ? `${formatTokens(u.tokens.input)} in (${String(cacheHitPercent(u))}% from cache), ${formatTokens(u.tokens.output)} out`
     : 'No tokens used yet';
   const statusCtx = el('status-ctx', HTMLButtonElement);
-  statusCtx.textContent = s.context ? `ctx ${String(pct)}%` : 'ctx —';
+  el('ctx-fill', HTMLElement).style.width = `${s.context ? pct : 0}%`;
+  el('ctx-val', HTMLElement).textContent = s.context ? `ctx ${String(pct)}%` : 'ctx —';
+  statusCtx.dataset.level = !s.context ? 'none' : pct < 50 ? 'low' : pct <= 80 ? 'mid' : 'high';
   statusCtx.title = s.context
-    ? `${formatTokens(s.context.used)} / ${formatTokens(s.context.limit)} tokens of context — click to inspect`
+    ? `${formatTokens(s.context.used)} / ${formatTokens(s.context.limit)} tokens of context — prompt ${formatTokens(parts?.system ?? 0)} · tools ${formatTokens(parts?.tools ?? 0)} · chat ${formatTokens(parts?.conversation ?? 0)} — click to inspect`
     : 'Context inspector';
-  const parts = s.context?.parts;
   const why = el('ctx-parts', HTMLElement);
   why.textContent = parts
     ? `prompt ${formatTokens(parts.system)} · tools ${formatTokens(parts.tools)} · chat ${formatTokens(parts.conversation)}`
@@ -1032,6 +1035,7 @@ function submit(fromButton = false): void {
   input.value = '';
   saveDraft();
   autosize();
+  updateKeyHint();
   stick.conversation = true;
 }
 
@@ -1051,6 +1055,7 @@ function insertAtCaret(text: string): void {
 function fillInput(text: string): void {
   input.value = text;
   autosize();
+  updateKeyHint();
   input.focus();
   input.setSelectionRange(text.length, text.length);
 }
@@ -1083,7 +1088,12 @@ function copyText(text: string, button: HTMLElement): void {
 
 function autosize(): void {
   input.style.height = 'auto';
-  input.style.height = `${String(Math.min(input.scrollHeight, 200))}px`;
+  input.style.height = `${String(Math.min(input.scrollHeight, 180))}px`;
+}
+
+/** Toggle the ghost keyboard hint: it only shows while the composer is empty. */
+function updateKeyHint(): void {
+  composerForm.classList.toggle('has-text', input.value.trim().length > 0);
 }
 
 let workspaceFiles: readonly string[] = [];
@@ -1101,6 +1111,7 @@ const suggest = attachSuggest({
 });
 input.addEventListener('input', () => {
   autosize();
+  updateKeyHint();
   saveDraft();
   drawSend();
   suggest.refresh();

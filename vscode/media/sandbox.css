@@ -42,14 +42,73 @@
 .sb-range {
   flex: 1;
   min-width: 80px;
-  height: 18px;
+  height: 6px;
   accent-color: var(--accent);
   cursor: pointer;
+  appearance: none;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  border-radius: var(--radius-full);
+  border: 0;
+}
+
+.sb-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent),
+    0 0 12px color-mix(in srgb, var(--accent) 50%, transparent);
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.sb-range::-webkit-slider-thumb:hover {
+  transform: scale(1.25);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent),
+    0 0 18px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.sb-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: var(--radius-full);
+  border: 0;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
 }
 
 .sb-range:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
+}
+
+.sb-range:disabled::-webkit-slider-thumb {
+  background: var(--muted);
+  box-shadow: none;
+}
+
+/* Active checkpoint indicator: glowing dot on the timeline. */
+.sb-range::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ok) 60%, transparent);
+  transform: translateY(-50%) translateX(calc(var(--active-pct, 0%) - 5px));
+  pointer-events: none;
+  transition: left var(--dur-base) var(--ease);
+}
+
+.sb-timeline-row {
+  position: relative;
 }
 
 .sb-checkpoint-tag {
@@ -80,22 +139,37 @@
 
 .sb-rollback {
   flex: none;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line));
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
   border-radius: var(--radius-md);
-  padding: 4px 10px;
+  padding: 5px 12px;
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
+<<<<<<< HEAD
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease);
+=======
+  letter-spacing: 0.02em;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+>>>>>>> feat/ui-overlays-cockpit
 }
 
 .sb-rollback:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warn) 20%, transparent);
+  background: color-mix(in srgb, var(--warn) 24%, transparent);
   border-color: var(--warn);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--warn) 35%, transparent);
+}
+
+.sb-rollback:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .sb-rollback:disabled {
@@ -106,7 +180,15 @@
 .sb-rollback.is-rolling {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* Warning chip-style variant for secondary emphasis. */
+.sb-rollback.warn-chip {
+  border-radius: var(--radius-full);
+  padding: 3px 10px;
+  font-size: calc(var(--fs-xs) * 0.9);
 }
 
 .sb-gear {

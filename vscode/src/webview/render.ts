@@ -160,6 +160,39 @@ function listItemOf(line: string): { ordered: boolean; text: string } | undefine
   return n ? { ordered: true, text: t.slice(n[0].length).trim() } : undefined;
 }
 
+/** A `|`-delimited table row — but not a fence, quote, heading or list line. */
+function isTableRow(line: string): boolean {
+  const t = line.trim();
+  return (
+    t.includes('|') &&
+    !isFence(t) &&
+    !isQuote(t) &&
+    headingOf(t) === undefined &&
+    listItemOf(t) === undefined
+  );
+}
+
+/** Split a GFM table row into trimmed cells (leading/trailing pipes dropped). */
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+}
+
+/** A delimiter row like `| --- | :---: | ---: |`. */
+function isTableSeparator(line: string): boolean {
+  const cells = tableCells(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+/** True when `lines[i]` starts a table: a row immediately followed by a delimiter row. */
+function isTableStart(lines: readonly string[], i: number): boolean {
+  return isTableRow(lines[i] ?? '') && isTableSeparator(lines[i + 1] ?? '');
+}
+
 function startsBlock(line: string): boolean {
   return (
     isFence(line) ||
@@ -274,10 +307,39 @@ function quoteBlock(lines: readonly string[], start: number): Parsed {
   return { html: `<blockquote>${inline(quoted.join(' '))}</blockquote>`, next: i };
 }
 
+/** A GFM table: header row, delimiter row, then body rows until a non-table line. */
+function tableBlock(lines: readonly string[], start: number): Parsed {
+  const headers = tableCells(lines[start] ?? '');
+  let i = start + 1;
+  if (!isTableSeparator(lines[i] ?? '')) return paragraph(lines, start);
+  i++;
+  const head = `<thead><tr>${headers.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead>`;
+  const body: string[] = [];
+  while (
+    i < lines.length &&
+    isTableRow(lines[i] ?? '') &&
+    !isTableSeparator(lines[i] ?? '')
+  ) {
+    const cells = tableCells(lines[i] ?? '');
+    while (cells.length < headers.length) cells.push('');
+    body.push(`<tr>${cells.slice(0, headers.length).map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`);
+    i++;
+  }
+  const tbody = body.length ? `<tbody>${body.join('')}</tbody>` : '';
+  // Wrapped so a wide table scrolls horizontally on narrow panes without
+  // forcing the assistant card itself to scroll.
+  return { html: `<div class="table-wrap"><table>${head}${tbody}</table></div>`, next: i };
+}
+
 function paragraph(lines: readonly string[], start: number): Parsed {
   let i = start;
   const para: string[] = [];
-  while (i < lines.length && (lines[i] ?? '').trim() && !startsBlock(lines[i] ?? ''))
+  while (
+    i < lines.length &&
+    (lines[i] ?? '').trim() &&
+    !startsBlock(lines[i] ?? '') &&
+    !isTableStart(lines, i)
+  )
     para.push(lines[i++] ?? '');
   return { html: `<p>${inline(para.join(' '))}</p>`, next: i };
 }
@@ -293,6 +355,7 @@ function block(lines: readonly string[], i: number): Parsed {
   const item = listItemOf(line);
   if (item) return listBlock(lines, i, item.ordered);
   if (isQuote(line)) return quoteBlock(lines, i);
+  if (isTableStart(lines, i)) return tableBlock(lines, i);
   return paragraph(lines, i);
 }
 
@@ -524,7 +587,7 @@ export function termPillItemHtml(
     status === 'running' && view?.startedAt !== undefined
       ? `<span class="tool-elapsed" data-started-at="${String(view.startedAt)}" title="Execution time">0ms</span>`
       : `<span class="tool-elapsed" title="Execution time">${view?.endedMs !== undefined ? escapeHtml(formatElapsedMs(view.endedMs)) : '—'}</span>`;
-  return `<li class="tool k-run term-pill" data-pill-id="${String(pillId)}"><details class="term-pill-fold" data-disclosure-id="pill-${String(pillId)}"${open ? ' open' : ''}><summary class="term-pill-head"><span class="chev" aria-hidden="true"></span><span class="term-pill-cmd"><span class="term-pill-prompt" aria-hidden="true">▶</span> bash: ${cmdHtml}</span><span class="term-pill-status is-${status}">${statusLabel}</span>${elapsed}</summary><div class="term-pill-body"><div class="term-pill-term" data-pill-term="${String(pillId)}"></div></div></details></li>`;
+  return `<li class="tool k-run term-pill" data-pill-id="${String(pillId)}"><details class="term-pill-fold" data-disclosure-id="pill-${String(pillId)}"${open ? ' open' : ''}><summary class="term-pill-head"><span class="chev" aria-hidden="true"></span><span class="term-pill-cmd"><span class="term-pill-prompt" aria-hidden="true">$</span> ${cmdHtml}</span><span class="term-pill-status is-${status}">${statusLabel}</span>${elapsed}</summary><div class="term-pill-body"><div class="term-pill-term" data-pill-term="${String(pillId)}"></div></div></details></li>`;
 }
 
 /**

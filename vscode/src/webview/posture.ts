@@ -68,16 +68,13 @@ let experimental = false;
 /** Whether the host reported experimental mode (pickers gate on it). */
 export const isExperimental = (): boolean => experimental;
 
-/** The pill: three gradient segments, the active mode's caption, and any override note. */
+/** The pill: three compact segments. Each mode's description lives in its title tooltip. */
 export function pillHtml(): string {
-  const meta = metaFor(current);
   const buttons = MODES.map(
     (m) =>
       `<button data-posture="${m.id}"${m.id === current ? ' class="active"' : ''} aria-pressed="${String(m.id === current)}" title="${escapeHtml(m.caption)}"><span class="posture-ico" aria-hidden="true">${m.icon}</span>${m.name}</button>`,
   ).join('');
-  return `<div class="posture-pill" role="group" aria-label="Execution posture">${buttons}</div>
-<p class="posture-caption">${escapeHtml(meta.caption)}</p>
-<p class="posture-note">${escapeHtml(sourceNote(source))}</p>`;
+  return `<div class="posture-pill" role="group" aria-label="Execution posture" data-source="${source}">${buttons}</div>`;
 }
 
 /** The Settings card wrapping the pill (the chat header uses the bare pill). */

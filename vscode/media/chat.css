@@ -295,15 +295,28 @@ svg {
 Execution Posture pill, cockpit telemetry, swarm crew cards
    ========================================================================== */
 
-/* The posture pill sits in the chat header; the same markup renders in Settings. */
+/* The posture + work-mode pills sit together in a single compact segmented strip in the
+   chat header; the same markup renders in Settings cards. Descriptions live in tooltips,
+   so the strip stays one short row instead of tall multi-line text. */
 .posture {
   flex: none;
-  padding: 10px var(--pad-x) 9px;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px var(--pad-x);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 
+/* Merge both slots into the one flex row so the two groups form a single strip. */
+.posture [data-posture-slot],
+.posture [data-domain-slot] {
+  display: contents;
+}
+
 .posture-pill {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   gap: 3px;
   padding: 3px;
@@ -339,24 +352,15 @@ Execution Posture pill, cockpit telemetry, swarm crew cards
   color: var(--fg);
 }
 
+/* Selected segment: a subtle glass card background with a hairline ring and a sleek
+   accent glow — shared by the posture and work-mode groups. */
 .posture-pill button[aria-pressed='true'] {
-  color: var(--vscode-button-foreground, #fff);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 28%);
-}
-
-.posture-pill button[data-posture='efficient'][aria-pressed='true'] {
-  background: var(--ok);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--ok) 30%, transparent);
-}
-
-.posture-pill button[data-posture='normal'][aria-pressed='true'] {
-  background: var(--violet);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--violet) 28%, transparent);
-}
-
-.posture-pill button[data-posture='extreme'][aria-pressed='true'] {
-  background: var(--warn);
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--warn) 30%, transparent);
+  background: var(--card);
+  color: var(--fg);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 8px color-mix(in srgb, var(--accent) 32%, transparent);
+  text-shadow: none;
 }
 
 body.vscode-high-contrast .posture-pill button[aria-pressed='true'],
@@ -364,7 +368,6 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   background: var(--surface);
   color: var(--fg);
   box-shadow: inset 0 0 0 2px var(--vscode-focusBorder);
-  text-shadow: none;
 }
 
 /* High contrast: the faint 7–10% borders that read as subtle depth in dark
@@ -392,82 +395,11 @@ body.vscode-high-contrast-light .tools-count-pill {
   line-height: 1;
 }
 
-.posture-caption {
-  margin: 6px 2px 0;
-  font-size: var(--fs-sm);
-  color: var(--fg);
-  opacity: 0.88;
-}
-
-.posture-note {
-  margin: 2px 2px 0;
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-/* In chat the posture/domain selectors share one compact pill row (UI_OVERHAUL §5):
-   the captions and the "Work mode" label live only in the buttons' titles
-   and in Settings — the header keeps a single row so the conversation starts
-   higher. On a narrow panel the row wraps to two; a squeezed segment
-   truncates instead of spilling (see the ellipsis on .posture-pill button). */
-#posture {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--pad-x);
-}
-
-#posture .posture-note,
-#posture .posture-caption,
-#posture .domain-head {
-  display: none;
-}
-
-#posture [data-posture-slot] {
-  flex: 3 1 200px;
-  min-width: 0;
-}
-
-#posture [data-domain-slot] {
-  flex: 2 1 140px;
-  min-width: 0;
-  margin-top: 0;
-}
-
-/* Work Domain selector: the posture pill's neutral sibling — a label row, the same
-   segmented track, but the active segment is a plain raised surface, no gradient:
-   the domain is a category, not an intensity. */
+/* Work Domain selector: the posture pill's neutral sibling. In the header it joins the
+   posture strip above; in Settings cards it keeps a little breathing room. */
 [data-domain-slot] {
   display: block;
   margin-top: 10px;
-}
-
-.domain-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-4);
-  margin: 0 2px var(--space-3);
-}
-
-.domain-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--fg);
-}
-
-.domain-hint {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-.domain-pill button[aria-pressed='true'] {
-  background: var(--card);
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--line);
-  text-shadow: none;
 }
 
 /* Cockpit telemetry strip (real session usage), over the crew cards. */
@@ -1373,41 +1305,108 @@ body.vscode-high-contrast-light .tools-count-pill {
 }
 
 .msg.user {
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--vscode-foreground) 4.5%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
-  box-shadow: none;
+  position: relative;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 1px 0 rgb(0 0 0 / 4%);
   padding: 10px 14px;
-  transition: border-color var(--dur-fast) var(--ease);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 
 .msg.user:hover {
-  border-color: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+  border-color: color-mix(in srgb, var(--line) 110%, transparent);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
 }
 
 .msg.user .who {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  justify-content: space-between;
   font-size: var(--fs-xs);
   color: var(--muted);
   font-weight: 600;
-  margin-bottom: var(--space-1);
+  margin-bottom: var(--space-2);
 }
 
-.msg.user .who .icon {
+.msg.user .who .msg-time {
+  margin-left: auto;
+}
+
+/* Reuse action: a labeled pill ("Edit / Resend") that fades in next to the
+   sender name on hover / focus, with the timestamp anchored to the right edge. */
+.reuse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+  font-size: var(--fs-xs);
+  font-weight: 500;
   opacity: 0;
-  transition: opacity var(--dur-fast);
+  transform: translateY(1px);
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
-.msg.user:hover .who .icon,
-.msg.user .who .icon:focus-visible {
+.reuse-btn svg {
+  flex: none;
+}
+
+.reuse-label {
+  white-space: nowrap;
+}
+
+.msg.user:hover .reuse-btn,
+.msg.user .reuse-btn:focus-visible,
+.msg.user .reuse-btn:focus-within {
   opacity: 1;
+  transform: translateY(0);
+}
+
+.reuse-btn:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* Hover Edit / Resend: a small pill button with icon + label, not a bare glyph. */
+.msg.user .reuse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: var(--space-2);
+  padding: 2px var(--space-3);
+  border-radius: var(--radius-full);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.msg.user .reuse-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.msg.user .reuse-btn .reuse-label {
+  white-space: nowrap;
 }
 
 .msg.user .text {
   white-space: pre-wrap;
+  line-height: 1.55;
 }
 
 .msg.assistant {
@@ -1420,6 +1419,10 @@ body.vscode-high-contrast-light .tools-count-pill {
   border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+
+  line-height: 1.66;
+  padding: 4px 2px 4px 12px;
+  /* Minimal custom design: soft vertical guide on assistant replies */
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
@@ -1431,8 +1434,17 @@ body.vscode-high-contrast-light .tools-count-pill {
 .msg.assistant ul,
 .msg.assistant ol,
 .msg.assistant pre,
-.msg.assistant blockquote {
-  margin: var(--space-2) 0;
+.msg.assistant blockquote,
+.msg.assistant table {
+  margin: var(--space-3) 0;
+}
+
+.msg.assistant p {
+  letter-spacing: -0.005em;
+}
+
+.msg.assistant p:first-of-type {
+  margin-top: 0;
 }
 
 .msg.assistant ul,
@@ -1446,6 +1458,50 @@ body.vscode-high-contrast-light .tools-count-pill {
 .msg.assistant h6 {
   margin: 10px 0 2px;
   letter-spacing: -0.02em;
+}
+
+/* GFM tables inside assistant replies: a light-bordered grid with roomy cells,
+   a zebra tint, and horizontal scroll on narrow panes. The header row sits on
+   a solid surface so it reads as pinned ("sticky-feel") under thin lines. */
+.msg.assistant .table-wrap {
+  margin: var(--space-3) 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.msg.assistant table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.msg.assistant th,
+.msg.assistant td {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.msg.assistant thead th {
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 600;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 130%, transparent);
+}
+
+.msg.assistant tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+}
+
+.msg.assistant tbody tr:hover {
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.msg.assistant th code,
+.msg.assistant td code {
+  font-size: 0.92em;
 }
 
 .stream-cursor {
@@ -1509,24 +1565,38 @@ body.vscode-high-contrast-light .tools-count-pill {
   height: 22px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   font-size: var(--fs-xs);
 }
 .msg-time {
+  margin-left: auto;
   font-size: var(--fs-xs);
   color: var(--muted);
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 .msg-accent {
   display: block;
   height: 2px;
   border-radius: var(--radius-xs);
   margin: var(--space-2) 0;
+  opacity: 0.85;
+  /* Token gradient (was a hardcoded #7c5cff → #f5a623 inline style). */
+  background: linear-gradient(90deg, var(--accent), var(--violet));
+  border: 0;
 }
 .msg-brand {
+  display: block;
+  margin-bottom: var(--space-2);
   font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--accent);
-  letter-spacing: 0.01em;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  background: linear-gradient(100deg, var(--accent), var(--violet));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 /* Code Blocks & Inline Diff Highlighting — code renders as a "stream" panel;
@@ -1534,9 +1604,9 @@ body.vscode-high-contrast-light .tools-count-pill {
 pre {
   position: relative;
   background: color-mix(in srgb, var(--vscode-foreground) 3.5%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+  border: 1px solid var(--border);
   padding: 0 var(--space-4) var(--space-3);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   box-shadow: none;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -1544,39 +1614,123 @@ pre {
 }
 
 pre[data-streaming='true'] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
+pre code {
+  line-height: 1.55;
+}
+
+/* Top bar: language badge (left), streaming pulse dot, copy button (right). */
 .code-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin: 0 calc(-1 * var(--space-4)) var(--space-2);
-  padding: 2px var(--space-2) 2px var(--space-4);
-  border-bottom: 1px solid var(--line);
+  padding: 4px var(--space-2) 4px var(--space-4);
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   background: color-mix(in srgb, var(--fg) 4%, transparent);
   font-family: var(--vscode-font-family);
   font-size: var(--fs-xs);
   color: var(--muted);
 }
 
+/* Language badge: a small mono pill; text comes from data-lang (typescript, json, …). */
 .code-lang {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 1px 9px;
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
   font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 
 .code-lang:empty::before {
   content: 'text';
 }
 
+/* Code copy: the button fades in over the bar on hover / focus. */
+.code-bar [data-copy-code] {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+pre:hover .code-bar [data-copy-code],
+.code-bar [data-copy-code]:focus-visible {
+  opacity: 1;
+}
+
+/* Copied feedback: a spring pop in the success color while the check shows. */
+[data-copy-code].copied,
+[data-copy-block].copied {
+  color: var(--ok);
+  animation: copied-pop var(--dur-base) var(--ease-spring);
+}
+
+@keyframes copied-pop {
+  0% {
+    transform: scale(0.8);
+  }
+  55% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 .code-stream-dot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  animation: mcp-pulse 1.6s var(--ease-soft) infinite;
+  animation: code-stream-pulse 1.6s var(--ease-soft) infinite;
+}
+
+@keyframes code-stream-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 5px transparent;
+    opacity: 0.55;
+  }
+}
+
+/* Copy button hover feedback: dim until the block is hovered, lit on hover. */
+.code-bar [data-copy-code] {
+  opacity: 0.55;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+pre:hover .code-bar [data-copy-code],
+.code-bar [data-copy-code]:focus-visible {
+  opacity: 1;
+}
+
+.code-bar [data-copy-code]:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.code-bar [data-copy-code].copied {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
 }
 
 .diff-line {
@@ -1663,6 +1817,19 @@ pre[data-streaming='true'] {
   padding-left: calc(var(--space-4) + var(--space-2));
 }
 
+.diff-card > summary.diff-card-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.diff-card {
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.diff-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
 code {
   font-family: var(--mono);
   font-size: 0.92em;
@@ -1695,6 +1862,61 @@ blockquote {
   color: var(--muted);
 }
 
+/* Markdown tables: thin borders, alternating subtle rows, comfortable padding.
+   Outer table scrolls horizontally; thead/tbody stay table-sized so the
+   rounded frame + cell borders survive on narrow panes. */
+table {
+  width: 100%;
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
+  margin: var(--space-3) 0;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+table thead,
+table tbody {
+  display: table;
+  width: 100%;
+}
+
+table th,
+table td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+table th {
+  font-weight: 700;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  white-space: nowrap;
+}
+
+table td {
+  color: var(--fg);
+}
+
+/* Alternating body rows: every even row gets the subtle card tint. */
+table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--card) 40%, transparent);
+}
+
+table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
 .code-line {
   display: flex;
   gap: var(--space-3);
@@ -1711,22 +1933,32 @@ blockquote {
 /* Thinking Accordion (`<think>`) */
 .msg.think {
   font-size: var(--fs-xs);
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--muted);
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--violet) 22%, transparent);
-  border-left: 2.5px solid var(--violet);
-  background: color-mix(in srgb, var(--violet) 4%, var(--surface));
-  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--violet) 20%, transparent);
+  border-left: 2px solid var(--violet);
+  background: color-mix(in srgb, var(--violet) 3.5%, var(--surface));
+  box-shadow: inset 3px 0 14px -10px color-mix(in srgb, var(--violet) 42%, transparent);
+  padding: 7px 10px;
   white-space: pre-wrap;
+  transition:
+    border-color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease);
 }
 
 .msg.think.is-streaming {
-  border-color: color-mix(in srgb, var(--violet) 50%, var(--accent));
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--violet) 38%, transparent);
+  border-left-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 5%, var(--surface));
+  box-shadow:
+    inset 3px 0 16px -8px color-mix(in srgb, var(--violet) 55%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--violet) 10%, transparent);
 }
 
-details.msg.think > summary {
+details.msg.think > summary.think-summary,
+.msg.think.compact .think-summary {
   cursor: pointer;
   list-style: none;
   display: flex;
@@ -1735,34 +1967,93 @@ details.msg.think > summary {
   user-select: none;
   white-space: nowrap;
   overflow: hidden;
+  min-height: 22px;
 }
 
+.msg.think.compact .think-summary {
+  cursor: default;
+}
+
+details.msg.think > summary.think-summary::-webkit-details-marker,
 details.msg.think > summary::-webkit-details-marker {
   display: none;
 }
 
 .think-header {
   flex: none;
-  font-weight: 600;
-  color: var(--violet);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.think-header svg {
+  flex: none;
+  color: var(--violet);
+  opacity: 0.92;
+  transition:
+    color var(--dur-base) var(--ease),
+    filter var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease);
 }
 
 .msg.think.is-streaming .think-header svg {
-  color: var(--accent);
-  filter: drop-shadow(0 0 4px var(--accent));
+  color: var(--violet);
+  opacity: 1;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--violet) 55%, transparent));
 }
 
+.think-live-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--violet);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 45%, transparent);
+}
+
+.msg.think.is-streaming .think-live-dot {
+  display: inline-block;
+  animation: think-dot-pulse 1.35s var(--ease-soft) infinite;
+}
+
+@keyframes think-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 40%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 0%, transparent);
+  }
+}
+
+.think-title {
+  color: color-mix(in srgb, var(--fg) 88%, var(--violet));
+  letter-spacing: 0.01em;
+}
+
+.think-token-chip,
 .think-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
   font-family: var(--mono);
-  font-size: var(--fs-xs);
+  font-size: calc(var(--fs-xs) * 0.96);
   font-weight: 500;
-  padding: 0 5px;
+  line-height: 1.4;
+  padding: 1px 7px;
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--violet) 16%, transparent);
-  color: var(--violet);
+  border: 1px solid color-mix(in srgb, var(--violet) 22%, transparent);
+  background: color-mix(in srgb, var(--violet) 10%, var(--surface));
+  color: color-mix(in srgb, var(--violet) 82%, var(--fg));
+  white-space: nowrap;
 }
 
 .think-summary-text {
@@ -1770,9 +2061,12 @@ details.msg.think > summary::-webkit-details-marker {
   min-width: 0;
   color: var(--muted);
   font-style: italic;
+  font-size: 0.98em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 0.88;
+  transition: opacity var(--dur-base) var(--ease);
 }
 
 details.msg.think[open] .think-summary-text {
@@ -1788,8 +2082,19 @@ details.msg.think[open] .think-summary-text {
   font-family: var(--mono);
   font-style: normal;
   color: var(--fg);
+
+  border-top: 1px solid color-mix(in srgb, var(--violet) 18%, var(--line));
+  font-family: var(--vscode-editor-font-family, var(--mono));
+  font-style: italic;
+  font-size: 0.96em;
+  line-height: 1.55;
+  color: var(--muted);
   max-height: 260px;
   overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  opacity: 0.94;
 }
 
 /* Opening the accordion fades the body in with a 4px rise (motion rules). */
@@ -1826,24 +2131,64 @@ details.msg.think[open]::details-content {
 
   to {
     opacity: 1;
+
+details.msg.think[open] .think-body {
+  animation: think-reveal var(--dur-base) var(--ease);
+}
+
+@keyframes think-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 0.94;
     transform: translateY(0);
   }
 }
 
+
+details.msg.think > summary.think-summary::after,
 details.msg.think > summary::after {
-  content: '▾';
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
   margin-left: auto;
-  font-size: var(--fs-xs);
-  color: var(--violet);
-  opacity: 0.75;
+  border-right: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
+  border-bottom: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
+  transform: rotate(45deg) translateY(-1px);
+  opacity: 0.85;
+  transition:
+    transform var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease);
 }
 
+details.msg.think[open] > summary.think-summary::after,
 details.msg.think[open] > summary::after {
-  content: '▴';
+  transform: rotate(-135deg) translateY(-1px);
+  opacity: 1;
+}
+
+.msg.think:hover {
+  border-color: color-mix(in srgb, var(--violet) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg.think,
+  .msg.think *,
+  .msg.think *::before,
+  .msg.think *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Frontier Tool Execution Cluster & Minimal Custom Pills */
-.tools-cluster {
+.tools-cluster,
+.tool-cluster {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1901,7 +2246,8 @@ details.msg.think[open] > summary::after {
   gap: 3px;
 }
 
-.tool {
+.tool,
+.act {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -1936,9 +2282,9 @@ details.msg.think[open] > summary::after {
   color: var(--muted);
 }
 
-/* One accent: tool kinds differ by their label text, not by color. Only the live item
-   gets the accent; the rest stay neutral so the feed reads as one calm list. */
-.tool-badge {
+/* Tool verbs: distinct semantic chip colors. */
+.tool-badge,
+.act .tool-badge {
   flex: none;
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -1948,6 +2294,13 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--fg);
 }
+
+.tool-badge.k-read { color: var(--omnexx-accent-cyan, #06b6d4); background: color-mix(in srgb, var(--omnexx-accent-cyan, #06b6d4) 16%, transparent); }
+.tool-badge.k-edit { color: var(--violet); background: color-mix(in srgb, var(--violet) 16%, transparent); }
+.tool-badge.k-run { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 16%, transparent); }
+.tool-badge.k-test { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 18%, transparent); }
+.tool-badge.k-diff { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
+.tool-badge.k-search { color: var(--teal); background: color-mix(in srgb, var(--teal) 16%, transparent); }
 
 .tool .tool-ico {
   background: none !important;
@@ -2090,8 +2443,14 @@ details.msg.think[open] > summary::after {
 /* Terminal pill: an interactive xterm accordion inside a bash tool line.
    The terminal is output-only (the chat server owns the tool process); the
    pill replays the narrated command + failure lines the server sends. */
-.term-pill {
+.term-pill,
+.act {
   list-style: none;
+  font-family: var(--vscode-editor-font-family, monospace);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 2px var(--space-2);
+  background: color-mix(in srgb, var(--fg) 2%, transparent);
 }
 
 .term-pill-fold > summary.term-pill-head {
@@ -2129,6 +2488,8 @@ details.msg.think[open] > summary::after {
 
 .term-pill-prompt {
   color: var(--ox-accent);
+  font-weight: 700;
+  margin-right: var(--space-1);
 }
 
 .term-pill-status {
@@ -2142,19 +2503,33 @@ details.msg.think[open] > summary::after {
 }
 
 .term-pill-status.is-running {
-  color: var(--ox-accent);
-  background: color-mix(in srgb, var(--ox-accent) 16%, transparent);
+  color: var(--emerald);
+  background: color-mix(in srgb, var(--emerald) 16%, transparent);
 }
 
-/* Active pills pulse: a live dot breathes while the command runs; completed
-   pills get a crisp check / cross so the outcome reads at a glance. */
+/* Pulsating emerald/teal dot while running. */
 .term-pill-status.is-running::before {
   content: '';
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--ox-accent);
+  background: var(--teal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
   animation: pill-pulse 1.2s var(--ease-soft) infinite;
+}
+
+@keyframes pill-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.85);
+    box-shadow: 0 0 0 5px transparent;
+  }
 }
 
 @keyframes pill-pulse {
@@ -2188,6 +2563,7 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--ok) 16%, transparent);
 }
 
+/* Clean checkmark when finished. */
 .term-pill-status.is-success::before {
   content: '✓';
   font-weight: 700;
@@ -2198,9 +2574,13 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--bad) 16%, transparent);
 }
 
+/* Red dot on error. */
 .term-pill-status.is-error::before {
-  content: '✗';
-  font-weight: 700;
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bad);
 }
 
 .term-pill-head .tool-elapsed {
@@ -2208,7 +2588,11 @@ details.msg.think[open] > summary::after {
   font-family: var(--mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--omnexx-accent);
+  color: var(--muted);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
 }
 
 .term-pill-body {
@@ -2347,27 +2731,12 @@ details.msg.think[open] > summary::after {
   }
 }
 
-/* Welcome, Banner, Ask & Composer */
-.welcome {
-  padding: 6px var(--pad-x) 10px;
-  color: var(--muted);
-}
-
+/* Banner, Ask & Composer */
 /* Empty state: a quiet, centered hint when there are no runs yet. */
 .conversation .empty {
   padding: 24px var(--pad-x);
   color: var(--muted);
   text-align: center;
-}
-
-.welcome h2 {
-  color: var(--fg);
-  font-size: var(--fs-lg);
-  margin: 0 0 var(--space-2);
-}
-
-.welcome p {
-  margin: 0 0 10px;
 }
 
 .suggestions {
@@ -2521,43 +2890,46 @@ details.msg.think[open] > summary::after {
   margin: 0 var(--pad-x) var(--space-4);
   padding: var(--space-4) var(--space-5) var(--space-5);
   background: var(--omnexx-bg-card);
-  border: 1px solid var(--omnexx-border-subtle);
-  border-radius: var(--omnexx-radius);
+  border: 1px solid var(--line);
+  border-radius: 14px;
   box-shadow: var(--shadow-md);
   flex: none;
 }
 
-.input-wrap {
+.input-deck {
   position: relative;
   min-width: 0;
   background: var(--vscode-input-background);
-  border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
   transition:
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease);
 }
 
-.input-wrap:focus-within {
-  border-color: var(--vscode-focusBorder, var(--accent));
-  box-shadow: var(--ring);
+.input-deck:focus-within {
+  border-color: var(--accent, var(--vscode-focusBorder));
+  /* Ambient glow: a crisp accent edge plus a short, soft halo. */
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 12px var(--accent-glow);
 }
 
-/* The dock itself lights up while the input has focus — a soft glow around
+/* The deck itself lights up while the input has focus — a soft glow around
    the whole composer, not just the textarea. */
 .composer:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   box-shadow:
     var(--shadow-lg),
-    0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 textarea {
   width: 100%;
   resize: none;
-  min-height: 42px;
-  max-height: 200px;
+  min-height: 44px;
+  max-height: 180px;
   padding: 11px 48px 11px 13px;
   border: 0;
   border-radius: inherit;
@@ -2566,6 +2938,21 @@ textarea {
   font: inherit;
   line-height: 1.45;
   display: block;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+textarea::-webkit-scrollbar {
+  width: 6px;
+}
+
+textarea::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 3px;
+}
+
+textarea::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 textarea:focus {
@@ -2589,40 +2976,80 @@ textarea::placeholder {
   border-radius: 50%;
   background: var(--vscode-button-background, var(--accent));
   color: var(--vscode-button-foreground, #fff);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
   transition:
-    background var(--dur-fast) var(--ease),
+    background var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
     opacity var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
 
 .send:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground, var(--vscode-button-background, var(--accent)));
+  /* Tactile lift: the button rises a hair and casts a colored shadow. */
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.send:active:not(:disabled) {
+  transform: translateY(0) scale(0.94);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
 }
 
 .send:disabled {
   background: var(--card);
   color: var(--muted);
   opacity: 0.65;
+  box-shadow: none;
 }
 
+/* Both glyphs share one grid cell; busy morphs Send into a red Stop square. */
 .send svg {
+  grid-area: 1 / 1;
   width: 15px;
   height: 15px;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-base) var(--ease-spring);
 }
 
-.send .stop-ico,
-.send.as-stop .send-ico {
-  display: none;
+.send .send-ico {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.send .stop-ico {
+  opacity: 0;
+  transform: scale(0.45) rotate(-90deg);
 }
 
 .send.as-stop {
-  background: color-mix(in srgb, var(--bad) 82%, transparent);
+  background: color-mix(in srgb, var(--bad) 92%, #000);
   color: var(--vscode-button-foreground, #fff);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+.send.as-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 94%, #fff);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--bad) 45%, transparent);
+}
+
+.send.as-stop .send-ico {
+  opacity: 0;
+  transform: scale(0.45) rotate(90deg);
 }
 
 .send.as-stop .stop-ico {
-  display: block;
-  color: currentColor;
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send,
+  .send svg {
+    transition: none;
+  }
 }
 
 .composer .row {
@@ -2650,32 +3077,75 @@ textarea::placeholder {
 }
 
 .modes {
+  position: relative;
   display: inline-flex;
-  gap: var(--space-1);
-  padding: var(--space-1);
+  gap: 0;
+  padding: 2px;
   border: 1px solid var(--line);
   border-radius: var(--radius-full);
   background: var(--card);
+  isolation: isolate;
+}
+
+/* The glider: one pill that slides between the three equal segments. */
+.modes::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 1px 4px rgb(0 0 0 / 14%);
+  transition:
+    transform var(--dur-base) var(--ease-spring),
+    background var(--dur-base) var(--ease);
+  z-index: 0;
+}
+
+.modes:has(button[data-mode='plan'][aria-pressed='true'])::before {
+  transform: translateX(100%);
+}
+
+.modes:has(button[data-mode='run'][aria-pressed='true'])::before {
+  transform: translateX(200%);
 }
 
 .modes button {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-width: 4.5em;
   border: 0;
   background: none;
   border-radius: var(--radius-full);
-  padding: 2px 9px;
+  padding: 3px 9px;
   color: var(--muted);
   font-size: var(--fs-sm);
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 
-.modes button:hover {
-  background: color-mix(in srgb, var(--accent) 12%, var(--vscode-toolbar-hoverBackground));
+.modes button:hover:not([aria-pressed='true']) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--fg);
 }
 
 .modes button[aria-pressed='true'] {
-  background: var(--accent-soft);
+  background: transparent;
   color: var(--accent);
   font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modes::before {
+    transition: none;
+  }
 }
 
 /* Status line: one quiet row — model · tokens · step — with the context meter at the
@@ -2949,31 +3419,61 @@ body.waking #power {
   }
 }
 
-/* ==========================================================================
-.suggestion-card {
+/* Empty-state quick-start cards (emptyState.ts): icon, title, hint as a card.
+   These were commented out, so cards rendered as bare buttons; restored. */
+.empty-chat {
+  padding-top: var(--space-7);
+}
+
+.empty-title {
+  color: var(--fg);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 var(--space-3);
+}
+
+.empty-chat .suggestions {
+  margin: var(--space-5) auto var(--space-4);
+  max-width: 380px;
   text-align: left;
-  padding: var(--space-3);
-  border: 1px solid var(--line);
+}
+
+.suggestions .suggestion-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  text-align: left;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--card);
   cursor: pointer;
+  color: var(--fg);
+  transition:
+    transform var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
-.suggestion-card:hover {
+.suggestions .suggestion-card:hover {
   transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
 }
 .suggestion-icon {
+  color: var(--accent);
   font-size: var(--fs-lg);
+  line-height: 1.2;
 }
 .suggestion-title {
   font-weight: 600;
+  font-size: var(--fs-md);
 }
 .suggestion-hint {
   font-size: var(--fs-xs);
   color: var(--muted);
 }
-
-   Interactive Browser Session Canvas & Viewport (Milestone 2: PR 8)
-   ========================================================================== */
 
 .section.browser {
   border: 1px solid var(--line);
@@ -3293,6 +3793,8 @@ body.waking #power {
   .tool-pulse,
   .code-stream-dot,
   .stream-cursor,
+  .ls-skeleton,
+  .mp-skeleton,
   .msg {
     animation: none;
   }
@@ -3626,4 +4128,127 @@ body.split-view .terminal-drawer.collapsed {
   .terminal-head button {
     transition: none;
   }
+}
+
+/* === Additional UI polish === */
+.term-pill-fold > summary.term-pill-head:focus-visible,
+.tool-card-fold > summary.tool-card-head:focus-visible,
+.tools-fold > summary.tools-summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.empty-chat .empty-title {
+  animation: empty-fade 360ms var(--ease);
+}
+
+@keyframes empty-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.empty-hint code {
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.empty-hint code:hover {
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+
+/* ==========================================================================
+   #inspector — Context Cockpit: segmented token progress bar with glowing
+   borders and clean percentage badges.
+   Segments: System (cyan), Tools (emerald), Notes (amber), History (purple).
+   ========================================================================== */
+
+/* Meter track: flat card surface with a thin inner stroke and subtle depth. */
+#inspector .ci-meter,
+.ci-meter {
+  display: flex;
+  height: 10px;
+  width: 100%;
+  background: var(--card);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  box-shadow:
+    inset 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--fg) 8%, transparent);
+}
+
+/* Each segment: glowing fill, hairline separator, smooth width transitions. */
+#inspector .ci-meter i,
+.ci-meter i {
+  height: 100%;
+  border-right: 1px solid color-mix(in srgb, var(--fg) 6%, transparent);
+  transition:
+    width var(--dur-slow) var(--ease),
+    filter var(--dur-fast) var(--ease);
+}
+
+#inspector .ci-meter i:hover,
+.ci-meter i:hover {
+  filter: brightness(1.15);
+}
+
+/* System — cyan */
+#inspector .ci-m-system,
+.ci-m-system {
+  background: var(--teal);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--teal) 55%, transparent);
+}
+
+/* Tools — emerald */
+#inspector .ci-m-tools,
+.ci-m-tools {
+  background: var(--emerald);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ok) 55%, transparent);
+}
+
+/* Notes — amber */
+#inspector .ci-m-notes,
+.ci-m-notes {
+  background: var(--amber);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--warn) 55%, transparent);
+}
+
+/* History — purple */
+#inspector .ci-m-chat,
+.ci-m-chat {
+  background: var(--violet);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--violet) 55%, transparent);
+}
+
+/* Percentage badges — clean pill chips on the legend row. */
+#inspector .ci-leg-item,
+.ci-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--fg) 15%, transparent);
+  background: color-mix(in srgb, var(--fg) 6%, var(--surface));
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+  transition:
+    all var(--dur-fast) var(--ease);
+}
+
+#inspector .ci-leg-item:hover,
+.ci-leg-item:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--fg) 14%, var(--surface));
+  color: var(--fg);
+  transform: translateY(-1px);
+}
+
+#inspector .ci-dot,
+.ci-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: 0 0 8px currentColor;
 }
