@@ -57,6 +57,14 @@ export class LspClientManager {
     this.clients.clear();
   }
 
+  async closeAll(): Promise<void> {
+    return this.disposeAll();
+  }
+
+  async stopAll(): Promise<void> {
+    return this.disposeAll();
+  }
+
   get size(): number {
     return this.clients.size;
   }

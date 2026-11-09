@@ -83,6 +83,10 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           }
         }
 
+        if (resolved || request.signal?.aborted) {
+          return;
+        }
+
         // 2. In-process ESLint auto-fixer pass
         let fixedCount = 0;
         let rulesFixed: string[] = [];
@@ -97,6 +101,10 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           // Autofix is best effort
         }
 
+        if (resolved || request.signal?.aborted) {
+          return;
+        }
+
         // Persist clean code to disk if formatting or autofix modified it
         if (formatted || fixedCount > 0) {
           try {
@@ -104,6 +112,10 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           } catch {
             // Ignore disk write errors
           }
+        }
+
+        if (resolved || request.signal?.aborted) {
+          return;
         }
 
         // 3. Diagnostic verification against clean code (skipping post-edit format since it already ran)
