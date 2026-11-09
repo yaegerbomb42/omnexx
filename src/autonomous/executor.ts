@@ -163,6 +163,13 @@ export interface AgentTaskExecutorOptions {
    * unreported call is invisible to the caps).
    */
   onUsage?: DaemonUsageRecorder;
+  /**
+   * Hard per-turn timeout (ms) for a single provider call. When set, an
+   * unresponsive provider call is rejected (retryable) after this long, so a
+   * hung upstream never wedges the daemon's turn or blocks a clean shutdown.
+   * Defaults to unset (no timeout).
+   */
+  turnTimeoutMs?: number;
 }
 
 /** Everything one task's turns share: conversation, tools, and tool context. */
@@ -505,6 +512,7 @@ export class AgentTaskExecutor implements TaskExecutor {
   private readonly clock: Clock;
   private readonly logger: DaemonLogger;
   private readonly onUsage: DaemonUsageRecorder | undefined;
+  private readonly turnTimeoutMs: number;
   private readonly contexts = new Map<string, TaskAgentContext>();
 
   constructor(opts: AgentTaskExecutorOptions) {
@@ -515,6 +523,7 @@ export class AgentTaskExecutor implements TaskExecutor {
     this.clock = opts.clock ?? realClock;
     this.logger = opts.logger ?? console;
     this.onUsage = opts.onUsage;
+    this.turnTimeoutMs = opts.turnTimeoutMs ?? 0;
   }
 
   disposeTaskContext(taskId: string): void {
@@ -862,17 +871,19 @@ export class AgentTaskExecutor implements TaskExecutor {
         throw new Error(`budget refused the turn: ${pf.detail}`);
       }
       try {
-        const res = await this.provider.complete({
-          ...turnRequest(
-            { system: ctx.system, tools: ctx.specs },
-            snapshot,
-            model.id,
-            maxTokens,
-            `daemon-${taskId}`,
-          ),
-          route: model.provider,
-          signal,
-        });
+        const res = await this.withTurnTimeout(() =>
+          this.provider.complete({
+            ...turnRequest(
+              { system: ctx.system, tools: ctx.specs },
+              snapshot,
+              model.id,
+              maxTokens,
+              `daemon-${taskId}`,
+            ),
+            route: model.provider,
+            signal,
+          }),
+        );
         ctx.spentUsd += costUsd(res.usage, model.price);
         // Report the priced call to the budget ledger (via the recorder the
         // wiring layer injected); the per-task preflight above only tracks
@@ -896,6 +907,26 @@ export class AgentTaskExecutor implements TaskExecutor {
     }
     throw new ProviderError(`no provider in the chain could take the call: ${errors.join('; ')}`, {
       retryable: true,
+    });
+  }
+
+  /**
+   * Race `fn` against an optional strict per-turn timeout. On timeout the call is
+   * rejected with a retryable {@link ProviderError}, so the daemon sees a turn
+   * error and can fail over / quarantine rather than hang. Best-effort: it does
+   * not cancel the underlying request, which is bounded by the provider SDK.
+   */
+  private withTurnTimeout<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.turnTimeoutMs <= 0) return fn();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new ProviderError('daemon turn timed out', { retryable: true }));
+      }, this.turnTimeoutMs);
+      timer.unref();
+    });
+    return Promise.race([fn(), timeout]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
     });
   }
 

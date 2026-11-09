@@ -21,9 +21,11 @@ import type {
   ArchitectPlanner,
   BudgetGate,
   DaemonLogger,
+  EvolutionGate,
   TaskExecutor,
 } from '../../autonomous/daemon.js';
 import { ALL_COLLECTORS, DiscoveryOrchestrator } from '../../autonomous/discovery/index.js';
+import { runEvolutionGate } from '../../autonomous/evolution-gate.js';
 import { createTaskExecutor } from '../../autonomous/executor.js';
 import { createArchitectPlanner } from '../../autonomous/planner.js';
 import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
@@ -174,6 +176,8 @@ export interface DaemonCollaborators {
   qualityRatchet: QualityRatchet;
   budget: BudgetGate;
   governor: DaemonBudgetGovernor;
+  /** Autonomous self-validation gate (typecheck + full test suite). */
+  evolutionGate: EvolutionGate;
 }
 
 export interface BuildDaemonCollaboratorsOptions {
@@ -191,6 +195,20 @@ export interface BuildDaemonCollaboratorsOptions {
   plannerFactory?: PlannerFactory;
   executorFactory?: ExecutorFactory;
   logger?: DaemonLogger;
+}
+
+/**
+ * The evolution gate collaborator: runs the repo's full self-check
+ * (`npm run typecheck && npm test`) in the task worktree, rolling back and
+ * recording into `autonomous_improvements.md` on failure.
+ */
+function createEvolutionGate(repoRoot: string): EvolutionGate {
+  return {
+    async check(worktree, baseSha) {
+      const result = await runEvolutionGate(worktree, { repoRoot, baseSha });
+      return { ok: result.ok, diagnostics: result.diagnostics };
+    },
+  };
 }
 
 /**
@@ -262,6 +280,7 @@ export async function buildDaemonCollaborators(
     qualityRatchet,
     budget,
     governor,
+    evolutionGate: createEvolutionGate(repoRoot),
   };
 }
 
@@ -362,6 +381,7 @@ export async function daemonStart(
     worktrees: collaborators.worktrees,
     qualityRatchet: collaborators.qualityRatchet,
     budget: collaborators.budget,
+    evolutionGate: collaborators.evolutionGate,
     maxTurnsPerTask: config.autonomous.circuit_breakers.max_turns_per_task,
     idleSleepBaseMs: config.autonomous.discovery.interval_sec * 1000,
     idleSleepMaxMs: config.autonomous.discovery.max_backoff_sec * 1000,
