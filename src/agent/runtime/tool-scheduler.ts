@@ -131,7 +131,11 @@ export async function executeToolWaves(
   executor: ToolExecutor,
   options: SchedulerOptions = {},
 ): Promise<ToolResultBlock[]> {
-  const maxConcurrency = Math.max(1, options.maxConcurrency ?? 4);
+  const rawConcurrency = options.maxConcurrency;
+  const maxConcurrency =
+    typeof rawConcurrency === 'number' && Number.isFinite(rawConcurrency) && rawConcurrency > 0
+      ? Math.floor(rawConcurrency)
+      : 4;
   const orderedResults: (ToolResultBlock | undefined)[] = [];
   const signal = options.signal;
 
@@ -204,18 +208,33 @@ export async function executeToolWaves(
   }
 
   // Final invariant check: fill any missing slots with synthetic cancellation results
+  // and guarantee strict toolUseId matching with the caller's tool_use blocks.
+  const effectiveTotal = Math.max(
+    totalCalls,
+    ...Array.from(callMap.keys()).map((k) => k + 1),
+    orderedResults.length,
+  );
+
   const finalized: ToolResultBlock[] = [];
-  for (let i = 0; i < totalCalls; i++) {
+  for (let i = 0; i < effectiveTotal; i++) {
     const existing = orderedResults[i];
     const originalCall = callMap.get(i);
-    finalized.push(
-      existing ?? {
+    const targetId = originalCall?.id ?? existing?.toolUseId ?? `unknown-${String(i)}`;
+
+    if (existing && existing.type === 'tool_result') {
+      finalized.push({
+        ...existing,
+        toolUseId: targetId,
+      });
+    } else {
+      finalized.push({
         type: 'tool_result',
-        toolUseId: originalCall?.id ?? `unknown-${String(i)}`,
-        content: '[Tool execution skipped: previous tool failed or turn interrupted]',
-        isError: true,
-      },
-    );
+        toolUseId: targetId,
+        content:
+          existing?.content ?? '[Tool execution skipped: previous tool failed or turn interrupted]',
+        isError: existing?.isError ?? true,
+      });
+    }
   }
 
   return finalized;
