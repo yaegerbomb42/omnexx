@@ -122,7 +122,7 @@ const ALL_SCENARIOS = {
         id: 4,
         chunk: 'vite v6.4.5 building for production...\n✓ 455 modules transformed.\nrendering chunks...\ndist/assets/vendor-three-renderers.js  375.83 kB\ndist/assets/vendor-physics.js          82.85 kB\ndist/assets/vendor-three-math.js       70.12 kB\n✓ built in 648ms\n',
       },
-      { type: 'pillEnd', id: 4, status: 'success', elapsedMs: 648 },
+      // No pillEnd: pill 4 stays running so the glowing running state shows in the shot.
       {
         type: 'state',
         entries: [
@@ -154,7 +154,7 @@ const ALL_SCENARIOS = {
           {
             id: 6,
             kind: 'out',
-            text: '### Bundle Optimization Complete ✅\n\nAll chunks are now well under the **500 kB** threshold:\n\n| Chunk | Size | Gzip |\n| :--- | :--- | :--- |\n| `vendor-three-renderers` | **375.83 kB** | 108.4 kB |\n| `vendor-physics` (cannon-es) | **82.85 kB** | 24.1 kB |\n| `vendor-three-math` | **70.12 kB** | 20.2 kB |\n\nAll **4 smoke test suites** and `tsc --noEmit` passed with 0 errors.',
+            text: '### Bundle Optimization Complete ✅\n\nAll chunks are now well under the **500 kB** threshold:\n\n| Chunk | Size | Gzip |\n| :--- | :--- | :--- |\n| `vendor-three-renderers` | **375.83 kB** | 108.4 kB |\n| `vendor-physics` (cannon-es) | **82.85 kB** | 24.1 kB |\n| `vendor-three-math` | **70.12 kB** | 20.2 kB |\n\nAll **4 smoke test suites** and `tsc --noEmit` passed with 0 errors.\n\n```diff\n--- a/vite.config.js\n+++ b/vite.config.js\n@@ -3,6 +3,7 @@\n+import { resolve } from "node:path";\n   build: {\n+    target: "es2022",\n     rollupOptions: {\n       output: {\n         manualChunks: {\n           "vendor-three-renderers": [\n-            "three",\n```',
           },
         ],
         live: '',

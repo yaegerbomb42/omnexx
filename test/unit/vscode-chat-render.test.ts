@@ -117,6 +117,40 @@ describe('renderMarkdown', () => {
   it('handles an unclosed fence', () => {
     expect(renderMarkdown('```\nhalf')).toBe('<pre><code>half</code></pre>');
   });
+
+  it('renders a diff fence as an open file diff card with stat pills', () => {
+    const html = renderMarkdown(
+      [
+        '```diff',
+        '--- a/src/app.ts',
+        '+++ b/src/app.ts',
+        '@@ -1,3 +1,3 @@',
+        ' const a = 1;',
+        '-const b = 2;',
+        '+const b = 3;',
+        '+const c = 4;',
+        '```',
+      ].join('\n'),
+    );
+    expect(html).toContain('<details class="diff-card" open>');
+    expect(html).toContain('<span class="diff-card-file">src/app.ts</span>');
+    expect(html).toContain('<span class="diff-stat add">+2</span>');
+    expect(html).toContain('<span class="diff-stat del">-1</span>');
+    expect(html).toContain('<span class="diff-line diff-add">');
+    expect(html).toContain('<span class="diff-line diff-del">');
+    // The +++ / --- header lines are meta, never counted as adds / dels.
+    expect(html).not.toContain('+3</span>');
+    expect(html).not.toContain('-2</span>');
+  });
+
+  it('labels a diff card "Diff" without a file header and escapes the path', () => {
+    const noFile = renderMarkdown('```diff\n+new\n-old\n```');
+    expect(noFile).toContain('<span class="diff-card-file">Diff</span>');
+    expect(noFile).toContain('<span class="diff-stat add">+1</span>');
+    const evil = renderMarkdown('```diff\n+++ b/<img src=x>\n+x\n```');
+    expect(evil).toContain('&lt;img src=x&gt;');
+    expect(evil).not.toContain('<img');
+  });
 });
 
 describe('looksLikePath', () => {

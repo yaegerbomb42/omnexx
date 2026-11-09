@@ -53,7 +53,7 @@ function sliderHtml(s: Slider, l: AgentLevels, m: AgentMeta): string {
   const pct = Math.round((pos / steps(s.id, m)) * 100);
   return `<div class="agent-row${s.prominent ? ' prominent' : ''}">
   <div class="agent-row-head"><label for="agent-${s.id}">${s.name}</label>
-  <span class="agent-meaning" data-agent-meaning="${s.id}">${escapeHtml(meaning(s.id, l, m))}</span></div>
+  <span class="agent-meaning" data-agent-meaning="${s.id}" title="${escapeHtml(meaning(s.id, l, m))}">${escapeHtml(meaning(s.id, l, m))}</span></div>
   <input id="agent-${s.id}" type="range" min="1" max="${String(steps(s.id, m))}" step="1" value="${String(pos)}" style="--p:${String(pct)}%" data-agent-slider="${s.id}" aria-valuetext="${escapeHtml(meaning(s.id, l, m))}">
   <span class="agent-hint">${escapeHtml(s.hint)}</span>
 </div>`;

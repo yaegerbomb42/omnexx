@@ -538,5 +538,8 @@
     "build": "node build.mjs",
     "package": "node build.mjs && npx @vscode/vsce package --no-dependencies",
     "preview:capture": "node scripts/capture-ui.mjs"
+  },
+  "devDependencies": {
+    "puppeteer": "^25.16.0"
   }
 }

@@ -814,9 +814,9 @@ function placeholderFor(s: State): string {
 
 function drawControls(s: State): void {
   const modelBtn = el('model', HTMLButtonElement);
-  modelBtn.textContent = s.model
-    ? `${s.model}${s.routing ? ` · ${s.routing}` : ''}`
-    : 'Pick a model';
+  /* The button shows the model only: the routing mode ("Fallback on quota")
+     lives in the title tooltip, where it does not eat the button's width. */
+  modelBtn.textContent = s.model ?? 'Pick a model';
   const spent = s.usage ? formatUsd(s.usage.usd) : null;
   modelBtn.title = s.model
     ? `Model: ${s.model}${s.routing ? ` · using your ranked list as ${s.routing}` : ''}${spent ? ` · session spend ${spent}` : ''}. Click to see your models in Settings.`
@@ -995,7 +995,10 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
     const daemonBtn = document.getElementById('status-daemon');
     if (daemonBtn) {
       const running = m.running === true;
-      daemonBtn.textContent = running ? '⚡ 24/7 On' : '⚡ 24/7 Off';
+      // The label is its own span so the bolt SVG survives the update.
+      const label = daemonBtn.querySelector<HTMLElement>('#status-daemon-label');
+      if (label) label.textContent = running ? '24/7 On' : '24/7 Off';
+      else daemonBtn.textContent = running ? '⚡ 24/7 On' : '⚡ 24/7 Off';
       daemonBtn.classList.toggle('on', running);
       daemonBtn.title = running
         ? 'Omnexx 24/7 Autonomous Daemon is active. Click to stop.'

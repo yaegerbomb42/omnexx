@@ -29,6 +29,11 @@ export default tseslint.config(
       // Plain-JS webview asset (terminal drawer controller): not part of any
       // tsconfig, so the project service cannot type-check it — like build.mjs.
       'vscode/media/terminal.js',
+      // Visual-testing harness: the preview fixtures and the headless capture
+      // runner are plain JS dev tooling, not part of any tsconfig — same as
+      // build.mjs above. They are still prettier-formatted (see format:check).
+      'vscode/preview/**',
+      'vscode/scripts/capture-ui.mjs',
       'scripts/copy-kernel-data.mjs',
       'bench/venv*/**',
       'src/.*/**',

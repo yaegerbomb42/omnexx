@@ -319,6 +319,8 @@ Execution Posture pill, cockpit telemetry, swarm crew cards
   justify-content: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 0;
   border-radius: var(--radius-full);
   padding: 4px 6px;
@@ -381,6 +383,36 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   margin: 2px 2px 0;
   font-size: var(--fs-xs);
   color: var(--muted);
+}
+
+/* In chat the posture/domain selectors share one compact pill row (UI_OVERHAUL §5):
+   the captions and the "Work mode" label live only in the buttons' titles
+   and in Settings — the header keeps a single row so the conversation starts
+   higher. On a narrow panel the row wraps to two; a squeezed segment
+   truncates instead of spilling (see the ellipsis on .posture-pill button). */
+#posture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--pad-x);
+}
+
+#posture .posture-note,
+#posture .posture-caption,
+#posture .domain-head {
+  display: none;
+}
+
+#posture [data-posture-slot] {
+  flex: 3 1 200px;
+  min-width: 0;
+}
+
+#posture [data-domain-slot] {
+  flex: 2 1 140px;
+  min-width: 0;
+  margin-top: 0;
 }
 
 /* Work Domain selector: the posture pill's neutral sibling — a label row, the same
@@ -631,7 +663,14 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   flex-direction: column;
   border-radius: var(--radius-lg);
   border: 1px solid var(--line);
-  background: var(--vscode-editorWidget-background, var(--surface));
+  /* Slightly translucent over a blur so the popover reads as floating glass
+     above the conversation, not another flat card. */
+  background: color-mix(
+    in srgb,
+    var(--vscode-editorWidget-background, var(--surface)) 94%,
+    transparent
+  );
+  backdrop-filter: blur(8px);
   box-shadow: var(--shadow-md);
   overflow: hidden;
 }
@@ -1329,6 +1368,7 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
 .msg.user .who {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
   justify-content: space-between;
   font-size: var(--fs-xs);
   color: var(--muted);
@@ -1353,8 +1393,13 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
 .msg.assistant {
   position: relative;
   line-height: 1.6;
-  padding: 2px 2px 2px 10px;
-  /* Minimal custom design: soft vertical guide on assistant replies */
+  /* A sleek card, not a bare column: a soft border and radius over a faint
+     tint, keeping the accent guide on the left edge. */
+  margin: 2px 0;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
@@ -1541,6 +1586,55 @@ pre[data-streaming='true'] {
   font-weight: 600;
 }
 
+/* File diff card: a fenced diff/patch block as one collapsible card. The
+   header names the file and carries the +/− stat pills; the body keeps the
+   existing diff-line tinting, flush against the card (no double border). */
+.diff-card {
+  margin: var(--space-2) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.diff-card > summary.diff-card-head {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-xs);
+  user-select: none;
+}
+
+.diff-card > summary.diff-card-head::-webkit-details-marker {
+  display: none;
+}
+
+.diff-card[open] > summary .chev {
+  transform: rotate(45deg) translateY(-2px);
+}
+
+.diff-card-file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg);
+}
+
+.diff-card pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+}
+
 code {
   font-family: var(--mono);
   font-size: 0.92em;
@@ -1661,11 +1755,30 @@ details.msg.think[open] .think-summary-text {
   margin-top: var(--space-3);
   padding-top: var(--space-3);
   border-top: 1px solid color-mix(in srgb, var(--violet) 20%, var(--line));
-  font-family: var(--vscode-font-family);
+  /* The model's inner monologue reads in monospace — it is a transcript of
+     thought, not prose. */
+  font-family: var(--mono);
   font-style: normal;
   color: var(--fg);
   max-height: 260px;
   overflow-y: auto;
+}
+
+/* Opening the accordion fades the body in with a 4px rise (motion rules). */
+details.msg.think[open] .think-body {
+  animation: think-in var(--dur-base) var(--ease);
+}
+
+@keyframes think-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 details.msg.think > summary::after {
@@ -1761,6 +1874,7 @@ details.msg.think[open] > summary::after {
 .tool.is-live {
   background: color-mix(in srgb, var(--accent) 10%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--fg);
 }
 
@@ -1873,6 +1987,7 @@ details.msg.think[open] > summary::after {
 
 .msg.tool-card.is-active {
   border-color: color-mix(in srgb, var(--omnexx-accent) 35%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--omnexx-accent) 20%, transparent);
 }
 
 .tool-card-fold > summary.tool-card-head {
@@ -1963,6 +2078,9 @@ details.msg.think[open] > summary::after {
 
 .term-pill-status {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: var(--fs-xs);
   padding: 1px var(--space-2);
   border-radius: var(--radius-full);
@@ -1973,14 +2091,61 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--ox-accent) 16%, transparent);
 }
 
+/* Active pills pulse: a live dot breathes while the command runs; completed
+   pills get a crisp check / cross so the outcome reads at a glance. */
+.term-pill-status.is-running::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ox-accent);
+  animation: pill-pulse 1.2s var(--ease-soft) infinite;
+}
+
+@keyframes pill-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ox-accent) 45%, transparent);
+  }
+
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+/* The running pill glows, not just its badge: a soft accent wash + ring on
+   the whole header row so a live command reads at a glance. The padding
+   gives the wash room; the negative margin keeps the row aligned. */
+.term-pill:has(.term-pill-status.is-running) .term-pill-head {
+  background: color-mix(in srgb, var(--ox-accent) 8%, transparent);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--ox-accent) 30%, transparent),
+    0 0 12px color-mix(in srgb, var(--ox-accent) 22%, transparent);
+  padding: 2px var(--space-2);
+  margin: 0 calc(var(--space-2) * -1);
+}
+
 .term-pill-status.is-success {
   color: var(--ok);
   background: color-mix(in srgb, var(--ok) 16%, transparent);
 }
 
+.term-pill-status.is-success::before {
+  content: '✓';
+  font-weight: 700;
+}
+
 .term-pill-status.is-error {
   color: var(--bad);
   background: color-mix(in srgb, var(--bad) 16%, transparent);
+}
+
+.term-pill-status.is-error::before {
+  content: '✗';
+  font-weight: 700;
 }
 
 .term-pill-head .tool-elapsed {
@@ -1996,7 +2161,9 @@ details.msg.think[open] > summary::after {
 }
 
 .term-pill-term {
-  height: 220px;
+  /* Tall enough for a short command's output (~8 rows); the old 220px left a
+     big empty black slab under two lines of output. Long output scrolls. */
+  height: 132px;
   max-height: 40vh;
   overflow: hidden;
   background: var(--ox-bg);
@@ -2025,6 +2192,7 @@ details.msg.think[open] > summary::after {
 .working.cockpit-hud {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-4);
   padding: 5px 8px;
   border-radius: var(--radius-md);
@@ -2094,6 +2262,12 @@ details.msg.think[open] > summary::after {
 .working-copy {
   font-size: var(--fs-sm);
   color: var(--muted);
+  /* The HUD is one line: the copy truncates instead of forcing the row (and
+     its pill) past the panel edge in split view. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .working.cockpit-hud.is-thinking .working-copy {
   color: var(--violet);
@@ -2161,6 +2335,30 @@ details.msg.think[open] > summary::after {
 .suggestions button:hover {
   background: var(--vscode-list-hoverBackground);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+}
+
+/* Suggestion cards: icon on top, title and hint stacked — the title keeps the
+   accent, the hint drops to muted so the two lines read as a pair. */
+.suggestion-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.suggestion-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.suggestion-title {
+  font-weight: 600;
+}
+
+.suggestion-hint {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
 }
 
 .banner,
@@ -2248,6 +2446,13 @@ details.msg.think[open] > summary::after {
   color: var(--muted);
 }
 
+/* The `/run <goal>` pill must read against its code-block background: muted
+   text on near-black is unreadable, so the code chip takes the foreground. */
+.empty-hint code {
+  color: var(--fg);
+  border: 1px solid var(--line);
+}
+
 /* Composer: the input is one flat card — borderless textarea inside, a filled
    round send button, and the focus ring on the card, not the textarea. */
 /* Floating bottom composer dock: an inset card on the panel surface — model
@@ -2281,7 +2486,16 @@ details.msg.think[open] > summary::after {
 
 .input-wrap:focus-within {
   border-color: var(--vscode-focusBorder, var(--accent));
-  box-shadow: 0 0 0 1px var(--vscode-focusBorder, var(--accent));
+  box-shadow: var(--ring);
+}
+
+/* The dock itself lights up while the input has focus — a soft glow around
+   the whole composer, not just the textarea. */
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow:
+    var(--shadow-lg),
+    0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 textarea {
@@ -2414,9 +2628,11 @@ textarea::placeholder {
 .statusline {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
   min-width: 0;
-  padding: 2px var(--space-1) 0;
+  padding: var(--space-1) var(--space-1) 0;
   color: var(--muted);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
@@ -2426,12 +2642,24 @@ textarea::placeholder {
   opacity: 0.6;
 }
 
+/* Inline status icons are clean 12px SVGs (same 16-grid as the tool icons),
+   never emoji: they inherit the item color, including the daemon's on-state. */
+.statusline .status-ico {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  display: inline-block;
+}
+
 .statusline .status-item {
   white-space: nowrap;
 }
 
 .status-model {
-  min-width: 0;
+  /* The model is the picker's anchor: it grows first and never collapses to
+     a couple of characters — the other items wrap instead of squeezing it. */
+  flex: 1 1 auto;
+  min-width: 110px;
   max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2456,6 +2684,9 @@ textarea::placeholder {
 }
 
 .status-item.as-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   border: 0;
   background: none;
   padding: 0;
@@ -3008,6 +3239,11 @@ body.waking #power {
   .code-stream-dot,
   .stream-cursor,
   .msg {
+    animation: none;
+  }
+
+  details.msg.think[open] .think-body,
+  .term-pill-status.is-running::before {
     animation: none;
   }
 

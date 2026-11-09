@@ -184,6 +184,37 @@ function renderDiffLines(lines: readonly string[]): string {
     .join('\n');
 }
 
+/** The file a unified diff touches, from its `+++` (or `---`) header line. */
+function diffCardFile(lines: readonly string[]): string | undefined {
+  for (const re of [/^\+\+\+\s+(?:b\/)?(.+?)\s*$/, /^---\s+(?:a\/)?(.+?)\s*$/]) {
+    for (const raw of lines) {
+      const hit = re.exec(raw)?.[1]?.split('\t')[0]?.trim();
+      if (hit !== undefined && hit !== '') return hit;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * A fenced diff/patch block as a collapsible file diff card: the header names
+ * the file and carries the +/− stat pills; the body keeps the existing
+ * diff-line tinting. Open by default — collapsing is the reader's choice,
+ * never the default — and deliberately stateless (no disclosure id): the
+ * markdown renderer re-renders on every draw, so a tracked open state would
+ * need chat.ts wiring for a card whose content is already visible.
+ */
+function diffCardHtml(lines: readonly string[], lang: string): string {
+  const file = diffCardFile(lines);
+  const adds = lines.filter((raw) => raw.startsWith('+') && !raw.startsWith('+++')).length;
+  const dels = lines.filter((raw) => raw.startsWith('-') && !raw.startsWith('---')).length;
+  const stats = [
+    adds > 0 ? `<span class="diff-stat add">+${String(adds)}</span>` : '',
+    dels > 0 ? `<span class="diff-stat del">-${String(dels)}</span>` : '',
+  ].join('');
+  const label = file !== undefined ? escapeHtml(file) : 'Diff';
+  return `<details class="diff-card" open><summary class="diff-card-head"><span class="chev" aria-hidden="true"></span><span class="diff-card-file">${label}</span><span class="diff-stat-group">${stats}</span></summary><pre data-lang="${lang}"><code>${renderDiffLines(lines)}</code></pre></details>`;
+}
+
 function fenceBlock(lines: readonly string[], start: number): Parsed {
   const lang = (lines[start] ?? '').trimStart().slice(3).trim().toLowerCase();
   let i = start + 1;
@@ -193,7 +224,7 @@ function fenceBlock(lines: readonly string[], start: number): Parsed {
   const attr = validLang ? ` data-lang="${validLang}"` : '';
   if (validLang === 'diff' || validLang === 'patch') {
     return {
-      html: `<pre${attr}><code>${renderDiffLines(body)}</code></pre>`,
+      html: diffCardHtml(body, validLang),
       next: i + 1,
     };
   }

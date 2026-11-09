@@ -127,12 +127,23 @@ function draw(): void {
   const clear$ = root().querySelector('[data-mp-clear]');
   if (clear$) clear$.toggleAttribute('hidden', !query);
   root().querySelector('.mp-item.active')?.scrollIntoView({ block: 'nearest' });
+  /* Placement tracks the real height: the list changes as models arrive and
+     as groups fold, so place() runs after every draw, not just on open. */
+  place();
 }
 
 function place(): void {
   const el = root();
   const r = anchor?.getBoundingClientRect();
-  el.style.top = `${String(Math.round((r?.bottom ?? 40) + 6))}px`;
+  const below = (r?.bottom ?? 40) + 6;
+  const height = Math.min(el.offsetHeight || 320, Math.min(window.innerHeight * 0.6, 460));
+  /* The anchor sits in the bottom statusline: when the list would run past
+     the viewport, open upward from the anchor instead of clipping. */
+  if (below + height > window.innerHeight && (r?.top ?? 0) - 6 - height > 0) {
+    el.style.top = `${String(Math.round((r?.top ?? 0) - 6 - height))}px`;
+  } else {
+    el.style.top = `${String(Math.round(below))}px`;
+  }
 }
 
 export function isOpen(): boolean {
@@ -154,7 +165,6 @@ export function open(from: HTMLElement, p: Post, pick?: (ref: string) => void): 
   el.hidden = false;
   el.innerHTML =
     '<div class="mp-search"><span class="mp-search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span><input id="mp-input" type="text" placeholder="Search models…" aria-label="Search models" spellcheck="false" autocomplete="off"><button type="button" class="mp-clear" data-mp-clear aria-label="Clear search" hidden>×</button></div><ul class="mp-list" role="listbox"></ul><div class="mp-foot"></div>';
-  place();
   draw();
   document.getElementById('mp-input')?.focus();
   p({ type: 'models' });
