@@ -647,9 +647,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   <div id="statusline" class="statusline" role="status" aria-label="Session status">
     <button id="power" class="power" title="Power on: wake omnexx" aria-label="Power omnexx on or off" aria-pressed="false"><img src="${logo.toString()}" alt=""></button>
     <span class="sep" aria-hidden="true">·</span>
-    <button id="model" class="status-model" data-action="settingsModels" title="Chat model: click to see your models in Settings">Pick a model</button>
+    <button id="model" class="status-model" data-action="settingsModels" title="Chat model: click to see your models in Settings"><svg class="status-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="2"/><path d="M6 1.6v1.6M10 1.6v1.6M6 12.8v1.6M10 12.8v1.6M1.6 6h1.6M1.6 10h1.6M12.8 6h1.6M12.8 10h1.6"/></svg><span id="model-label">Pick a model</span></button>
     <span class="sep" aria-hidden="true">·</span>
-    <span id="status-tokens" class="status-item" title="Tokens used this session">0 tok</span>
+    <span id="status-tokens" class="status-item" title="Tokens used this session"><svg class="status-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4.2" rx="4.6" ry="1.8"/><path d="M3.4 4.2v3.2c0 1 2.06 1.8 4.6 1.8s4.6-.8 4.6-1.8V4.2M3.4 7.4v3.2c0 1 2.06 1.8 4.6 1.8s4.6-.8 4.6-1.8V7.4"/></svg><span id="status-tokens-label">0 tok</span></span>
     <span class="sep" aria-hidden="true">·</span>
     <span id="status-step" class="status-item">idle</span>
     <span class="grow"></span>
@@ -667,7 +667,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   <form id="composer-form" class="input-deck" autocomplete="off">
     <textarea id="input" rows="1" aria-label="Message omnexx"></textarea>
     <span class="key-hint" aria-hidden="true">Enter ↵ · ⇧↵ newline</span>
-    <button id="send-btn" class="send" type="button" title="Send (Enter)" aria-label="Send"><svg class="stop-ico" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg><svg class="send-ico" viewBox="0 0 16 16"><path d="M2 8l11-5-3.5 11-2.2-4.3z M7.3 9.7 13 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+    <button id="send-btn" class="send" type="button" title="Send (Enter)" aria-label="Send"><svg class="stop-ico" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="2" fill="currentColor"/></svg><svg class="send-ico" viewBox="0 0 16 16"><path d="M2 8l11-5-3.5 11-2.2-4.3z M7.3 9.7 13 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
   </form>
   <div class="row">
     <div class="modes" role="group" aria-label="Mode">
