@@ -206,7 +206,11 @@ describe('chat footer: one status line, one Stop button', () => {
     expect(html).toContain('id="stat-cache"');
     expect(html).not.toContain('id="pause"');
     expect(html).not.toContain('stat-cache-pill');
-    expect(html).not.toContain('ctx-fill');
-    expect(html).not.toContain('ctx-text');
+    // The context meter lives inside the single status-ctx button (one
+    // statusline item, not a scattered chip): main's token-meter redesign
+    // replaced the plain "ctx —" button with a fill + value span pair.
+    expect(html).toContain('id="ctx-fill"');
+    expect(html).toContain('id="ctx-val"');
+    expect(html).toContain('token-meter');
   });
 });
