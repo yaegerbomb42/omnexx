@@ -1726,7 +1726,8 @@ details.msg.think[open] > summary::after {
 }
 
 /* Frontier Tool Execution Cluster & Minimal Custom Pills */
-.tools-cluster {
+.tools-cluster,
+.tool-cluster {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1784,7 +1785,8 @@ details.msg.think[open] > summary::after {
   gap: 3px;
 }
 
-.tool {
+.tool,
+.act {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -1816,9 +1818,9 @@ details.msg.think[open] > summary::after {
   color: var(--muted);
 }
 
-/* One accent: tool kinds differ by their label text, not by color. Only the live item
-   gets the accent; the rest stay neutral so the feed reads as one calm list. */
-.tool-badge {
+/* Tool verbs: distinct semantic chip colors. */
+.tool-badge,
+.act .tool-badge {
   flex: none;
   font-size: var(--fs-xs);
   font-weight: 700;
@@ -1828,6 +1830,13 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--fg);
 }
+
+.tool-badge.k-read { color: var(--omnexx-accent-cyan, #06b6d4); background: color-mix(in srgb, var(--omnexx-accent-cyan, #06b6d4) 16%, transparent); }
+.tool-badge.k-edit { color: var(--violet); background: color-mix(in srgb, var(--violet) 16%, transparent); }
+.tool-badge.k-run { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 16%, transparent); }
+.tool-badge.k-test { color: var(--emerald); background: color-mix(in srgb, var(--emerald) 18%, transparent); }
+.tool-badge.k-diff { color: var(--amber); background: color-mix(in srgb, var(--amber) 16%, transparent); }
+.tool-badge.k-search { color: var(--teal); background: color-mix(in srgb, var(--teal) 16%, transparent); }
 
 .tool .tool-ico {
   background: none !important;
@@ -1967,8 +1976,14 @@ details.msg.think[open] > summary::after {
 /* Terminal pill: an interactive xterm accordion inside a bash tool line.
    The terminal is output-only (the chat server owns the tool process); the
    pill replays the narrated command + failure lines the server sends. */
-.term-pill {
+.term-pill,
+.act {
   list-style: none;
+  font-family: var(--vscode-editor-font-family, monospace);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 2px var(--space-2);
+  background: color-mix(in srgb, var(--fg) 2%, transparent);
 }
 
 .term-pill-fold > summary.term-pill-head {
@@ -2006,6 +2021,8 @@ details.msg.think[open] > summary::after {
 
 .term-pill-prompt {
   color: var(--ox-accent);
+  font-weight: 700;
+  margin-right: var(--space-1);
 }
 
 .term-pill-status {
@@ -2019,19 +2036,33 @@ details.msg.think[open] > summary::after {
 }
 
 .term-pill-status.is-running {
-  color: var(--ox-accent);
-  background: color-mix(in srgb, var(--ox-accent) 16%, transparent);
+  color: var(--emerald);
+  background: color-mix(in srgb, var(--emerald) 16%, transparent);
 }
 
-/* Active pills pulse: a live dot breathes while the command runs; completed
-   pills get a crisp check / cross so the outcome reads at a glance. */
+/* Pulsating emerald/teal dot while running. */
 .term-pill-status.is-running::before {
   content: '';
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--ox-accent);
+  background: var(--teal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
   animation: pill-pulse 1.2s var(--ease-soft) infinite;
+}
+
+@keyframes pill-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.85);
+    box-shadow: 0 0 0 5px transparent;
+  }
 }
 
 @keyframes pill-pulse {
@@ -2065,6 +2096,7 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--ok) 16%, transparent);
 }
 
+/* Clean checkmark when finished. */
 .term-pill-status.is-success::before {
   content: '✓';
   font-weight: 700;
@@ -2075,9 +2107,13 @@ details.msg.think[open] > summary::after {
   background: color-mix(in srgb, var(--bad) 16%, transparent);
 }
 
+/* Red dot on error. */
 .term-pill-status.is-error::before {
-  content: '✗';
-  font-weight: 700;
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bad);
 }
 
 .term-pill-head .tool-elapsed {
@@ -2085,7 +2121,11 @@ details.msg.think[open] > summary::after {
   font-family: var(--mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--omnexx-accent);
+  color: var(--muted);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
 }
 
 .term-pill-body {

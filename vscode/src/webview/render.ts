@@ -517,7 +517,7 @@ export function termPillItemHtml(
     status === 'running' && view?.startedAt !== undefined
       ? `<span class="tool-elapsed" data-started-at="${String(view.startedAt)}" title="Execution time">0ms</span>`
       : `<span class="tool-elapsed" title="Execution time">${view?.endedMs !== undefined ? escapeHtml(formatElapsedMs(view.endedMs)) : '—'}</span>`;
-  return `<li class="tool k-run term-pill" data-pill-id="${String(pillId)}"><details class="term-pill-fold" data-disclosure-id="pill-${String(pillId)}"${open ? ' open' : ''}><summary class="term-pill-head"><span class="chev" aria-hidden="true"></span><span class="term-pill-cmd"><span class="term-pill-prompt" aria-hidden="true">▶</span> bash: ${cmdHtml}</span><span class="term-pill-status is-${status}">${statusLabel}</span>${elapsed}</summary><div class="term-pill-body"><div class="term-pill-term" data-pill-term="${String(pillId)}"></div></div></details></li>`;
+  return `<li class="tool k-run term-pill" data-pill-id="${String(pillId)}"><details class="term-pill-fold" data-disclosure-id="pill-${String(pillId)}"${open ? ' open' : ''}><summary class="term-pill-head"><span class="chev" aria-hidden="true"></span><span class="term-pill-cmd"><span class="term-pill-prompt" aria-hidden="true">$</span> ${cmdHtml}</span><span class="term-pill-status is-${status}">${statusLabel}</span>${elapsed}</summary><div class="term-pill-body"><div class="term-pill-term" data-pill-term="${String(pillId)}"></div></div></details></li>`;
 }
 
 /**
