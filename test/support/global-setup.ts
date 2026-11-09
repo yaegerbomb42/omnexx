@@ -21,8 +21,8 @@ export default async function setup(): Promise<() => Promise<void>> {
     // bundling it crashes the entry at import time (every CLI invocation
     // through the entry fails, including `run --detach`). Left external, Node
     // resolves it from the repo's node_modules at runtime, which works.
-    // (`node:sqlite` is external for the same class of reason.)
-    external: ['node:sqlite', 'typescript'],
+    // (`node:sqlite` and `eslint` are external for the same class of reason.)
+    external: ['node:sqlite', 'typescript', 'eslint'],
     plugins: [
       {
         name: 'mock-react-devtools',

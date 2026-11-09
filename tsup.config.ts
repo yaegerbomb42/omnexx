@@ -21,7 +21,7 @@ export default defineConfig({
   // 'Dynamic require of "fs" is not supported'. NOTE: typescript is currently a
   // devDependency, so the published package would not ship it — it must move to
   // `dependencies` before release for `daemon start` to work when installed.
-  external: ['node:sqlite', 'typescript'],
+  external: ['node:sqlite', 'typescript', 'eslint'],
   // tsup strips the `node:` prefix from every builtin import by default
   // (nodeProtocolPlugin), which turns `import('node:sqlite')` into the unresolvable
   // `import('sqlite')` in the built CLI. Node 22+ resolves `node:` specifiers
