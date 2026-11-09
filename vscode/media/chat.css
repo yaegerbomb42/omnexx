@@ -1902,94 +1902,120 @@ table tbody tr:hover td {
   user-select: none;
 }
 
-/* Thinking Accordion (`<think>`) */
+/* Thinking Accordion (`}`) */
+ * Translucent glass card with a hairline border. The accordion opens while
+ * reasoning streams and collapses by default once thinking completes, keeping
+ * the assistant's answer in focus — the summary pill stays visible either way.
+ */
+
+/* Glass card: hairline border, tinted translucent surface, soft shadow. */
 .msg.think {
-  font-size: var(--fs-xs);
-  line-height: 1.45;
-  color: var(--muted);
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--violet) 20%, transparent);
+  position: relative;
+  margin: var(--space-4) 0;
+  border: 1px solid var(--line);
   border-left: 2px solid var(--violet);
-  background: color-mix(in srgb, var(--violet) 3.5%, var(--surface));
-  box-shadow: inset 3px 0 14px -10px color-mix(in srgb, var(--violet) 42%, transparent);
-  padding: 7px 10px;
-  white-space: pre-wrap;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--violet) 6%, var(--surface));
+  box-shadow: var(--shadow-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--fg);
   transition:
     border-color var(--dur-base) var(--ease),
-    box-shadow var(--dur-base) var(--ease),
-    background var(--dur-base) var(--ease);
+    background var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
+  /* Lets ::details-content interpolate height from 0 → auto (spring open). */
+  interpolate-size: allow-keyframes;
 }
 
 .msg.think.is-streaming {
-  border-color: color-mix(in srgb, var(--violet) 38%, transparent);
-  border-left-color: var(--violet);
-  background: color-mix(in srgb, var(--violet) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--violet) 28%, var(--line));
+  background: color-mix(in srgb, var(--violet) 10%, var(--surface));
   box-shadow:
-    inset 3px 0 16px -8px color-mix(in srgb, var(--violet) 55%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--violet) 10%, transparent);
+    var(--shadow-sm),
+    0 0 0 1px color-mix(in srgb, var(--violet) 14%, transparent);
 }
 
-details.msg.think > summary.think-summary,
+/* Compact single-thought line: flat, always expanded, no toggle. */
+.msg.think.compact {
+  border: 0;
+  border-left: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  margin: var(--space-2) 0;
+}
 .msg.think.compact .think-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px var(--space-4);
+  cursor: default;
+}
+.msg.think.compact .think-content {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* Summary row: icon · state · label · badge · chevron. */
+details.msg.think > summary.think-summary {
   cursor: pointer;
   list-style: none;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   user-select: none;
-  white-space: nowrap;
-  overflow: hidden;
-  min-height: 22px;
 }
 
-.msg.think.compact .think-summary {
-  cursor: default;
-}
-
-details.msg.think > summary.think-summary::-webkit-details-marker,
-details.msg.think > summary::-webkit-details-marker {
+details.msg.think > summary.think-summary::-webkit-details-marker {
   display: none;
 }
 
 .think-header {
-  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
 }
 
 .think-header svg {
   flex: none;
+  width: 12px;
+  height: 12px;
   color: var(--violet);
   opacity: 0.92;
   transition:
-    color var(--dur-base) var(--ease),
-    filter var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease);
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
 }
 
-.msg.think.is-streaming .think-header svg {
-  color: var(--violet);
-  opacity: 1;
-  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--violet) 55%, transparent));
-}
-
+/* Gentle ambient pulse while reasoning streams. */
 .think-live-dot {
-  display: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex: none;
   border-radius: 50%;
   background: var(--violet);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 45%, transparent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 55%, transparent);
+  animation: think-dot-pulse 1.5s var(--ease-soft) infinite;
 }
 
-.msg.think.is-streaming .think-live-dot {
-  display: inline-block;
-  animation: think-dot-pulse 1.35s var(--ease-soft) infinite;
+/* Quiet check badge once reasoning completes. */
+.think-complete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ok);
+}
+.think-complete svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 1.7;
+  opacity: 0.9;
 }
 
 @keyframes think-dot-pulse {
@@ -1997,112 +2023,131 @@ details.msg.think > summary::-webkit-details-marker {
   100% {
     opacity: 1;
     transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 40%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 50%, transparent);
   }
   50% {
-    opacity: 0.72;
-    transform: scale(0.92);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 0%, transparent);
+    opacity: 0.8;
+    transform: scale(1.05);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--violet) 30%, transparent);
   }
 }
 
 .think-title {
-  color: color-mix(in srgb, var(--fg) 88%, var(--violet));
-  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--fg) 85%, var(--muted));
+  font-size: 0.96em;
+  letter-spacing: 0.02em;
 }
 
-.think-token-chip,
 .think-badge {
   flex: none;
   display: inline-flex;
   align-items: center;
   font-family: var(--mono);
-  font-size: calc(var(--fs-xs) * 0.96);
+  font-size: calc(var(--fs-xs) * 0.95);
   font-weight: 500;
   line-height: 1.4;
   padding: 1px 7px;
   border-radius: var(--radius-full);
-  border: 1px solid color-mix(in srgb, var(--violet) 22%, transparent);
-  background: color-mix(in srgb, var(--violet) 10%, var(--surface));
-  color: color-mix(in srgb, var(--violet) 82%, var(--fg));
+  border: 1px solid color-mix(in srgb, var(--violet) 20%, transparent);
+  background: color-mix(in srgb, var(--violet) 8%, var(--surface));
+  color: color-mix(in srgb, var(--violet) 75%, var(--fg));
   white-space: nowrap;
 }
 
 .think-summary-text {
   flex: 1;
   min-width: 0;
-  color: var(--muted);
-  font-style: italic;
-  font-size: 0.98em;
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+  font-size: 0.92em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.88;
-  transition: opacity var(--dur-base) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 details.msg.think[open] .think-summary-text {
   display: none;
 }
 
-.think-body {
+/* Chevron: crisp rotation on open/close. */
+details.msg.think > summary.think-summary::after,
+details.msg.think > summary::after {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-left: auto;
+  border-right: 2px solid color-mix(in srgb, var(--muted) 55%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--muted) 55%, transparent);
+  transform: rotate(45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+details.msg.think[open] > summary.think-summary::after,
+details.msg.think[open] > summary::after {
+  transform: rotate(-135deg);
+}
+
+/* Spring-accordion expansion: the thought body unfolds on open. */
+details.msg.think::details-content {
+  overflow: hidden;
+  animation: think-unfold var(--dur-base) var(--ease-spring);
+}
+
+@keyframes think-unfold {
+  from {
+    height: 0;
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    height: auto;
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Thought body: dimmed mono transcript with a minimal scrollbar. */
+.think-content {
   margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid color-mix(in srgb, var(--violet) 18%, var(--line));
-  font-family: var(--vscode-editor-font-family, var(--mono));
-  font-style: italic;
-  font-size: 0.96em;
-  line-height: 1.55;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--violet) 15%, var(--line));
+  font-family: var(--mono);
+  font-style: normal;
+  font-size: 0.94em;
+  line-height: 1.5;
   color: var(--muted);
   max-height: 260px;
   overflow-y: auto;
   overflow-x: hidden;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  opacity: 0.94;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
 }
 
-details.msg.think[open] .think-body {
-  animation: think-reveal var(--dur-base) var(--ease);
-}
-
-@keyframes think-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
-  to {
-    opacity: 0.94;
-    transform: translateY(0);
-  }
-}
-
-
-details.msg.think > summary.think-summary::after,
-details.msg.think > summary::after {
-  content: '';
-  flex: none;
+.think-content::-webkit-scrollbar {
   width: 6px;
   height: 6px;
-  margin-left: auto;
-  border-right: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
-  border-bottom: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
-  transform: rotate(45deg) translateY(-1px);
-  opacity: 0.85;
-  transition:
-    transform var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease),
-    border-color var(--dur-base) var(--ease);
 }
 
-details.msg.think[open] > summary.think-summary::after,
-details.msg.think[open] > summary::after {
-  transform: rotate(-135deg) translateY(-1px);
-  opacity: 1;
+.think-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.think-content::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: 3px;
+}
+
+.think-content::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg) 30%, transparent);
 }
 
 .msg.think:hover {
-  border-color: color-mix(in srgb, var(--violet) 28%, transparent);
+  border-color: color-mix(in srgb, var(--violet) 35%, var(--line));
+  border-left-color: var(--violet);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2114,7 +2159,12 @@ details.msg.think[open] > summary::after {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  details.msg.think::details-content {
+    animation: none;
+  }
 }
+
 
 /* Frontier Tool Execution Cluster & Minimal Custom Pills */
 .tools-cluster,
@@ -2125,24 +2175,50 @@ details.msg.think[open] > summary::after {
   margin: 3px 0;
 }
 
+.tools-fold {
+  margin: 2px 0;
+}
+
 .tools-fold > summary.tools-summary {
   list-style: none;
   cursor: pointer;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 3px 8px;
+  gap: var(--space-3);
+  padding: 6px 10px;
   font-size: var(--fs-xs);
   color: var(--muted);
   user-select: none;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--fg) 3.5%, transparent);
-  border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
-  transition: all var(--dur-fast) var(--ease);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 9%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent);
+  transition:
+    background var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
+}
+
+.tools-fold > summary.tools-summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  opacity: 0.75;
+  transition: transform var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
+}
+
+.tools-fold[open] > summary.tools-summary::before {
+  transform: rotate(45deg);
 }
 
 .tools-fold > summary.tools-summary:hover {
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  background: color-mix(in srgb, var(--card) 92%, var(--accent) 4%);
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
   color: var(--fg);
 }
 
@@ -2150,9 +2226,18 @@ details.msg.think[open] > summary::after {
   display: none;
 }
 
+.tools-summary-main {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg);
+  letter-spacing: 0.01em;
+}
+
 .tools-count-pill {
   font-family: var(--mono);
-  padding: 0 var(--space-3);
+  padding: 1px 8px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--fg) 5%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
@@ -2160,7 +2245,10 @@ details.msg.think[open] > summary::after {
 }
 
 .tools-expand-hint {
+  flex: none;
   color: var(--accent);
+  font-size: calc(var(--fs-xs) * 0.96);
+  opacity: 0.9;
 }
 
 .msg.tools {
@@ -3989,7 +4077,7 @@ body.waking #power {
     animation: none;
   }
 
-  details.msg.think[open] .think-body,
+  details.msg.think[open] .think-content,
   .term-pill-status.is-running::before {
     animation: none;
   }

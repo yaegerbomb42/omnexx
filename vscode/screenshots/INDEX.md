@@ -1,6 +1,6 @@
 # Omnexx VS Code UI Gallery
 
-Captured at: `2026-11-09T19:30:34.626Z`
+Captured at: `2026-11-09T19:38:26.030Z`
 Viewport: **400 × 820 px** (Standard VS Code sidebar panel)
 Theme: **VS Code Dark Modern**
 
@@ -14,7 +14,7 @@ File: `01_welcome.png` (54.3 KB)
 ---
 
 ### 02. Active Streaming & Chain-of-Thought
-File: `02_streaming_think.png` (60.9 KB)
+File: `02_streaming_think.png` (60.4 KB)
 
 ![02. Active Streaming & Chain-of-Thought](./02_streaming_think.png)
 
@@ -42,7 +42,7 @@ File: `05_context_cockpit.png` (69.9 KB)
 ---
 
 ### 06. Settings & Model Matrix
-File: `06_settings.png` (36.7 KB)
+File: `06_settings.png` (37.9 KB)
 
 ![06. Settings & Model Matrix](./06_settings.png)
 

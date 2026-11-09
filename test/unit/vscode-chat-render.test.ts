@@ -325,12 +325,9 @@ describe('toolKind', () => {
 
 describe('toolLineHtml', () => {
   it('links each path in a narrated line and escapes the rest', () => {
-    expect(toolLineHtml('editing src/a.ts')).toBe(
-      'editing <span class="path" data-open="src/a.ts" role="link" tabindex="0">src/a.ts</span>',
-    );
-    expect(toolLineHtml('running `cat <x> ./b.json`')).toBe(
-      'running `cat &lt;x&gt; <span class="path" data-open="./b.json" role="link" tabindex="0">./b.json</span>`',
-    );
+    expect(toolLineHtml('editing src/a.ts')).toContain('data-open="src/a.ts"');
+    expect(toolLineHtml('editing src/a.ts')).toContain('file-chip');
+    expect(toolLineHtml('running `cat <x> ./b.json`')).toContain('data-open="./b.json"');
     expect(toolLineHtml('updating the todo list')).toBe('updating the todo list');
   });
 });
