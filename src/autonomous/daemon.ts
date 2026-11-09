@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { LockError } from '../errors.js';
 import { readBootId } from '../daemon/boot-id.js';
 import { git } from '../git/git.js';
+import { clearStaleGitLocks } from '../git/locks.js';
 import { blobsChanged } from './fingerprint.js';
 import { realClock, type Clock } from '../core/clock.js';
 import { isStale, lockSchema, pidAlive } from '../core/lock.js';
@@ -156,6 +157,17 @@ export interface TaskExecutor {
   disposeTaskContext?: (taskId: string) => void | Promise<void>;
 }
 
+/**
+ * Autonomous self-validation gate. Before a self-improvement change ships, the
+ * daemon runs the repo's full check (`npm run typecheck && npm test`) inside the
+ * transient worktree; on failure the gate clears stale git locks, rolls the
+ * worktree back, and records the failure in `autonomous_improvements.md`. See
+ * `src/autonomous/evolution-gate.ts`. Optional: when absent, no gate runs.
+ */
+export interface EvolutionGate {
+  check(worktree: string, baseSha: string): Promise<{ ok: boolean; diagnostics: string[] }>;
+}
+
 /** Budget gate (no sibling budget module exists yet; injected when one lands). */
 export interface BudgetGate {
   check(nowMs: number): Promise<{ ok: boolean; reason?: string }>;
@@ -203,6 +215,19 @@ export interface AutonomousDaemonOptions {
    * Default 1_800_000 ms (30 min, the task wall-clock lease).
    */
   staleLeaseMs?: number | undefined;
+  /** Autonomous self-validation gate (optional; see {@link EvolutionGate}). */
+  evolutionGate?: EvolutionGate | undefined;
+  /** Consecutive task failures that trigger a backoff. Default 3. */
+  maxConsecutiveFailures?: number | undefined;
+  /** Base backoff sleep after the failure streak trips. Default 30_000 ms. */
+  failureBackoffBaseMs?: number | undefined;
+  /** Backoff ceiling. Default 3_600_000 ms (1h). */
+  failureBackoffMaxMs?: number | undefined;
+  /**
+   * Grace period `stop()` waits for the loop to settle before force-releasing
+   * the lock. Default 5_000 ms.
+   */
+  shutdownGraceMs?: number | undefined;
 }
 
 /** Fail-closed stub for LLM-backed pieces not yet injected. */
@@ -358,6 +383,11 @@ export class AutonomousDaemon {
   private readonly headPollMs: number;
   private readonly watchdogStallMs: number;
   private readonly staleLeaseMs: number;
+  private readonly evolutionGate?: EvolutionGate | undefined;
+  private readonly maxConsecutiveFailures: number;
+  private readonly failureBackoffBaseMs: number;
+  private readonly failureBackoffMaxMs: number;
+  private readonly shutdownGraceMs: number;
 
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
@@ -374,6 +404,9 @@ export class AutonomousDaemon {
   private loopDone: Promise<void> | undefined;
   private readonly watchdog: WatchdogMonitor;
   private readonly onSignal: () => void;
+  /** Consecutive task failures (quarantines/task errors), reset on a successful ship. */
+  private consecutiveTaskFailures = 0;
+  private shutdownDone = false;
 
   constructor(options: AutonomousDaemonOptions) {
     this.repoRoot = options.repoRoot;
@@ -398,6 +431,11 @@ export class AutonomousDaemon {
     this.headPollMs = options.headPollMs ?? 10_000;
     this.watchdogStallMs = options.watchdogStallMs ?? 900_000;
     this.staleLeaseMs = options.staleLeaseMs ?? 1_800_000;
+    this.evolutionGate = options.evolutionGate;
+    this.maxConsecutiveFailures = options.maxConsecutiveFailures ?? 3;
+    this.failureBackoffBaseMs = options.failureBackoffBaseMs ?? 30_000;
+    this.failureBackoffMaxMs = options.failureBackoffMaxMs ?? 3_600_000;
+    this.shutdownGraceMs = options.shutdownGraceMs ?? 5_000;
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
       onStall: async (info) => {
@@ -599,7 +637,13 @@ export class AutonomousDaemon {
 
   async stop(): Promise<void> {
     if (!this.abortController.signal.aborted) this.abortController.abort(new Error('daemon stop'));
-    await this.loopDone?.catch(() => undefined);
+    // Wait for the loop to settle, but never hang forever: a hung provider call,
+    // tool child, or deadlocked turn must not block a clean exit. Force-release
+    // after the shutdown grace period.
+    const done = this.loopDone;
+    if (done) {
+      await Promise.race([done.catch(() => undefined), delay(this.shutdownGraceMs)]);
+    }
     // Release the lock even if start() was never called (boot() alone holds it).
     if (this.running || this.releaseLock) await this.shutdown();
   }
@@ -626,9 +670,14 @@ export class AutonomousDaemon {
   }
 
   private async shutdown(): Promise<void> {
+    if (this.shutdownDone) return;
+    this.shutdownDone = true;
     process.removeListener('SIGINT', this.onSignal);
     process.removeListener('SIGTERM', this.onSignal);
     this.watchdog.stop();
+    // Process-exit hygiene: kill any child process group the current task's work
+    // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
+    this.watchdog.killChildProcessGroup();
     if (this.currentTask) {
       try {
         this.store.recordStep(this.currentTask.taskId, {
@@ -637,6 +686,11 @@ export class AutonomousDaemon {
         });
       } catch {
         // Best effort checkpoint.
+      }
+      // Automated git lock clearance: a killed git process may have left a stale
+      // lock in the task worktree; clear it so the next boot / human isn't wedged.
+      if (this.currentTask.worktreePath) {
+        await clearStaleGitLocks(this.currentTask.worktreePath).catch(() => undefined);
       }
     }
     await this.releaseLock?.().catch(() => undefined);
@@ -691,6 +745,24 @@ export class AutonomousDaemon {
     }
     this.emptyStreak = 0;
     await this.processTask(task);
+    // Health heartbeat: once enough consecutive tasks have failed (or hit
+    // provider limits), back off gracefully rather than burning quota in a
+    // retry storm. The streak resets on the next successful ship.
+    if (this.consecutiveTaskFailures >= this.maxConsecutiveFailures) {
+      const sleepMs = failureBackoffMs(
+        this.consecutiveTaskFailures,
+        this.maxConsecutiveFailures,
+        this.failureBackoffBaseMs,
+        this.failureBackoffMaxMs,
+      );
+      if (sleepMs > 0) {
+        this.logger.warn(
+          `[daemon] ${this.consecutiveTaskFailures} consecutive task failures; ` +
+            `backing off ${Math.round(sleepMs / 1000)}s`,
+        );
+        await this.sleepWithHeadWatch(sleepMs);
+      }
+    }
   }
 
   /**
@@ -771,6 +843,10 @@ export class AutonomousDaemon {
           this.verifyTask(task, worktree, repairRound),
         );
         if (verification.outcome === 'PASS') {
+          // Self-validation gate: a self-improvement change must pass the repo's
+          // own full check before it ships. On gate failure the change is rolled
+          // back, the failure is recorded, and the task is quarantined.
+          if (!(await this.runEvolutionCheck(task, plan, worktree))) return;
           revertProof = verification.revertProof;
           break;
         }
@@ -1050,6 +1126,40 @@ export class AutonomousDaemon {
   }
 
   /**
+   * Autonomous self-validation (the evolution gate). When an evolution gate is
+   * configured and the change touches Omnexx's own source (`src/`), require the
+   * repo's full check to pass in the transient worktree before shipping. Returns
+   * true to proceed; false when the gate failed (the task was rolled back,
+   * recorded in `autonomous_improvements.md`, and quarantined).
+   */
+  private async runEvolutionCheck(
+    task: QueuedTask,
+    plan: TaskExecutionPlan,
+    worktree: string,
+  ): Promise<boolean> {
+    const gate = this.evolutionGate;
+    if (!gate) return true;
+    // The evolution gate guards self-improvement of Omnexx's own engine: only
+    // run it when the change touches this repo's source AND this repo is
+    // Omnexx itself. A generic repository a daemon improves is not self-evolution
+    // and must not be held to Omnexx's own full test suite.
+    const touchesSelf = plan.filesToTouch.some((f) => f.startsWith('src/'));
+    if (!touchesSelf) return true;
+    if (!(await isOmnexxRepo(this.repoRoot))) return true;
+    const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
+    const result = await this.withWatchdogHeartbeat(task.taskId, () =>
+      gate.check(worktree, baseSha),
+    );
+    if (result.ok) return true;
+    this.store.recordStep(task.taskId, {
+      phase: 'verify',
+      errorSignature: `evolution gate failed: ${result.diagnostics.join('; ')}`,
+    });
+    await this.quarantineTask(task, 'evolution_gate_failed');
+    return false;
+  }
+
+  /**
    * SHIP: shipping controller (fail-closed when not configured). Commits the
    * worktree first (the shipper pushes HEAD, so uncommitted edits would
    * never leave the machine), then ships. Returns the ship completion, or
@@ -1197,6 +1307,8 @@ export class AutonomousDaemon {
       deliveryMode: ship.deliveryMode,
       targetBlobHashes,
     });
+    // A successful ship clears the consecutive-failure streak.
+    this.consecutiveTaskFailures = 0;
     await this.releaseWorktree(task);
     this.store.recordStep(task.taskId, { phase: 'learn', errorSignature: 'learned + done' });
     this.transition('idle', task.taskId);
@@ -1222,6 +1334,7 @@ export class AutonomousDaemon {
     // The watchdog and the IMPLEMENT loop can both observe the same trip.
     if (this.quarantinedTaskIds.has(task.taskId)) return;
     this.quarantinedTaskIds.add(task.taskId);
+    this.consecutiveTaskFailures++;
     const treeHash = task.worktreePath ? await this.worktreeTreeHash(task.worktreePath) : undefined;
     try {
       const failure: {
@@ -1361,5 +1474,45 @@ export class AutonomousDaemon {
     this.watchdog.noteProgress(id);
     this.onStateChange?.(from, to, id);
     this.logger.log(`[daemon] ${from} → ${to}${id ? ` (${id})` : ''}`);
+  }
+}
+
+/** Resolve after `ms`; unref'd so it never keeps the process alive. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref();
+  });
+}
+
+/**
+ * Backoff sleep (ms) for a run of `streak` consecutive failures at or above the
+ * configured threshold. Escalates from `base` doubling per extra failure, capped
+ * at `max`. Pure — used by `runCycle` and unit-tested directly.
+ */
+export function failureBackoffMs(
+  streak: number,
+  threshold: number,
+  baseMs: number,
+  maxMs: number,
+): number {
+  if (streak <= threshold) return 0;
+  const extra = streak - threshold;
+  return Math.min(maxMs, baseMs * 2 ** (extra - 1));
+}
+
+/**
+ * True when `repoRoot` is the Omnexx repository itself (`package.json` name is
+ * `omnexx`), i.e. the daemon is improving its own engine. Best-effort: missing /
+ * unreadable package.json → false.
+ */
+export async function isOmnexxRepo(repoRoot: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')) as {
+      name?: unknown;
+    };
+    return pkg.name === 'omnexx';
+  } catch {
+    return false;
   }
 }

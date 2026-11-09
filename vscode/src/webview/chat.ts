@@ -17,13 +17,16 @@ import {
   estimateHtml,
   etaText,
   formatClock,
+  fileActionChipHtml,
   formatElapsedMs,
   formatTokens,
   formatUsd,
+  isFileActionLine,
   logRole,
   mountedRange,
   renderMarkdown,
   splitThinkContent,
+  thinkStats,
   stepLabel,
   stepsPercent,
   stepStates,
@@ -377,22 +380,28 @@ function markLiveStreaming(html: string, reply: string): string {
   return `${html.slice(0, close)} data-streaming="true"${html.slice(close)}`;
 }
 
-/** Renders a glassmorphic `<think>` accordion with live tail preview and persistent open state. */
+/**
+ * Renders a collapsible glass `}` accordion. While reasoning streams it stays
+ * open with a live pulse dot; once thinking completes it collapses by default
+ * (unless the person opened it) so the assistant's answer stays in focus — the
+ * summary pill (icon · label · elapsed/token badge · chevron) stays visible.
+ */
 function renderThinkAccordion(
   body: string,
   disclosureId: string,
   isStreaming: boolean,
   trails = 1,
+  seenAt?: number,
 ): string {
   const clean = body.trim();
   const lines = clean.split('\n').filter((l) => l.trim());
-  const wordCount = clean ? clean.split(/\s+/).length : 0;
-  const estTokens = Math.max(1, Math.round(wordCount * 1.3));
+  const stats = thinkStats(clean, seenAt);
   const streamClass = isStreaming ? ' is-streaming' : '';
   const statusLabel = isStreaming ? 'Reasoning…' : 'Thought Process';
+  const liveDot = '<span class="think-live-dot" aria-hidden="true" title="Reasoning live"></span>';
+  const completeMark = `<span class="think-complete" aria-hidden="true" title="Reasoning complete">${ICON.check}</span>`;
   const depthBadge =
     trails > 1 ? `<span class="think-badge">${String(trails)} thought trails</span>` : '';
-  const countBadge = `<span class="think-badge">${String(wordCount)} words · ~${formatTokens(estTokens)} tokens</span>`;
   // Open while streaming so live reasoning is visible; collapsed by default once
   // it stops, unless the person opened it — and a deliberate close always sticks.
   const isOpen =
@@ -405,43 +414,81 @@ function renderThinkAccordion(
   const preview = truncatePreview(previewSlice.join(' · '));
   const previewAttr = preview.full ? ` title="${escapeHtml(preview.full)}"` : '';
 
+  const indicator = isStreaming ? liveDot : completeMark;
+  const badge =
+    isStreaming || stats.elapsed === null
+      ? `<span class="think-badge" title="Estimated reasoning size">~${stats.tokens} tokens</span>`
+      : `<span class="think-badge" title="Reasoning elapsed">Thought for ${stats.elapsed}</span>`;
+
+  const header = `<span class="think-header">${indicator}${ICON.brain}<span class="think-title">${statusLabel}</span>${badge}${depthBadge}</span>`;
+
   if (lines.length <= 1 && !isStreaming) {
-    return `<div class="msg think compact${streamClass}"><span class="think-header">${ICON.brain} <span>${statusLabel}</span> ${countBadge}${depthBadge}</span><div class="think-body">${escapeHtml(clean)}</div></div>`;
+    return `<div class="msg think compact${streamClass}" data-disclosure-id="${disclosureId}"><div class="think-summary">${header}</div><div class="think-content">${escapeHtml(clean)}</div></div>`;
   }
 
-  return `<details class="msg think${streamClass}" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary><span class="think-header">${ICON.brain} <span>${statusLabel}</span> ${countBadge}${depthBadge}</span><span class="think-summary-text"${previewAttr}>${escapeHtml(preview.short)}</span></summary><div class="think-body">${escapeHtml(clean)}</div></details>`;
+  return `<details class="msg think${streamClass}" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary class="think-summary">${header}<span class="think-summary-text"${previewAttr}>${escapeHtml(preview.short)}</span></summary><div class="think-content">${escapeHtml(clean)}</div></details>`;
 }
 
-/** Per-kind counts for a set of tool lines, e.g. "3 READ · 2 EDIT". */
-function kindBreakdown(lines: readonly string[]): string {
-  const counts = new Map<ToolKind, number>();
+function kindNamesForSummary(lines: readonly string[]): string {
+  const seen = new Set<string>();
   for (const line of lines) {
-    const kind = toolKind(line);
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    const k = toolKind(line);
+    const name =
+      k === 'run'
+        ? 'run'
+        : k === 'read'
+          ? 'read'
+          : k === 'edit'
+            ? 'edit'
+            : k === 'diff'
+              ? 'diff'
+              : k === 'test'
+                ? 'test'
+                : k === 'search'
+                  ? 'search'
+                  : k === 'mcp'
+                    ? 'mcp'
+                    : 'tool';
+    seen.add(name);
   }
-  return [...counts.entries()].map(([k, n]) => `${String(n)} ${toolBadgeLabel(k)}`).join(' · ');
+  return [...seen].join(', ');
 }
 
 /**
  * Renders a grouped tool execution cluster with semantic pills and collapsible overflow.
- * The active (still running) cluster renders as one collapsible card whose header
- * carries a live elapsed counter and a stdout preview pill showing the latest tool
- * line — the last `act` entry, which is the most recent tool output the renderer
- * sees. `startedAt` is when the block was first seen (blockSeenAt in drawConversation).
+ * Active cluster: one collapsible card with live elapsed + stdout preview.
+ * File read/edit actions are clustered into tactile strips to reduce vertical spam.
  */
 function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number): string {
   const validLines = b.lines.filter((l) => l.trim());
   if (!validLines.length) return '';
+
+  const renderFileCluster = (
+    lines: readonly string[],
+    startIdx: number,
+    isTailLive: boolean,
+  ): string => {
+    const chips = lines
+      .map((line, i) => {
+        const chip = fileActionChipHtml(line);
+        const live = isTailLive && startIdx + i === validLines.length - 1 ? ' is-live' : '';
+        if (chip) return `<span class="file-cluster-chip${live}">${chip}</span>`;
+        const kind = toolKind(line);
+        return `<span class="file-cluster-chip${live}"><span class="action-pill k-${kind}"><span class="tool-text">${toolLineHtml(line)}</span></span></span>`;
+      })
+      .join('');
+    const livePulse =
+      isTailLive && startIdx + lines.length - 1 === validLines.length - 1
+        ? '<span class="tool-pulse" aria-hidden="true"></span>'
+        : '';
+    return `<li class="tool file-cluster-row"><span class="file-cluster-strip">${chips}</span>${livePulse}</li>`;
+  };
 
   const renderItem = (line: string, idx: number): string => {
     const kind = toolKind(line);
     const isLiveItem = isActiveTail && idx === validLines.length - 1;
     const liveClass = isLiveItem ? ' is-live' : '';
     if (kind === 'run') {
-      // One bash tool call per block (act entries never join), so the block id
-      // is the pill id the host manager posts for this call. Open while the
-      // tool runs unless the person closed it; closed once done unless they
-      // opened it — the disclosure sets track deliberate toggles.
       const pillId = b.id;
       const view = terminalPill.getPillView(pillId);
       const discId = `pill-${String(pillId)}`;
@@ -454,20 +501,35 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
     return `<li class="tool k-${kind}${liveClass}"><span class="tool-ico">${iconForToolKind(kind)}</span><span class="tool-badge k-${kind}">${toolBadgeLabel(kind)}</span><span class="tool-text">${toolLineHtml(line)}</span>${isLiveItem ? '<span class="tool-pulse" aria-hidden="true"></span>' : ''}</li>`;
   };
 
-  // Group consecutive same-kind actions into runs first, so each run's header
-  // can be emitted before its items ("read cluster", "edit cluster").
   const renderRuns = (lines: readonly string[], offset: number): string => {
-    const runs: { kind: ToolKind; at: number[] }[] = [];
+    type Run = { kind: ToolKind; fileCluster: boolean; at: number[] };
+    const runs: Run[] = [];
     lines.forEach((line, i) => {
       const kind = toolKind(line);
+      const fileCluster = kind !== 'run' && isFileActionLine(line);
       const last = runs.at(-1);
-      if (last?.kind === kind) last.at.push(i);
-      else runs.push({ kind, at: [i] });
+      if (last && last.kind === kind && last.fileCluster === fileCluster) last.at.push(i);
+      else runs.push({ kind, fileCluster, at: [i] });
     });
     return runs
       .map((run) => {
+        if (run.fileCluster && run.at.length >= 2) {
+          const head = `<li class="tool-run-head"><span class="tool-badge k-${run.kind}">${toolBadgeLabel(run.kind)}</span><span>${String(run.at.length)} files</span></li>`;
+          return (
+            head +
+            renderFileCluster(
+              run.at.map((i) => lines[i] ?? ''),
+              offset + (run.at[0] ?? 0),
+              isActiveTail,
+            )
+          );
+        }
+        if (run.fileCluster && run.at.length === 1) {
+          const i = run.at[0] ?? 0;
+          return renderItem(lines[i] ?? '', offset + i);
+        }
         const head =
-          run.at.length > 1
+          !run.fileCluster && run.at.length > 1
             ? `<li class="tool-run-head"><span class="tool-badge k-${run.kind}">${toolBadgeLabel(run.kind)}</span><span>×${String(run.at.length)}</span></li>`
             : '';
         return head + run.at.map((i) => renderItem(lines[i] ?? '', offset + i)).join('');
@@ -476,10 +538,6 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
   };
 
   if (isActiveTail) {
-    // One collapsible card while the cluster runs: header with the live
-    // elapsed counter + stdout preview, body with every tool line. Open while
-    // running so live output is visible; a deliberate close sticks, like the
-    // think accordions (the toggle listener tracks data-disclosure-id).
     const lastLine = validLines.at(-1) ?? '';
     const kind = toolKind(lastLine);
     const started = startedAt ?? Date.now();
@@ -500,8 +558,9 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
     .slice(-3)
     .map((l, i) => renderItem(l, validLines.length - 3 + i))
     .join('');
+  const summaryLabel = `Executed ${String(validLines.length)} tools (${kindNamesForSummary(validLines)})`;
 
-  return `<div class="msg tools-cluster"><details class="tools-fold" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary class="tools-summary"><span class="tools-count-pill">${String(validLines.length)} tool actions · ${kindBreakdown(validLines)}</span><span class="tools-expand-hint">Show ${String(hiddenCount)} earlier · ${kindBreakdown(hiddenLines)}</span></summary><ul class="msg tools">${renderRuns(hiddenLines, 0)}</ul></details><ul class="msg tools tools-tail">${tailItems}</ul></div>`;
+  return `<div class="msg tools-cluster"><details class="tools-fold" data-disclosure-id="${disclosureId}"${isOpen ? ' open' : ''}><summary class="tools-summary"><span class="tools-summary-main">${escapeHtml(summaryLabel)}</span><span class="tools-expand-hint">Show ${String(hiddenCount)} earlier</span></summary><ul class="msg tools">${renderRuns(hiddenLines, 0)}</ul></details><ul class="msg tools tools-tail">${tailItems}</ul></div>`;
 }
 
 function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
@@ -516,6 +575,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
           `think-inline-${id}`,
           split.isThinkingOpen && isActiveTail,
           split.thoughts.length,
+          seenAt,
         )
       : '';
     const replyPart = split.reply
@@ -537,7 +597,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
   }
 
   if (b.kind === 'think') {
-    return renderThinkAccordion(body, `think-${id}`, isActiveTail);
+    return renderThinkAccordion(body, `think-${id}`, isActiveTail, 1, seenAt);
   }
 
   if (b.kind === 'system' || b.kind === 'feed') {
@@ -821,9 +881,9 @@ function placeholderFor(s: State): string {
 function drawControls(s: State): void {
   const modelBtn = el('model', HTMLButtonElement);
   /* The button shows the model only: the routing mode ("Fallback on quota")
-     lives in the title tooltip, where it does not eat the button's width. */
-  // The label is its own span so the model SVG survives the update.
-  const modelLabel = modelBtn.querySelector<HTMLElement>('#model-label');
+     lives in the title tooltip, where it does not eat the button's width.
+     The label is its own span so the chip icon and caret survive updates. */
+  const modelLabel = document.getElementById('model-label');
   if (modelLabel) modelLabel.textContent = s.model ?? 'Pick a model';
   else modelBtn.textContent = s.model ?? 'Pick a model';
   const spent = s.usage ? formatUsd(s.usage.usd) : null;
@@ -951,7 +1011,9 @@ window.addEventListener('message', (event: MessageEvent<Incoming>) => {
   ) {
     const status: PillStatus =
       m.status === 'error' ? 'error' : m.status === 'running' ? 'running' : 'success';
-    terminalPill.handlePillEnd(m.id, status, m.elapsedMs);
+    const pillMsg = m as unknown as { exitCode?: unknown };
+    const exitCode = typeof pillMsg.exitCode === 'number' ? pillMsg.exitCode : undefined;
+    terminalPill.handlePillEnd(m.id, status, m.elapsedMs, exitCode);
     return;
   }
   if (
@@ -1221,6 +1283,11 @@ document.addEventListener('click', (e) => {
   if (action) runAction(action, target);
   const path = target.closest<HTMLElement>('[data-open]')?.dataset.open;
   if (path) post({ type: 'open', path });
+  const copyTerm = target.closest<HTMLElement>('[data-copy-term]');
+  if (copyTerm?.dataset.copyTerm) {
+    const text = terminalPill.getPillBuffer(Number(copyTerm.dataset.copyTerm));
+    if (text) copyText(text, copyTerm);
+  }
   const copyCode = target.closest<HTMLElement>('[data-copy-code]');
   const codeEl = copyCode?.closest('pre')?.querySelector('code');
   if (copyCode && codeEl) {

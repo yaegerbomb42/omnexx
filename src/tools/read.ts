@@ -18,8 +18,8 @@ export const MAX_READ_FILES = 10;
 /** Below this much of a multi-file read's budget, a file isn't started: a few lines only cost a re-read. */
 const MIN_SECTION_CHARS = 2_000;
 
-const start = z.number().int().positive().optional();
-const end = z.number().int().positive().optional();
+const start = z.number().int().nonnegative().optional();
+const end = z.number().int().nonnegative().optional();
 
 const schema = z.strictObject({
   path: z.string().optional().describe('Path relative to the repo root'),
@@ -182,11 +182,28 @@ export const readTool: Tool<typeof schema> = {
     delete rest.paths;
     delete rest.start_line;
     delete rest.end_line;
-    const files = raw.files ?? raw.paths;
+    const rawFiles = raw.files ?? raw.paths;
+    const norm = (n: unknown): number | undefined => {
+      if (typeof n !== 'number') return undefined;
+      return n <= 0 ? 1 : n;
+    };
+    const files = Array.isArray(rawFiles)
+      ? rawFiles.map((f) =>
+          typeof f === 'string'
+            ? { path: f }
+            : typeof f === 'object' && f !== null
+              ? {
+                  ...f,
+                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
+                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                }
+              : f,
+        )
+      : rawFiles;
     return {
       ...rest,
-      start: raw.start ?? raw.start_line,
-      end: raw.end ?? raw.end_line,
+      start: norm(raw.start ?? raw.start_line),
+      end: norm(raw.end ?? raw.end_line),
       ...(files !== undefined ? { files } : {}),
     };
   },

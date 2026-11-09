@@ -30,7 +30,7 @@
  */
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { formatElapsedMs, type PillStatus, type TermPillView } from './render.js';
+import { escapeHtml, formatElapsedMs, type PillStatus, type TermPillView } from './render.js';
 
 interface XtermBundle {
   Terminal: typeof Terminal;
@@ -43,6 +43,7 @@ interface PillRuntime {
   status: PillStatus;
   startedAt: number;
   endedMs?: number | undefined;
+  exitCode?: number | null | undefined;
   buffer: string;
   term?: Terminal | undefined;
   fit?: FitAddon | undefined;
@@ -77,7 +78,13 @@ export function getPillView(id: number): TermPillView | undefined {
     status: p.status,
     startedAt: p.startedAt,
     ...(p.endedMs !== undefined ? { endedMs: p.endedMs } : {}),
+    ...(p.exitCode !== undefined ? { exitCode: p.exitCode } : {}),
   };
+}
+
+/** Output buffer for copy actions (bounded tail). */
+export function getPillBuffer(id: number): string {
+  return pills.get(id)?.buffer ?? '';
 }
 
 export function handlePillStart(id: number, cmd: string): void {
@@ -109,11 +116,17 @@ export function handlePillOutput(id: number, chunk: string): void {
   else if (p.fallbackPre) refreshFallback(p);
 }
 
-export function handlePillEnd(id: number, status: PillStatus, elapsedMs: number): void {
+export function handlePillEnd(
+  id: number,
+  status: PillStatus,
+  elapsedMs: number,
+  exitCode?: number | null,
+): void {
   const p = pills.get(id);
   if (!p) return;
   p.status = status;
   p.endedMs = Math.max(0, Math.floor(elapsedMs));
+  if (exitCode !== undefined) p.exitCode = exitCode;
   updateHeader(p);
 }
 
@@ -183,15 +196,25 @@ function ensureDefaultPill(shell: HTMLElement, id: number): PillRuntime {
 function updateHeader(p: PillRuntime): void {
   const shell = document.querySelector(`.term-pill[data-pill-id="${String(p.id)}"]`);
   if (!shell) return;
-  const statusEl = shell.querySelector('.term-pill-status');
+  const statusEl = shell.querySelector<HTMLElement>('.term-pill-status');
+  const elapsedLabel = p.endedMs !== undefined ? formatElapsedMs(p.endedMs) : '';
   if (statusEl) {
-    statusEl.textContent =
-      p.status === 'running' ? 'Running' : p.status === 'error' ? 'Error' : 'Success';
     statusEl.className = `term-pill-status is-${p.status}`;
+    if (p.status === 'running') {
+      statusEl.innerHTML = '<span class="pill-spin" aria-hidden="true"></span>Running';
+      statusEl.title = 'Running';
+    } else if (p.status === 'error') {
+      const code = typeof p.exitCode === 'number' ? ` <span class="pill-exit">exit ${String(p.exitCode)}</span>` : '';
+      statusEl.innerHTML = `<span class="pill-badge-icon" aria-hidden="true">!</span><span>Failed</span>${code}`;
+      statusEl.title = typeof p.exitCode === 'number' ? `Failed (exit ${String(p.exitCode)})` : 'Failed';
+    } else {
+      statusEl.innerHTML = `<span class="pill-badge-icon" aria-hidden="true">✓</span>${elapsedLabel ? `<span class="pill-elapsed">${escapeHtml(elapsedLabel)}</span>` : '<span>Done</span>'}`;
+      statusEl.title = `Succeeded${elapsedLabel ? ` in ${elapsedLabel}` : ''}`;
+    }
   }
   const elapsed = shell.querySelector('.tool-elapsed');
   if (elapsed && p.endedMs !== undefined) {
-    elapsed.textContent = formatElapsedMs(p.endedMs);
+    elapsed.textContent = elapsedLabel;
     elapsed.removeAttribute('data-started-at');
   }
 }

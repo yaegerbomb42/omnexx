@@ -1832,6 +1832,21 @@ pre:hover .code-bar [data-copy-code],
   border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
 }
 
+.diff-card > summary.diff-card-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.diff-card {
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.diff-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
 code {
   font-family: var(--mono);
   font-size: 0.92em;
@@ -1932,79 +1947,163 @@ table tbody tr:hover td {
   user-select: none;
 }
 
-/* Thinking Accordion (`<think>`) */
+/* Thinking Accordion (`}`) */
+*
+  Translucent
+  glass
+  card
+  with
+  a
+  hairline
+  border.
+  The
+  accordion
+  opens
+  while
+  *
+  reasoning
+  streams
+  and
+  collapses
+  by
+  default
+  once
+  thinking
+  completes,
+keeping
+  *
+  the
+  assistant's answer in focus — the summary pill stays visible either way.
+ */
+
+/* Glass card: hairline border, tinted translucent surface, soft shadow. */
 .msg.think {
-  font-size: var(--fs-xs);
-  line-height: 1.45;
-  color: var(--muted);
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--violet) 20%, transparent);
+  position: relative;
+  margin: var(--space-4) 0;
+  border: 1px solid var(--line);
   border-left: 2px solid var(--violet);
-  background: color-mix(in srgb, var(--violet) 3.5%, var(--surface));
-  box-shadow: inset 3px 0 14px -10px color-mix(in srgb, var(--violet) 42%, transparent);
-  padding: 7px 10px;
-  white-space: pre-wrap;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--violet) 6%, var(--surface));
+  box-shadow: var(--shadow-sm);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--fg);
   transition:
     border-color var(--dur-base) var(--ease),
-    box-shadow var(--dur-base) var(--ease),
-    background var(--dur-base) var(--ease);
+    background var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
+  /* Lets ::details-content interpolate height from 0 → auto (spring open). */
+  interpolate-size: allow-keyframes;
 }
 
 .msg.think.is-streaming {
-  border-color: color-mix(in srgb, var(--violet) 38%, transparent);
-  border-left-color: var(--violet);
-  background: color-mix(in srgb, var(--violet) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--violet) 28%, var(--line));
+  background: color-mix(in srgb, var(--violet) 10%, var(--surface));
   box-shadow:
-    inset 3px 0 16px -8px color-mix(in srgb, var(--violet) 55%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--violet) 10%, transparent);
+    var(--shadow-sm),
+    0 0 0 1px color-mix(in srgb, var(--violet) 14%, transparent);
 }
 
-details.msg.think > summary.think-summary,
+/* Compact single-thought line: flat, always expanded, no toggle. */
+.msg.think.compact {
+  border: 0;
+  border-left: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  margin: var(--space-2) 0;
+}
 .msg.think.compact .think-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px var(--space-4);
+  cursor: default;
+}
+.msg.think.compact .think-content {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* Summary row: icon · state · label · badge · chevron. */
+details.msg.think > summary.think-summary {
   cursor: pointer;
   list-style: none;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   user-select: none;
-  white-space: nowrap;
-  overflow: hidden;
-  min-height: 22px;
 }
 
-.msg.think.compact .think-summary {
-  cursor: default;
-}
-
-details.msg.think > summary.think-summary::-webkit-details-marker,
-details.msg.think > summary::-webkit-details-marker {
+details.msg.think > summary.think-summary::-webkit-details-marker {
   display: none;
 }
 
 .think-header {
-  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
 }
 
 .think-header svg {
   flex: none;
+  width: 12px;
+  height: 12px;
   color: var(--violet);
   opacity: 0.92;
   transition:
-    color var(--dur-base) var(--ease),
-    filter var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease);
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
 }
 
-.msg.think.is-streaming .think-header svg {
-  color: var(--violet);
-  opacity: 1;
-  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--violet) 55%, transparent));
+/* Gentle ambient pulse while reasoning streams. */
+.think-live-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--violet);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 55%, transparent);
+  animation: think-dot-pulse 1.5s var(--ease-soft) infinite;
+}
+
+/* Quiet check badge once reasoning completes. */
+.think-complete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ok);
+}
+.think-complete svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 1.7;
+  opacity: 0.9;
+}
+
+@keyframes think-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 50%, transparent);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.05);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--violet) 30%, transparent);
+  }
+}
+
+.think-title {
+  color: color-mix(in srgb, var(--fg) 85%, var(--muted));
+  font-size: 0.96em;
+  letter-spacing: 0.02em;
 }
 
 .think-live-dot {
@@ -2047,119 +2146,110 @@ details.msg.think > summary::-webkit-details-marker {
   display: inline-flex;
   align-items: center;
   font-family: var(--mono);
-  font-size: calc(var(--fs-xs) * 0.96);
+  font-size: calc(var(--fs-xs) * 0.95);
   font-weight: 500;
   line-height: 1.4;
   padding: 1px 7px;
   border-radius: var(--radius-full);
-  border: 1px solid color-mix(in srgb, var(--violet) 22%, transparent);
-  background: color-mix(in srgb, var(--violet) 10%, var(--surface));
-  color: color-mix(in srgb, var(--violet) 82%, var(--fg));
+  border: 1px solid color-mix(in srgb, var(--violet) 20%, transparent);
+  background: color-mix(in srgb, var(--violet) 8%, var(--surface));
+  color: color-mix(in srgb, var(--violet) 75%, var(--fg));
   white-space: nowrap;
 }
 
 .think-summary-text {
   flex: 1;
   min-width: 0;
-  color: var(--muted);
-  font-style: italic;
-  font-size: 0.98em;
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+  font-size: 0.92em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.88;
-  transition: opacity var(--dur-base) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 details.msg.think[open] .think-summary-text {
   display: none;
 }
 
-.think-body {
+/* Chevron: crisp rotation on open/close. */
+details.msg.think > summary.think-summary::after,
+details.msg.think > summary::after {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-left: auto;
+  border-right: 2px solid color-mix(in srgb, var(--muted) 55%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--muted) 55%, transparent);
+  transform: rotate(45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+details.msg.think[open] > summary.think-summary::after,
+details.msg.think[open] > summary::after {
+  transform: rotate(-135deg);
+}
+
+/* Spring-accordion expansion: the thought body unfolds on open. */
+details.msg.think::details-content {
+  overflow: hidden;
+  animation: think-unfold var(--dur-base) var(--ease-spring);
+}
+
+@keyframes think-unfold {
+  from {
+    height: 0;
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    height: auto;
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Thought body: dimmed mono transcript with a minimal scrollbar. */
+.think-content {
   margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid color-mix(in srgb, var(--violet) 20%, var(--line));
-  /* The model's inner monologue reads in monospace — it is a transcript of
-     thought, not prose. */
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--violet) 15%, var(--line));
   font-family: var(--mono);
   font-style: normal;
-  color: var(--fg);
-
-  border-top: 1px solid color-mix(in srgb, var(--violet) 18%, var(--line));
-  font-family: var(--vscode-editor-font-family, var(--mono));
-  font-style: italic;
-  font-size: 0.96em;
-  line-height: 1.55;
+  font-size: 0.94em;
+  line-height: 1.5;
   color: var(--muted);
   max-height: 260px;
   overflow-y: auto;
   overflow-x: hidden;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  opacity: 0.94;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
 }
 
-/* Collapse/expand animates the accordion's height instead of snapping
-   (Chrome 131+ ::details-content + interpolate-size): the wrapper grows
-   0 → auto while the body's own max-height + internal scroll keep long
-   traces from hijacking the page scroll. */
-details.msg.think {
-  interpolate-size: allow-keywords;
-}
-
-details.msg.think::details-content {
-  height: 0;
-  overflow: clip;
-  transition:
-    height var(--dur-base) var(--ease),
-    content-visibility var(--dur-base) var(--ease) allow-discrete;
-  transition-behavior: allow-discrete;
-}
-
-details.msg.think[open]::details-content {
-  height: auto;
-}
-
-details.msg.think[open] .think-body {
-  animation: think-reveal var(--dur-base) var(--ease);
-}
-
-@keyframes think-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
-  to {
-    opacity: 0.94;
-    transform: translateY(0);
-  }
-}
-
-details.msg.think > summary.think-summary::after,
-details.msg.think > summary::after {
-  content: '';
-  flex: none;
+.think-content::-webkit-scrollbar {
   width: 6px;
   height: 6px;
-  margin-left: auto;
-  border-right: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
-  border-bottom: 1.5px solid color-mix(in srgb, var(--violet) 75%, var(--muted));
-  transform: rotate(45deg) translateY(-1px);
-  opacity: 0.85;
-  transition:
-    transform var(--dur-base) var(--ease),
-    opacity var(--dur-base) var(--ease),
-    border-color var(--dur-base) var(--ease);
 }
 
-details.msg.think[open] > summary.think-summary::after,
-details.msg.think[open] > summary::after {
-  transform: rotate(-135deg) translateY(-1px);
-  opacity: 1;
+.think-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.think-content::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: 3px;
+}
+
+.think-content::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg) 30%, transparent);
 }
 
 .msg.think:hover {
-  border-color: color-mix(in srgb, var(--violet) 28%, transparent);
+  border-color: color-mix(in srgb, var(--violet) 35%, var(--line));
+  border-left-color: var(--violet);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2171,7 +2261,12 @@ details.msg.think[open] > summary::after {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+
+  details.msg.think::details-content {
+    animation: none;
+  }
 }
+
 
 /* Frontier Tool Execution Cluster & Minimal Custom Pills */
 .tools-cluster,
@@ -2182,24 +2277,50 @@ details.msg.think[open] > summary::after {
   margin: 3px 0;
 }
 
+.tools-fold {
+  margin: 2px 0;
+}
+
 .tools-fold > summary.tools-summary {
   list-style: none;
   cursor: pointer;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 3px 8px;
+  gap: var(--space-3);
+  padding: 6px 10px;
   font-size: var(--fs-xs);
   color: var(--muted);
   user-select: none;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--fg) 3.5%, transparent);
-  border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
-  transition: all var(--dur-fast) var(--ease);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 9%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent);
+  transition:
+    background var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
+}
+
+.tools-fold > summary.tools-summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  opacity: 0.75;
+  transition: transform var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
+}
+
+.tools-fold[open] > summary.tools-summary::before {
+  transform: rotate(45deg);
 }
 
 .tools-fold > summary.tools-summary:hover {
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  background: color-mix(in srgb, var(--card) 92%, var(--accent) 4%);
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
   color: var(--fg);
 }
 
@@ -2207,9 +2328,18 @@ details.msg.think[open] > summary::after {
   display: none;
 }
 
+.tools-summary-main {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg);
+  letter-spacing: 0.01em;
+}
+
 .tools-count-pill {
   font-family: var(--mono);
-  padding: 0 var(--space-3);
+  padding: 1px 8px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--fg) 5%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
@@ -2217,20 +2347,23 @@ details.msg.think[open] > summary::after {
 }
 
 .tools-expand-hint {
+  flex: none;
   color: var(--accent);
+  font-size: calc(var(--fs-xs) * 0.96);
+  opacity: 0.9;
 }
 
 .msg.tools {
   list-style: none;
-  margin: 0 0 0 4px;
-  padding: 2px 0 2px 8px;
-  border-left: 1.5px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  margin: 0 0 0 2px;
+  padding: 2px 0 2px 10px;
+  border-left: 1.5px solid color-mix(in srgb, var(--accent) 24%, var(--line));
   font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--muted);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .tool,
@@ -2238,29 +2371,121 @@ details.msg.think[open] > summary::after {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
   border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
   min-width: 0;
   transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+    background var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
 }
 
 .tool:hover {
-  background: color-mix(in srgb, var(--accent) 8%, var(--card));
-  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+  background: color-mix(in srgb, var(--card) 95%, var(--accent) 3%);
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--line));
 }
 
 .tool.is-live {
-  background: color-mix(in srgb, var(--accent) 10%, var(--card));
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  /* Same glow pattern as the running terminal pill: 1px ring + outer glow. */
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
-    0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--fg);
+}
+
+/* File action clusters: adjacent reads/edits as a tactile wrapped strip */
+.file-cluster-row {
+  align-items: flex-start;
+  padding: 5px 8px;
+}
+.file-cluster-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+.file-cluster-chip {
+  display: inline-flex;
+  max-width: 100%;
+}
+.file-cluster-chip.is-live .action-pill {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px 3px 6px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 70%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.action-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+}
+.action-verb {
+  flex: none;
+  font-size: calc(var(--fs-xs) * 0.92);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.action-pill.k-edit .action-verb { color: color-mix(in srgb, var(--violet) 85%, var(--muted)); }
+.action-pill.k-read .action-verb { color: color-mix(in srgb, var(--teal) 85%, var(--muted)); }
+.action-pill.k-diff .action-verb { color: color-mix(in srgb, var(--amber) 85%, var(--muted)); }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px 1px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+}
+.file-chip:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.file-chip-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.file-chip-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-chip-dir {
+  color: var(--muted);
+  opacity: 0.85;
+}
+.file-chip-base {
+  color: var(--fg);
+  font-weight: 600;
 }
 
 .tool-ico {
@@ -2329,25 +2554,32 @@ details.msg.think[open] > summary::after {
 
 .diff-stat-group {
   display: inline-flex;
-  gap: 3px;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
 }
 
 .diff-stat {
   font-family: var(--mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
+  font-size: calc(var(--fs-xs) * 0.96);
+  font-weight: 700;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  letter-spacing: 0.01em;
 }
 
 .diff-stat.add {
-  color: var(--emerald);
-  background: color-mix(in srgb, var(--emerald) 15%, transparent);
+  color: color-mix(in srgb, var(--emerald) 92%, var(--fg));
+  background: color-mix(in srgb, var(--emerald) 14%, transparent);
+  border-color: color-mix(in srgb, var(--emerald) 22%, transparent);
 }
 
 .diff-stat.del {
-  color: var(--rose);
-  background: color-mix(in srgb, var(--rose) 15%, transparent);
+  color: color-mix(in srgb, var(--rose) 92%, var(--fg));
+  background: color-mix(in srgb, var(--rose) 14%, transparent);
+  border-color: color-mix(in srgb, var(--rose) 22%, transparent);
 }
 
 .test-pill {
@@ -2385,22 +2617,25 @@ details.msg.think[open] > summary::after {
   margin: var(--space-3) 0 var(--space-2);
 }
 
-/* Tool execution card: the active cluster as one collapsible card. The header
-   carries the live elapsed counter and the stdout preview pill (latest tool
-   line, ellipsized; full text in the tooltip). */
+/* Tool execution card: active cluster as an elevated, tactile collapsible card. */
 .msg.tool-card {
-  border: 1px solid var(--omnexx-border-subtle);
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: var(--radius-md);
-  background: var(--omnexx-bg-card);
-  padding: var(--space-2) var(--space-3);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  padding: 2px;
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent);
+  transition:
+    border-color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease);
 }
 
 .msg.tool-card.is-active {
-  border-color: color-mix(in srgb, var(--omnexx-accent) 35%, transparent);
-  /* Same glow pattern as the running terminal pill: 1px ring + outer glow. */
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--omnexx-accent) 30%, transparent),
-    0 0 14px color-mix(in srgb, var(--omnexx-accent) 22%, transparent);
+    0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent),
+    0 8px 24px -18px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .tool-card-fold > summary.tool-card-head {
@@ -2410,8 +2645,15 @@ details.msg.think[open] > summary::after {
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
+  padding: 7px 10px;
   font-size: var(--fs-xs);
   user-select: none;
+  border-radius: calc(var(--radius-md) - 2px);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.tool-card-fold > summary.tool-card-head:hover {
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
 }
 
 .tool-card-fold > summary.tool-card-head::-webkit-details-marker {
@@ -2427,7 +2669,11 @@ details.msg.think[open] > summary::after {
   font-family: var(--mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--omnexx-accent);
+  color: var(--accent);
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .tool-stdout-pill {
@@ -2438,24 +2684,38 @@ details.msg.think[open] > summary::after {
   white-space: nowrap;
   font-family: var(--mono);
   font-size: var(--fs-xs);
-  color: var(--omnexx-text-muted);
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
 }
 
 .msg.tool-card .msg.tools {
-  margin: var(--space-2) 0 0;
+  margin: 0 8px 8px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
+  border-left-color: color-mix(in srgb, var(--accent) 18%, var(--line));
 }
 
-/* Terminal pill: an interactive xterm accordion inside a bash tool line.
-   The terminal is output-only (the chat server owns the tool process); the
-   pill replays the narrated command + failure lines the server sends. */
-.term-pill,
-.act {
+/* Terminal pill: tactile execution bubble with status, elapsed, and copyable output. */
+.term-pill {
   list-style: none;
-  font-family: var(--vscode-editor-font-family, monospace);
-  border: 1px solid var(--line);
+  margin: 0;
+  font-family: var(--vscode-editor-font-family, var(--mono));
+  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
   border-radius: var(--radius-md);
-  padding: 2px var(--space-2);
-  background: color-mix(in srgb, var(--fg) 2%, transparent);
+  padding: 0;
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent);
+  transition:
+    border-color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease);
+}
+
+.term-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 18%, var(--line));
 }
 
 .term-pill-fold > summary.term-pill-head {
@@ -2465,8 +2725,10 @@ details.msg.think[open] > summary::after {
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
+  padding: 6px 10px;
   font-size: var(--fs-xs);
   user-select: none;
+  border-radius: var(--radius-md);
 }
 
 .term-pill-fold > summary.term-pill-head::-webkit-details-marker {
@@ -2485,107 +2747,88 @@ details.msg.think[open] > summary::after {
   white-space: nowrap;
   font-family: var(--mono);
   font-size: var(--fs-xs);
+  color: var(--fg);
 }
 
 .term-pill-cmd code {
   font-family: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
 }
 
 .term-pill-prompt {
-  color: var(--ox-accent);
+  color: color-mix(in srgb, var(--emerald) 78%, var(--fg));
   font-weight: 700;
-  margin-right: var(--space-1);
+  margin-right: 2px;
 }
 
 .term-pill-status {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: var(--fs-xs);
-  padding: 1px var(--space-2);
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: calc(var(--fs-xs) * 0.96);
+  font-weight: 600;
+  padding: 2px 8px;
   border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  line-height: 1.35;
+}
+
+.pill-badge-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.95em;
+}
+
+.pill-exit,
+.pill-elapsed {
+  opacity: 0.92;
+  font-weight: 600;
+}
+
+.pill-spin {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: spin var(--dur-spin, 0.75s) linear infinite;
 }
 
 .term-pill-status.is-running {
-  color: var(--emerald);
-  background: color-mix(in srgb, var(--emerald) 16%, transparent);
+  color: color-mix(in srgb, var(--teal) 88%, var(--fg));
+  background: color-mix(in srgb, var(--teal) 12%, transparent);
+  border-color: color-mix(in srgb, var(--teal) 20%, transparent);
 }
 
-/* Pulsating emerald/teal dot while running. */
-.term-pill-status.is-running::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--teal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
-  animation: pill-pulse 1.2s var(--ease-soft) infinite;
-}
-
-@keyframes pill-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--teal) 55%, transparent);
-  }
-  50% {
-    opacity: 0.6;
-    transform: scale(0.85);
-    box-shadow: 0 0 0 5px transparent;
-  }
-}
-
-@keyframes pill-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ox-accent) 45%, transparent);
-  }
-
-  50% {
-    opacity: 0.55;
-    box-shadow: 0 0 0 4px transparent;
-  }
-}
-
-/* The running pill glows, not just its badge: a soft accent wash + ring on
-   the whole header row so a live command reads at a glance. The padding
-   gives the wash room; the negative margin keeps the row aligned. */
-.term-pill:has(.term-pill-status.is-running) .term-pill-head {
-  background: color-mix(in srgb, var(--ox-accent) 8%, transparent);
-  border-radius: var(--radius-md);
+.term-pill:has(.term-pill-status.is-running) {
+  border-color: color-mix(in srgb, var(--teal) 28%, var(--line));
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--ox-accent) 30%, transparent),
-    0 0 12px color-mix(in srgb, var(--ox-accent) 22%, transparent);
-  padding: 2px var(--space-2);
-  margin: 0 calc(var(--space-2) * -1);
+    0 1px 0 color-mix(in srgb, var(--fg) 3%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--teal) 8%, transparent);
+}
+
+.term-pill:has(.term-pill-status.is-running) .term-pill-head {
+  background: color-mix(in srgb, var(--teal) 5%, transparent);
 }
 
 .term-pill-status.is-success {
-  color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 16%, transparent);
-}
-
-/* Clean checkmark when finished. */
-.term-pill-status.is-success::before {
-  content: '✓';
-  font-weight: 700;
+  color: color-mix(in srgb, var(--emerald) 82%, var(--fg));
+  background: color-mix(in srgb, var(--emerald) 11%, transparent);
+  border-color: color-mix(in srgb, var(--emerald) 18%, transparent);
 }
 
 .term-pill-status.is-error {
-  color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 16%, transparent);
-}
-
-/* Red dot on error. */
-.term-pill-status.is-error::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--bad);
+  color: color-mix(in srgb, var(--rose) 88%, var(--fg));
+  background: color-mix(in srgb, var(--rose) 11%, transparent);
+  border-color: color-mix(in srgb, var(--rose) 20%, transparent);
 }
 
 .term-pill-head .tool-elapsed {
@@ -2594,25 +2837,45 @@ details.msg.think[open] > summary::after {
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  padding: 1px var(--space-2);
+  padding: 2px 7px;
   border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
-  border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
 .term-pill-body {
-  margin-top: var(--space-2);
+  margin: 0 8px 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+  border-radius: calc(var(--radius-md) - 2px);
+  overflow: hidden;
+  background: color-mix(in srgb, #000 28%, var(--vscode-editor-background, var(--surface)));
+}
+
+.term-pill-body-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 4px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 7%, transparent);
+  min-height: 24px;
+}
+
+.term-copy-btn {
+  opacity: 0.72;
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.term-copy-btn:hover {
+  opacity: 1;
+  color: var(--accent);
 }
 
 .term-pill-term {
-  /* Tall enough for a short command's output (~8 rows); the old 220px left a
-     big empty black slab under two lines of output. Long output scrolls. */
-  height: 132px;
+  height: 140px;
   max-height: 40vh;
   overflow: hidden;
-  background: var(--ox-bg);
-  border: 1px solid var(--ox-border);
-  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #000 35%, var(--vscode-terminal-background, var(--vscode-editor-background, #111)));
+  padding: 6px 8px;
 }
 
 .term-pill-term .xterm {
@@ -2622,14 +2885,16 @@ details.msg.think[open] > summary::after {
 .term-pill-fallback {
   box-sizing: border-box;
   margin: 0;
-  padding: var(--space-2);
+  padding: 6px 8px;
   height: 100%;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: var(--mono);
+  font-family: var(--vscode-editor-font-family, var(--mono));
   font-size: var(--fs-xs);
-  color: var(--fg);
+  line-height: 1.5;
+  color: var(--vscode-terminal-foreground, var(--fg));
+  background: transparent;
 }
 
 /* Active Working Cockpit HUD */
@@ -2886,8 +3151,12 @@ details.msg.think[open] > summary::after {
    round send button, and the focus ring on the card, not the textarea. */
 /* Floating bottom composer dock: an inset card on the panel surface — model
    selector (#model in the statusline) and action pills unchanged inside it.
-   It stays pinned to the bottom as the body's last flex child. */
-.composer {
+   It stays pinned to the bottom as the body's
+  last
+  flex
+  child.
+  */
+  .composer {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2913,6 +3182,8 @@ details.msg.think[open] > summary::after {
     box-shadow var(--dur-fast) var(--ease);
 }
 
+/* `.input-wrap` is the historical name; `.input-deck` is the current deck. */
+.input-wrap:focus-within,
 .input-deck:focus-within {
   border-color: var(--accent, var(--vscode-focusBorder));
   /* Ambient glow: a crisp accent edge plus a short, soft halo. */
@@ -2928,6 +3199,30 @@ details.msg.think[open] > summary::after {
   box-shadow:
     var(--shadow-lg),
     0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Ghost keyboard hint, tucked into the deck's right side (left of Send). It
+   only shows while the composer is empty; typing fades it out (.has-text). */
+.key-hint {
+  position: absolute;
+  top: 50%;
+  right: 44px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-family: var(--mono);
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+  opacity: 0.9;
+  transition: opacity var(--dur-fast) var(--ease);
+  user-select: none;
+}
+
+.input-deck.has-text .key-hint {
+  opacity: 0;
 }
 
 textarea {
@@ -3159,10 +3454,11 @@ textarea::placeholder {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  column-gap: var(--space-3);
-  row-gap: var(--space-1);
+  /* One rhythm for every status cell: the same --gap the composer uses. */
+  column-gap: var(--gap);
+  row-gap: var(--space-2);
   min-width: 0;
-  padding: var(--space-1) var(--space-1) 0;
+  padding: var(--space-1) 0 0;
   color: var(--muted);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
@@ -3179,20 +3475,26 @@ textarea::placeholder {
   width: 12px;
   height: 12px;
   display: inline-block;
+  opacity: 0.9;
 }
 
 .statusline .status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   white-space: nowrap;
 }
 
 .status-model {
   /* The model is the picker's anchor: it grows first and never collapses to
      a couple of characters — the other items wrap instead of squeezing it. */
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   flex: 1 1 auto;
   min-width: 110px;
   max-width: 55%;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   border: 0;
   background: none;
@@ -3203,25 +3505,36 @@ textarea::placeholder {
   text-align: left;
 }
 
+/* The model name keeps the ellipsis; the icon and caret never shrink. */
+.status-model #model-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .status-model:hover,
 .status-item.as-button:hover {
   color: var(--accent);
 }
 
 .status-model::after {
-  content: ' ▾';
+  content: '▾';
+  flex: none;
   color: var(--muted);
+  font-size: 0.9em;
 }
 
 .status-item.as-button {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
   border: 0;
   background: none;
   padding: 0;
   color: var(--muted);
   font-size: var(--fs-xs);
+  transition: color var(--dur-fast) var(--ease);
 }
 
 #status-daemon.on {
@@ -3231,6 +3544,51 @@ textarea::placeholder {
 
 #status-daemon.on:hover {
   color: var(--accent);
+}
+
+/* Token meter: a tiny context-window gauge inside the ctx button — a hairline
+   track with a proportional fill that shifts green → amber → red as the
+   window fills. The meter track is fixed-width so digits don't jiggle it. */
+.token-meter {
+  display: inline-flex;
+  align-items: center;
+}
+
+.token-meter-track {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 25%, transparent);
+}
+
+.token-meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  border-radius: inherit;
+  background: var(--ok);
+  transition:
+    width var(--dur-base) var(--ease),
+    background var(--dur-base) var(--ease);
+}
+
+.token-meter[data-level='mid'] .token-meter-fill {
+  background: var(--warn);
+}
+
+.token-meter[data-level='high'] .token-meter-fill {
+  background: var(--bad);
+}
+
+.token-meter:hover .token-meter-fill {
+  filter: brightness(1.15);
+}
+
+.token-meter-val {
+  color: inherit;
 }
 
 /* Power: the control board. Dormant by default (body[data-power='off']):
@@ -3259,11 +3617,27 @@ textarea::placeholder {
   display: block;
 }
 
-/* Lit: a soft accent halo while the board is on. */
+/* Lit: a soft accent halo that breathes while the board is on. */
 body[data-power='on'] .power {
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
-    0 0 8px color-mix(in srgb, var(--accent) 35%, transparent);
+    0 0 8px var(--accent-glow);
+  animation: power-halo 3.2s var(--ease-soft) infinite;
+}
+
+@keyframes power-halo {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent),
+      0 0 6px color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  50% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+      0 0 13px var(--accent-glow);
+  }
 }
 
 /* Dormant: the board is grey and dim. The button lives in the statusline,
@@ -3285,11 +3659,15 @@ body[data-power='off'] .power {
 @keyframes power-beacon {
   0%,
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent),
+      0 0 6px var(--accent-glow);
   }
 
   50% {
-    box-shadow: 0 0 0 5px transparent;
+    box-shadow:
+      0 0 0 5px transparent,
+      0 0 12px var(--accent-glow);
   }
 }
 
@@ -3332,7 +3710,8 @@ body.waking #power {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body[data-power='off'] .power {
+  body[data-power='off'] .power,
+  body[data-power='on'] .power {
     animation: none;
   }
 
@@ -3804,7 +4183,7 @@ body.waking #power {
     animation: none;
   }
 
-  details.msg.think[open] .think-body,
+  details.msg.think[open] .think-content,
   .term-pill-status.is-running::before {
     animation: none;
   }

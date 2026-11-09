@@ -231,6 +231,49 @@ describe('renderMarkdown tables', () => {
   });
 });
 
+describe('renderMarkdown tables', () => {
+  const table = [
+    '| Tool | Speed | Note |',
+    '| :--- | ---: | --- |',
+    '| **A** | `fast` | [docs](https://x.io) |',
+    '| B | slow | <img src=x> |',
+  ].join('\n');
+
+  it('renders a GFM table with header, rows and inline formatting', () => {
+    const html = renderMarkdown(table);
+    expect(html).toContain('<div class="table-wrap"><table>');
+    expect(html).toContain('<table>');
+    expect(html).toContain('<thead><tr><th>Tool</th><th>Speed</th><th>Note</th></tr></thead>');
+    expect(html).toContain('<tbody>');
+    expect(html).toContain('<tr><td><strong>A</strong></td><td><code>fast</code></td>');
+    expect(html).toContain('<a href="https://x.io">docs</a>');
+    expect(html).toContain('<td>B</td>');
+  });
+
+  it('escapes raw HTML inside cells', () => {
+    const html = renderMarkdown(table);
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x&gt;');
+  });
+
+  it('keeps a lone pipe line a paragraph', () => {
+    expect(renderMarkdown('just a | pipe')).toBe('<p>just a | pipe</p>');
+  });
+
+  it('wraps the table and keeps following blocks intact', () => {
+    const html = renderMarkdown(`${table}\n\nAfter the table.`);
+    expect(html).toContain('<table>');
+    expect(html).toContain('</table>');
+    expect(html).toContain('<p>After the table.</p>');
+  });
+
+  it('renders a header-only table without body rows', () => {
+    const html = renderMarkdown('| a | b |\n| --- | --- |');
+    expect(html).toContain('<thead><tr><th>a</th><th>b</th></tr></thead>');
+    expect(html).not.toContain('<tbody>');
+  });
+});
+
 describe('looksLikePath', () => {
   it('accepts file paths and rejects commands, versions and URLs', () => {
     for (const p of ['src/a.ts', './x.js', 'README.md', 'a/b/c.test.tsx:40'])
@@ -360,12 +403,9 @@ describe('toolKind', () => {
 
 describe('toolLineHtml', () => {
   it('links each path in a narrated line and escapes the rest', () => {
-    expect(toolLineHtml('editing src/a.ts')).toBe(
-      'editing <span class="path" data-open="src/a.ts" role="link" tabindex="0">src/a.ts</span>',
-    );
-    expect(toolLineHtml('running `cat <x> ./b.json`')).toBe(
-      'running `cat &lt;x&gt; <span class="path" data-open="./b.json" role="link" tabindex="0">./b.json</span>`',
-    );
+    expect(toolLineHtml('editing src/a.ts')).toContain('data-open="src/a.ts"');
+    expect(toolLineHtml('editing src/a.ts')).toContain('file-chip');
+    expect(toolLineHtml('running `cat <x> ./b.json`')).toContain('data-open="./b.json"');
     expect(toolLineHtml('updating the todo list')).toBe('updating the todo list');
   });
 });

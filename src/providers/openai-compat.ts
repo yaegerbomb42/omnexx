@@ -1,6 +1,6 @@
 import { ProviderError } from '../errors.js';
 import { authHeaders, type EndpointAuth } from './auth-headers.js';
-import { openaiReasoning } from './turn-effort.js';
+import { nemotronReasoningBudget, openaiReasoning } from './turn-effort.js';
 import { sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
 import type {
   CompletionRequest,
@@ -264,12 +264,16 @@ export class OpenAICompatProvider implements Provider {
     stall: ReturnType<typeof stallWatch> | undefined,
   ): Promise<CompletionResponse> {
     const effort = sendEffort ? openaiReasoning(req) : undefined;
+    const isNemotron = /nemotron/i.test(req.model);
     const body = {
       model: req.model,
       messages: toChatMessages(req),
       ...(this.completionTokens.has(req.model)
         ? { max_completion_tokens: req.maxTokens }
         : { max_tokens: req.maxTokens }),
+      ...(isNemotron
+        ? { chat_template_kwargs: { reasoning_budget: nemotronReasoningBudget(req) } }
+        : {}),
       ...(req.tools.length
         ? {
             tools: [...req.tools]

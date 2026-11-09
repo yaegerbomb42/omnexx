@@ -46,3 +46,18 @@ export function geminiThinking(
   if (req.turnEffort === undefined) return undefined;
   return { thinkingBudget: Math.max(MIN_GEMINI_BUDGET, thinkingBudget(req.turnEffort)) };
 }
+
+/**
+ * Reasoning budget for OpenAI-compatible / NIM reasoning models (like Nemotron).
+ * Prevents reasoning models from burning through 32,000 output tokens on intermediate turns.
+ */
+export function nemotronReasoningBudget(
+  req: Pick<CompletionRequest, 'turnEffort' | 'maxTokens'>,
+): number {
+  if (req.turnEffort === undefined) {
+    // Sensible default for tool-calling turns: 2,048 tokens of thinking
+    return Math.min(2_048, Math.max(256, Math.floor(req.maxTokens * 0.5)));
+  }
+  const budget = thinkingBudget(req.turnEffort);
+  return Math.min(budget, Math.max(256, Math.floor(req.maxTokens * 0.75)));
+}
