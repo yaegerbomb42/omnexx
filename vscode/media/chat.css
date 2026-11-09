@@ -2438,43 +2438,46 @@ details.msg.think[open] > summary::after {
   margin: 0 var(--pad-x) var(--space-4);
   padding: var(--space-4) var(--space-5) var(--space-5);
   background: var(--omnexx-bg-card);
-  border: 1px solid var(--omnexx-border-subtle);
-  border-radius: var(--omnexx-radius);
+  border: 1px solid var(--line);
+  border-radius: 14px;
   box-shadow: var(--shadow-md);
   flex: none;
 }
 
-.input-wrap {
+.input-deck {
   position: relative;
   min-width: 0;
   background: var(--vscode-input-background);
-  border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
   transition:
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease);
 }
 
-.input-wrap:focus-within {
-  border-color: var(--vscode-focusBorder, var(--accent));
-  box-shadow: var(--ring);
+.input-deck:focus-within {
+  border-color: var(--accent, var(--vscode-focusBorder));
+  /* Ambient glow: a crisp accent edge plus a short, soft halo. */
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 12px var(--accent-glow);
 }
 
-/* The dock itself lights up while the input has focus — a soft glow around
+/* The deck itself lights up while the input has focus — a soft glow around
    the whole composer, not just the textarea. */
 .composer:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   box-shadow:
     var(--shadow-lg),
-    0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 textarea {
   width: 100%;
   resize: none;
-  min-height: 42px;
-  max-height: 200px;
+  min-height: 44px;
+  max-height: 180px;
   padding: 11px 48px 11px 13px;
   border: 0;
   border-radius: inherit;
@@ -2483,6 +2486,21 @@ textarea {
   font: inherit;
   line-height: 1.45;
   display: block;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+textarea::-webkit-scrollbar {
+  width: 6px;
+}
+
+textarea::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 3px;
+}
+
+textarea::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 textarea:focus {
@@ -2506,40 +2524,80 @@ textarea::placeholder {
   border-radius: 50%;
   background: var(--vscode-button-background, var(--accent));
   color: var(--vscode-button-foreground, #fff);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
   transition:
-    background var(--dur-fast) var(--ease),
+    background var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
     opacity var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
 
 .send:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground, var(--vscode-button-background, var(--accent)));
+  /* Tactile lift: the button rises a hair and casts a colored shadow. */
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.send:active:not(:disabled) {
+  transform: translateY(0) scale(0.94);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
 }
 
 .send:disabled {
   background: var(--card);
   color: var(--muted);
   opacity: 0.65;
+  box-shadow: none;
 }
 
+/* Both glyphs share one grid cell; busy morphs Send into a red Stop square. */
 .send svg {
+  grid-area: 1 / 1;
   width: 15px;
   height: 15px;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-base) var(--ease-spring);
 }
 
-.send .stop-ico,
-.send.as-stop .send-ico {
-  display: none;
+.send .send-ico {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.send .stop-ico {
+  opacity: 0;
+  transform: scale(0.45) rotate(-90deg);
 }
 
 .send.as-stop {
-  background: color-mix(in srgb, var(--bad) 82%, transparent);
+  background: color-mix(in srgb, var(--bad) 92%, #000);
   color: var(--vscode-button-foreground, #fff);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+.send.as-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 94%, #fff);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--bad) 45%, transparent);
+}
+
+.send.as-stop .send-ico {
+  opacity: 0;
+  transform: scale(0.45) rotate(90deg);
 }
 
 .send.as-stop .stop-ico {
-  display: block;
-  color: currentColor;
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send,
+  .send svg {
+    transition: none;
+  }
 }
 
 .composer .row {
@@ -2567,32 +2625,75 @@ textarea::placeholder {
 }
 
 .modes {
+  position: relative;
   display: inline-flex;
-  gap: var(--space-1);
-  padding: var(--space-1);
+  gap: 0;
+  padding: 2px;
   border: 1px solid var(--line);
   border-radius: var(--radius-full);
   background: var(--card);
+  isolation: isolate;
+}
+
+/* The glider: one pill that slides between the three equal segments. */
+.modes::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 1px 4px rgb(0 0 0 / 14%);
+  transition:
+    transform var(--dur-base) var(--ease-spring),
+    background var(--dur-base) var(--ease);
+  z-index: 0;
+}
+
+.modes:has(button[data-mode='plan'][aria-pressed='true'])::before {
+  transform: translateX(100%);
+}
+
+.modes:has(button[data-mode='run'][aria-pressed='true'])::before {
+  transform: translateX(200%);
 }
 
 .modes button {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-width: 4.5em;
   border: 0;
   background: none;
   border-radius: var(--radius-full);
-  padding: 2px 9px;
+  padding: 3px 9px;
   color: var(--muted);
   font-size: var(--fs-sm);
+  font-weight: 500;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
 }
 
-.modes button:hover {
-  background: color-mix(in srgb, var(--accent) 12%, var(--vscode-toolbar-hoverBackground));
+.modes button:hover:not([aria-pressed='true']) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--fg);
 }
 
 .modes button[aria-pressed='true'] {
-  background: var(--accent-soft);
+  background: transparent;
   color: var(--accent);
   font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modes::before {
+    transition: none;
+  }
 }
 
 /* Status line: one quiet row — model · tokens · step — with the context meter at the

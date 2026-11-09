@@ -655,16 +655,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     <span class="grow"></span>
     <button id="status-daemon" class="status-item as-button" data-action="toggleDaemon" title="Click to start/stop 24/7 Autonomous Daemon"><svg class="status-ico" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M9 1 3 9h3.5L6 15l6-8H8.5z"/></svg><span id="status-daemon-label">24/7 Off</span></button>
     <span class="sep" aria-hidden="true">·</span>
-    <button id="status-ctx" class="status-item as-button" data-action="inspect" title="Context in use; click to see, edit or delete what the model gets">ctx —</button>
+    <button id="status-ctx" class="status-item as-button token-meter" data-action="inspect" data-level="low" title="Context in use; click to see, edit or delete what the model gets">
+      <span class="token-meter-track"><span id="ctx-fill" class="token-meter-fill" style="width:0%"></span></span>
+      <span id="ctx-val" class="token-meter-val">ctx 0%</span>
+    </button>
     <span class="sep" aria-hidden="true">·</span>
-    <button id="sb-open-settings" class="status-item as-button" data-action="open-sandbox-settings" title="Sandbox: mounts, env masks, airgap, and checkpoint timeline">Sandbox</button>
+    <button id="sb-open-settings" class="status-item as-button" data-action="open-sandbox-settings" title="Sandbox: mounts, env masks, airgap, and checkpoint timeline"><svg class="status-ico sandbox-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 11 8 15l6-4V5L8 1 2 5zM2 5l6 4 6-4M8 9v6"/></svg><span class="sb-label">Sandbox</span></button>
     <span class="sep" aria-hidden="true">·</span>
-    <button id="status-settings" class="status-item as-button" data-action="settings" title="Settings (Click to configure models, providers & autonomous)"><svg class="status-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg>Settings</button>
+    <button id="status-settings" class="status-item as-button" data-action="settings" title="Settings (Click to configure models, providers & autonomous)"><svg class="status-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/></svg><span class="settings-label">Settings</span></button>
   </div>
-  <div class="input-wrap">
+  <form id="composer-form" class="input-deck" autocomplete="off">
     <textarea id="input" rows="1" aria-label="Message omnexx"></textarea>
-    <button id="send" class="send" title="Send (Enter)" aria-label="Send"><svg class="stop-ico" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg><svg class="send-ico" viewBox="0 0 16 16"><path d="M2 8l11-5-3.5 11-2.2-4.3z M7.3 9.7 13 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
-  </div>
+    <span class="key-hint" aria-hidden="true">Enter ↵ · ⇧↵ newline</span>
+    <button id="send-btn" class="send" type="button" title="Send (Enter)" aria-label="Send"><svg class="stop-ico" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg><svg class="send-ico" viewBox="0 0 16 16"><path d="M2 8l11-5-3.5 11-2.2-4.3z M7.3 9.7 13 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+  </form>
   <div class="row">
     <div class="modes" role="group" aria-label="Mode">
       <button data-mode="chat" aria-pressed="true" title="Work turn by turn with you">Chat</button>
