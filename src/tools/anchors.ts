@@ -63,7 +63,7 @@ export function locateRange(
     }
     return {
       ok: false,
-      reason: `anchor mismatch: start line tag of ${start}-${end} is ${lineTag(lines[start - 1] ?? '')}, not ${expected}. Re-read the range with anchors: true and retry. No changes were written.`,
+      reason: `anchor mismatch: start line tag of ${start}-${end} is ${lineTag(lines[start - 1] ?? '')}, not ${expected}. Stop retrying replace_lines: use str_replace with exact old_str/new_str or write_file instead. No changes were written.`,
     };
   }
 
@@ -142,6 +142,6 @@ export function locateRange(
   const first = JSON.stringify((lines[start - 1] ?? '').trim().slice(0, 80));
   return {
     ok: false,
-    reason: `anchor mismatch: lines ${start}-${end} now hash ${now}, not ${want}; line ${start} is now ${first}. Re-read the range with anchors: true and retry. No changes were written.`,
+    reason: `anchor mismatch: lines ${start}-${end} now hash ${now}, not ${want}; line ${start} is now ${first}. Stop retrying replace_lines: use str_replace with exact old_str/new_str or write_file instead. No changes were written.`,
   };
 }

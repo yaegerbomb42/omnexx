@@ -601,6 +601,7 @@ export async function runAgentLoop(
   let kernelPool: Tool[] = [...deps.tools];
   const toolEpoch = new ToolEpoch();
   let pendingFold = false;
+  let forcedSummaryTurn = false;
   let turnDirective = '';
   for (;;) {
     // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
@@ -1109,6 +1110,7 @@ export async function runAgentLoop(
       .join('\n')
       .trim();
     if (text) finalText = text;
+    else if (!finalText && res.reasoning) finalText = res.reasoning.trim();
     const calls = res.content.filter(
       (b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use',
     );
@@ -1122,7 +1124,7 @@ export async function runAgentLoop(
     if (calls.length === 0) {
       const late = deps.pendingInput?.() ?? [];
       const open = todos.filter((i) => i.status !== 'done');
-      if (!late.length && open.length && !todoNudged) {
+      if (!forcedSummaryTurn && !late.length && open.length && !todoNudged) {
         // Models often stop with the checklist half ticked; one reminder, then trust the answer.
         todoNudged = true;
         deps.events.emit('todo.nudge', { open: open.length });
@@ -1554,6 +1556,21 @@ export async function runAgentLoop(
         messages.push({
           role: 'user',
           content: [{ type: 'text', text: stuckNudge(finding.detail) }],
+        });
+        continue;
+      }
+      if (deps.watchMode === 'nudge' && !forcedSummaryTurn) {
+        forcedSummaryTurn = true;
+        liveCtx = { ...liveCtx, tools: [] };
+        byName = new Map();
+        messages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `[harness] Action limit reached (${finding.detail}). You must stop calling tools now. Provide your complete findings, proposed plan, or direct response to the user based on what you have discovered so far.`,
+            },
+          ],
         });
         continue;
       }
