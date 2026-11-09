@@ -34,11 +34,12 @@ export type { ReproTest, ReproResult, ReproContext } from './reproduce.js';
 export {
   extractPatchDiff,
   formatForSubmission,
+  ensureGitApplyPatch,
   getDiffFromBase,
   isDiffEmpty,
   summarizePatch,
 } from './patch-diff.js';
-export type { PatchDiff } from './patch-diff.js';
+export type { PatchDiff, SubmissionFormatOptions } from './patch-diff.js';
 
 export {
   initialRepairState,

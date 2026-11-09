@@ -45,7 +45,10 @@ export async function extractPatchDiff(
   }
 
   const rawDiff = diffOut.stdout;
-  const filteredDiff = filterVendoredFiles(rawDiff);
+  let filteredDiff = filterVendoredFiles(rawDiff);
+  if (filteredDiff && !filteredDiff.endsWith('\n')) {
+    filteredDiff += '\n';
+  }
   const files = extractChangedFiles(filteredDiff);
   const stats = computeDiffStats(filteredDiff);
 
@@ -101,11 +104,16 @@ function computeDiffStats(diff: string): { additions: number; deletions: number 
   return { additions, deletions };
 }
 
+export interface SubmissionFormatOptions {
+  /** If true, preserves a/ and b/ prefixes for git apply -p1 compatibility */
+  preservePrefixes?: boolean;
+}
+
 /**
  * Format a diff for SWE-bench submission.
- * Strips git headers and normalizes paths.
+ * Strips index lines and optionally normalizes paths.
  */
-export function formatForSubmission(diff: string): string {
+export function formatForSubmission(diff: string, options: SubmissionFormatOptions = {}): string {
   const lines = diff.split('\n');
   const output: string[] = [];
   let inHeader = false;
@@ -118,16 +126,103 @@ export function formatForSubmission(diff: string): string {
     if (line.startsWith('index ') && inHeader) {
       continue;
     }
-    if (line.startsWith('---') || line.startsWith('+++')) {
+    if (line.startsWith('---')) {
       inHeader = false;
-      const path = line.slice(4).replace(/^a\/|^b\//, '');
-      output.push(`${line.slice(0, 3)} ${path}`);
+      if (options.preservePrefixes) {
+        const path = line.slice(4).trim();
+        const normalized =
+          path === '/dev/null' || path.startsWith('a/') ? path : `a/${path.replace(/^b\//, '')}`;
+        output.push(`--- ${normalized}`);
+      } else {
+        const path = line.slice(4).replace(/^a\/|^b\//, '');
+        output.push(`${line.slice(0, 3)} ${path}`);
+      }
+      continue;
+    }
+    if (line.startsWith('+++')) {
+      inHeader = false;
+      if (options.preservePrefixes) {
+        const path = line.slice(4).trim();
+        const normalized =
+          path === '/dev/null' || path.startsWith('b/') ? path : `b/${path.replace(/^a\//, '')}`;
+        output.push(`+++ ${normalized}`);
+      } else {
+        const path = line.slice(4).replace(/^a\/|^b\//, '');
+        output.push(`${line.slice(0, 3)} ${path}`);
+      }
       continue;
     }
     output.push(line);
   }
 
   return output.join('\n').trim();
+}
+
+/**
+ * Ensures a patch string contains standard git unified diff headers with standard
+ * `a/` and `b/` prefixes compatible with `git apply -p1` across modified, new,
+ * and deleted files.
+ */
+export function ensureGitApplyPatch(diff: string): string {
+  if (!diff.trim()) return '';
+  const sections = diff.split(/^(?=diff --git |--- )/m).filter(Boolean);
+  const formattedSections: string[] = [];
+
+  for (const section of sections) {
+    const lines = section.split('\n');
+    let filePath = '';
+    let hasGitHeader = false;
+
+    // Scan for path
+    for (const line of lines) {
+      if (line.startsWith('diff --git ')) {
+        hasGitHeader = true;
+        const match = /^diff --git a\/(\S+) b\/(\S+)/.exec(line);
+        if (match?.[2]) filePath = match[2];
+        break;
+      }
+      if (line.startsWith('+++ ') && !filePath) {
+        const candidate = line.slice(4).trim();
+        if (candidate !== '/dev/null') filePath = candidate.replace(/^b\//, '');
+      }
+      if (line.startsWith('--- ') && !filePath) {
+        const candidate = line.slice(4).trim();
+        if (candidate !== '/dev/null') filePath = candidate.replace(/^a\//, '');
+      }
+    }
+
+    const processedLines: string[] = [];
+    if (!hasGitHeader && filePath) {
+      processedLines.push(`diff --git a/${filePath} b/${filePath}`);
+    }
+
+    for (const line of lines) {
+      if (line.startsWith('--- ')) {
+        const raw = line.slice(4).trim();
+        if (raw === '/dev/null') {
+          processedLines.push('--- /dev/null');
+        } else {
+          const clean = raw.replace(/^[ab]\//, '');
+          processedLines.push(`--- a/${clean}`);
+        }
+      } else if (line.startsWith('+++ ')) {
+        const raw = line.slice(4).trim();
+        if (raw === '/dev/null') {
+          processedLines.push('+++ /dev/null');
+        } else {
+          const clean = raw.replace(/^[ab]\//, '');
+          processedLines.push(`+++ b/${clean}`);
+        }
+      } else {
+        processedLines.push(line);
+      }
+    }
+    formattedSections.push(processedLines.join('\n'));
+  }
+
+  let result = formattedSections.join('\n');
+  if (!result.endsWith('\n')) result += '\n';
+  return result;
 }
 
 /**

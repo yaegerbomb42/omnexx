@@ -25,6 +25,7 @@ const MAX_OUTPUT_CHARS = 4_000;
 export interface ReproTest {
   command: string;
   files: { path: string; content: string }[];
+  timeoutMs?: number;
 }
 
 export interface ReproResult {
@@ -207,7 +208,7 @@ export async function runReproTest(
     const res = await executor(test.command, {
       cwd: worktree,
       env,
-      timeoutMs: REPRO_TIMEOUT_MS,
+      timeoutMs: test.timeoutMs ?? REPRO_TIMEOUT_MS,
       oneShot: true,
     });
 
