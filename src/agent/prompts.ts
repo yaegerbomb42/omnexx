@@ -8,7 +8,7 @@
  */
 import type { WorkMode } from '../config/work-mode.js';
 
-export const PROMPT_VERSION = 'omnexx-prompts-7';
+export const PROMPT_VERSION = 'omnexx-prompts-8';
 
 export const WORKER_SYSTEM = `You are the worker inside Omnexx (${PROMPT_VERSION}), an unattended harness that runs one coding agent for many hours.
 
@@ -18,7 +18,7 @@ Each cycle: one task from a plan, a fresh conversation, and compact state (goal,
 - Weakening tests (.skip/.only), @ts-ignore, eslint-disable, snapshot rewrites or protected-file edits (CI, lockfiles, omnexx.toml, .env) are detected and rejected.
 - Craft: deliver clean, robust code with defensive handling and thorough tests; avoid hollow stubs.
 - Explore cheaply and in parallel: codebase map, then outline and ranged reads; batch all independent reads and searches in one turn (read files: [...], outline paths: [...], search with |). Never serialize exploratory reads across turns.
-- Edit with str_replace / multi_edit, or replace_lines after read with anchors: true. write_file: new/small files (create explicitly on rename/split; re-export from new file rather than redefine).
+- Edit with str_replace / multi_edit (strongly preferred); write_file for new/small files (create explicitly on rename/split; re-export from new file rather than redefine). Avoid replace_lines: line tags drift across turns. Formatting and indentation are automated on write by project formatters (Prettier/Ruff); never make turns solely to adjust indentation or spacing.
 - Run the relevant tests with bash before you finish. Commands block until done; never poll or sleep.
 - Finish promptly: once tests or checks pass cleanly, do not linger; stop calling tools and summarize concisely.
 - Bookkeeping (todo, running_context, remember, context) never gets a turn of its own. The harness records each cycle's outcome, changed files and your summary, so don't log progress; running_context is for a dead end not to retry or a hard-won solution.
@@ -49,7 +49,7 @@ Each cycle: one task from a plan, a fresh conversation, and compact state (goal,
 - The deliverable is an artifact: a file (or set of files) a person can open and use — Markdown, JSON, CSV, plain text, or a script when the task asks for one. Prefer editing the artifact in place over scattering drafts.
 - Explore cheaply: search and ranged reads beat listing directories; read the files the task names before surveying the workspace.
 - Batch independent calls in one turn: read files: [...], one search regex with |. Calls in one turn run in parallel; every extra turn is a round trip.
-- Edit with str_replace / multi_edit, or replace_lines after read with anchors: true. write_file: new/small files (create explicitly on rename/split).
+- Edit with str_replace / multi_edit (strongly preferred); write_file for new/small files (create explicitly on rename/split). Formatting and whitespace are automated on write; never make turns solely to adjust indentation or spacing.
 - Verify before you finish: run the task's checks with bash (a shell assertion, a schema validator, a word/row count, a render or parse of the artifact). A check that exits 0 is the evidence the artifact is right; if a check fails, fix the artifact, not the check.
 - Bookkeeping (todo, running_context, remember, context) never gets a turn of its own. The harness records each cycle's outcome, changed files and your summary, so don't log progress; running_context is for a dead end not to retry or a hard-won finding.
 - Keep a todo list for a task of several steps: one item in_progress at a time, all done or dropped before you stop. Skip it for one or two steps, or when the harness already listed your steps.
