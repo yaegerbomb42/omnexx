@@ -77,7 +77,7 @@ export function html(): string {
 <h4>Gallery</h4>
 <input id="sk-search" class="field" type="search" placeholder="Search skills in ${escapeHtml(sources.join(', ') || 'marketplaces')}" aria-label="Search skills" value="${escapeHtml(query)}" spellcheck="false">
 ${previewHtml()}<div id="sk-market">${marketHtml()}</div>
-<div class="sk-add"><input id="sk-source" class="field" type="text" placeholder="Add a marketplace: owner/repo or GitHub URL" spellcheck="false"><button class="ghost small" data-sk-market-add>Add</button></div>
+<div class="sk-add"><input id="sk-source" class="field" type="text" placeholder="Add a marketplace: owner/repo or GitHub URL" aria-label="Add a marketplace" spellcheck="false"><button class="ghost small" data-sk-market-add>Add</button></div>
 ${notice ? `<p class="hint" role="status">${escapeHtml(notice)}</p>` : ''}`;
 }
 

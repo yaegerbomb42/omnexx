@@ -151,6 +151,84 @@ describe('renderMarkdown', () => {
     expect(evil).toContain('&lt;img src=x&gt;');
     expect(evil).not.toContain('<img');
   });
+
+  it('does not put blank lines between diff lines (spans join with no separator)', () => {
+    const html = renderMarkdown(
+      [
+        '```diff',
+        '--- a/src/app.ts',
+        '+++ b/src/app.ts',
+        ' const a = 1;',
+        '-const b = 2;',
+        '+const b = 3;',
+        '```',
+      ].join('\n'),
+    );
+    // The spans are display:block inside <pre>: a '\n' between them would
+    // render as a blank line after every diff line, doubling the card height.
+    expect(html).toContain('</span><span class="diff-line');
+    expect(html).not.toContain('</span>\n<span class="diff-line');
+  });
+
+  it('does not put blank lines between numbered code rows', () => {
+    const html = renderMarkdown(
+      [
+        '```ts',
+        'const a = 1;',
+        'const b = 2;',
+        'const c = 3;',
+        'const d = 4;',
+        'const e = 5;',
+        'const f = 6;',
+        '```',
+      ].join('\n'),
+    );
+    expect(html).toContain('</span><span class="code-line');
+    expect(html).not.toContain('</span>\n<span class="code-line');
+  });
+});
+
+describe('renderMarkdown tables', () => {
+  const table = [
+    '| Tool | Speed | Note |',
+    '| :--- | ---: | --- |',
+    '| **A** | `fast` | [docs](https://x.io) |',
+    '| B | slow | <img src=x> |',
+  ].join('\n');
+
+  it('renders a GFM table with header, rows and inline formatting', () => {
+    const html = renderMarkdown(table);
+    expect(html).toContain('<div class="table-wrap"><table>');
+    expect(html).toContain('<table>');
+    expect(html).toContain('<thead><tr><th>Tool</th><th>Speed</th><th>Note</th></tr></thead>');
+    expect(html).toContain('<tbody>');
+    expect(html).toContain('<tr><td><strong>A</strong></td><td><code>fast</code></td>');
+    expect(html).toContain('<a href="https://x.io">docs</a>');
+    expect(html).toContain('<td>B</td>');
+  });
+
+  it('escapes raw HTML inside cells', () => {
+    const html = renderMarkdown(table);
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x&gt;');
+  });
+
+  it('keeps a lone pipe line a paragraph', () => {
+    expect(renderMarkdown('just a | pipe')).toBe('<p>just a | pipe</p>');
+  });
+
+  it('wraps the table and keeps following blocks intact', () => {
+    const html = renderMarkdown(`${table}\n\nAfter the table.`);
+    expect(html).toContain('<table>');
+    expect(html).toContain('</table>');
+    expect(html).toContain('<p>After the table.</p>');
+  });
+
+  it('renders a header-only table without body rows', () => {
+    const html = renderMarkdown('| a | b |\n| --- | --- |');
+    expect(html).toContain('<thead><tr><th>a</th><th>b</th></tr></thead>');
+    expect(html).not.toContain('<tbody>');
+  });
 });
 
 describe('renderMarkdown tables', () => {

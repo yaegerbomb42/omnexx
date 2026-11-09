@@ -137,13 +137,15 @@ function place(): void {
   const r = anchor?.getBoundingClientRect();
   const below = (r?.bottom ?? 40) + 6;
   const height = Math.min(el.offsetHeight || 320, Math.min(window.innerHeight * 0.6, 460));
-  /* The anchor sits in the bottom statusline: when the list would run past
-     the viewport, open upward from the anchor instead of clipping. */
-  if (below + height > window.innerHeight && (r?.top ?? 0) - 6 - height > 0) {
-    el.style.top = `${String(Math.round((r?.top ?? 0) - 6 - height))}px`;
-  } else {
-    el.style.top = `${String(Math.round(below))}px`;
-  }
+  /* The anchor usually sits in the bottom statusline: when the list would run
+     past the viewport, open upward from the anchor instead of clipping. */
+  const y =
+    below + height > window.innerHeight && (r?.top ?? 0) - 6 - height > 0
+      ? (r?.top ?? 0) - 6 - height
+      : below;
+  // Neither direction fits (short viewport, tall list, mid-panel anchor):
+  // pin the picker inside the viewport instead of running past the bottom.
+  el.style.top = `${String(Math.max(6, Math.min(Math.round(y), window.innerHeight - height - 6)))}px`;
 }
 
 export function isOpen(): boolean {
@@ -264,6 +266,29 @@ export function wire(openSettings: () => void): void {
     if (!isOpen()) return;
     const t = e.target instanceof Node ? e.target : null;
     if (t && (el.contains(t) || anchor?.contains(t))) return;
+    close();
+  });
+  // The picker is positioned against the anchor, so it must track the anchor
+  // when the window resizes or any ancestor scrolls (flip up/down as needed).
+  window.addEventListener('resize', () => {
+    if (isOpen()) place();
+  });
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (isOpen()) place();
+    },
+    true,
+  );
+  // Keyboard/tab dismissal: close when focus leaves the picker to somewhere
+  // that is neither the picker nor its anchor. A null relatedTarget (e.g. a
+  // mousedown on an item) must not close it before the click lands, and
+  // focusing the anchor must not close it either (the anchor toggles it).
+  document.addEventListener('focusout', (e) => {
+    if (!isOpen()) return;
+    const next = (e as FocusEvent).relatedTarget;
+    if (next === null) return;
+    if (next instanceof Node && (el.contains(next) || anchor?.contains(next))) return;
     close();
   });
 }

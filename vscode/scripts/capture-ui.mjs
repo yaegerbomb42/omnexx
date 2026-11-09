@@ -140,8 +140,8 @@ Theme: **VS Code Dark Modern**
 ${capturedImages
   .map(
     (img) => `### ${img.label}
-File: \`${img.path}\` (${img.sizeKb} KB)
 
+File: \`${img.path}\` (${img.sizeKb} KB)
 ![${img.label}](./${img.path})
 
 ---`,

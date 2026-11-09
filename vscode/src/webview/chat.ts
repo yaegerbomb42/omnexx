@@ -433,7 +433,22 @@ function kindNamesForSummary(lines: readonly string[]): string {
   const seen = new Set<string>();
   for (const line of lines) {
     const k = toolKind(line);
-    const name = k === 'run' ? 'run' : k === 'read' ? 'read' : k === 'edit' ? 'edit' : k === 'diff' ? 'diff' : k === 'test' ? 'test' : k === 'search' ? 'search' : k === 'mcp' ? 'mcp' : 'tool';
+    const name =
+      k === 'run'
+        ? 'run'
+        : k === 'read'
+          ? 'read'
+          : k === 'edit'
+            ? 'edit'
+            : k === 'diff'
+              ? 'diff'
+              : k === 'test'
+                ? 'test'
+                : k === 'search'
+                  ? 'search'
+                  : k === 'mcp'
+                    ? 'mcp'
+                    : 'tool';
     seen.add(name);
   }
   return [...seen].join(', ');
@@ -448,7 +463,11 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
   const validLines = b.lines.filter((l) => l.trim());
   if (!validLines.length) return '';
 
-  const renderFileCluster = (lines: readonly string[], startIdx: number, isTailLive: boolean): string => {
+  const renderFileCluster = (
+    lines: readonly string[],
+    startIdx: number,
+    isTailLive: boolean,
+  ): string => {
     const chips = lines
       .map((line, i) => {
         const chip = fileActionChipHtml(line);
@@ -458,7 +477,10 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
         return `<span class="file-cluster-chip${live}"><span class="action-pill k-${kind}"><span class="tool-text">${toolLineHtml(line)}</span></span></span>`;
       })
       .join('');
-    const livePulse = isTailLive && startIdx + lines.length - 1 === validLines.length - 1 ? '<span class="tool-pulse" aria-hidden="true"></span>' : '';
+    const livePulse =
+      isTailLive && startIdx + lines.length - 1 === validLines.length - 1
+        ? '<span class="tool-pulse" aria-hidden="true"></span>'
+        : '';
     return `<li class="tool file-cluster-row"><span class="file-cluster-strip">${chips}</span>${livePulse}</li>`;
   };
 
@@ -493,7 +515,14 @@ function renderToolCluster(b: Block, isActiveTail: boolean, startedAt?: number):
       .map((run) => {
         if (run.fileCluster && run.at.length >= 2) {
           const head = `<li class="tool-run-head"><span class="tool-badge k-${run.kind}">${toolBadgeLabel(run.kind)}</span><span>${String(run.at.length)} files</span></li>`;
-          return head + renderFileCluster(run.at.map((i) => lines[i] ?? ''), offset + (run.at[0] ?? 0), isActiveTail);
+          return (
+            head +
+            renderFileCluster(
+              run.at.map((i) => lines[i] ?? ''),
+              offset + (run.at[0] ?? 0),
+              isActiveTail,
+            )
+          );
         }
         if (run.fileCluster && run.at.length === 1) {
           const i = run.at[0] ?? 0;
@@ -560,7 +589,7 @@ function messageHtml(b: Block, isActiveTail: boolean, seenAt?: number): string {
       seenAt !== undefined
         ? new Date(seenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
-    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,#7c5cff,#f5a623)"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span><button class="reuse-btn" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}<span class="reuse-label">Edit / Resend</span></button>${time ? `<span class="msg-time">${time}</span>` : ''}</div><div class="text">${escapeHtml(body)}</div></div>`;
+    return `<div class="msg user"><span class="msg-accent" aria-hidden="true" style="background:linear-gradient(90deg,var(--accent),var(--amber))"></span><div class="who"><span class="msg-avatar" aria-hidden="true">👤</span><span>You</span><button class="reuse-btn" data-reuse="${id}" title="Edit and resend" aria-label="Edit and resend">${ICON_EDIT}<span class="reuse-label">Edit / Resend</span></button>${time ? `<span class="msg-time">${time}</span>` : ''}</div><div class="text">${escapeHtml(body)}</div></div>`;
   }
 
   if (b.kind === 'act') {
@@ -809,8 +838,9 @@ function drawStats(s: State): void {
   const pct = contextPercent(s.context);
   const parts = s.context?.parts;
   const statusTokens = el('status-tokens', HTMLElement);
-  const statusTokensLabel = document.getElementById('status-tokens-label');
-  if (statusTokensLabel) statusTokensLabel.textContent = `${formatTokens(tokens)} tok`;
+  // The label is its own span so the tokens SVG survives the update.
+  const tokensLabel = statusTokens.querySelector<HTMLElement>('#status-tokens-label');
+  if (tokensLabel) tokensLabel.textContent = `${formatTokens(tokens)} tok`;
   else statusTokens.textContent = `${formatTokens(tokens)} tok`;
   statusTokens.title = u
     ? `${formatTokens(u.tokens.input)} in (${String(cacheHitPercent(u))}% from cache), ${formatTokens(u.tokens.output)} out`

@@ -54,6 +54,11 @@
   --z-pop: 20;
   --z-suggest: 25;
   --z-overlay: 40;
+  /* The model picker floats above every overlay, including the settings page
+     (z-index 100): it opens from the settings model field, so at --z-pop it
+     rendered underneath the settings overlay — open in the DOM, invisible
+     and unclickable. */
+  --z-picker: 110;
 
   /* Surfaces: one flat card style on one border style. */
   --fg: var(--vscode-foreground);

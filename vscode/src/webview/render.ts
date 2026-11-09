@@ -204,17 +204,22 @@ function startsBlock(line: string): boolean {
 
 /** Renders unified diff lines with semantic line classes for instant visual scanning. */
 function renderDiffLines(lines: readonly string[]): string {
-  return lines
-    .map((raw) => {
-      const esc = escapeHtml(raw);
-      if (raw.startsWith('+++') || raw.startsWith('---'))
-        return `<span class="diff-line diff-meta">${esc}</span>`;
-      if (raw.startsWith('@@')) return `<span class="diff-line diff-hunk">${esc}</span>`;
-      if (raw.startsWith('+')) return `<span class="diff-line diff-add">${esc}</span>`;
-      if (raw.startsWith('-')) return `<span class="diff-line diff-del">${esc}</span>`;
-      return `<span class="diff-line">${esc}</span>`;
-    })
-    .join('\n');
+  return (
+    lines
+      .map((raw) => {
+        const esc = escapeHtml(raw);
+        if (raw.startsWith('+++') || raw.startsWith('---'))
+          return `<span class="diff-line diff-meta">${esc}</span>`;
+        if (raw.startsWith('@@')) return `<span class="diff-line diff-hunk">${esc}</span>`;
+        if (raw.startsWith('+')) return `<span class="diff-line diff-add">${esc}</span>`;
+        if (raw.startsWith('-')) return `<span class="diff-line diff-del">${esc}</span>`;
+        return `<span class="diff-line">${esc}</span>`;
+      })
+      // Joined with no separator: the spans are display:block inside <pre>, so
+      // a '\n' between them would render as a blank line after every diff line
+      // (doubling the card's height). Plain-text code below keeps '\n' joins.
+      .join('')
+  );
 }
 
 /** The file a unified diff touches, from its `+++` (or `---`) header line. */
@@ -267,12 +272,14 @@ function fenceBlock(lines: readonly string[], start: number): Parsed {
   const numbered = [...body];
   if (numbered.at(-1) === '') numbered.pop();
   if (numbered.length > 5) {
+    // Joined with no separator: the rows are display:flex inside <pre>, so a
+    // '\n' between them would render as a blank line after every code line.
     const rows = numbered
       .map(
         (line, n) =>
           `<span class="code-line"><span class="code-ln" aria-hidden="true">${String(n + 1)}</span><span>${escapeHtml(line)}</span></span>`,
       )
-      .join('\n');
+      .join('');
     return { html: `<pre${attr}><code>${rows}</code></pre>`, next: i + 1 };
   }
   return {
@@ -308,14 +315,15 @@ function tableBlock(lines: readonly string[], start: number): Parsed {
   i++;
   const head = `<thead><tr>${headers.map((h) => `<th>${inline(h)}</th>`).join('')}</tr></thead>`;
   const body: string[] = [];
-  while (
-    i < lines.length &&
-    isTableRow(lines[i] ?? '') &&
-    !isTableSeparator(lines[i] ?? '')
-  ) {
+  while (i < lines.length && isTableRow(lines[i] ?? '') && !isTableSeparator(lines[i] ?? '')) {
     const cells = tableCells(lines[i] ?? '');
     while (cells.length < headers.length) cells.push('');
-    body.push(`<tr>${cells.slice(0, headers.length).map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`);
+    body.push(
+      `<tr>${cells
+        .slice(0, headers.length)
+        .map((cell) => `<td>${inline(cell)}</td>`)
+        .join('')}</tr>`,
+    );
     i++;
   }
   const tbody = body.length ? `<tbody>${body.join('')}</tbody>` : '';
@@ -422,8 +430,7 @@ export function thinkStats(body: string, seenAt?: number): ThinkStats {
   const clean = body.trim();
   const words = clean ? clean.split(/\s+/).length : 0;
   const tokens = formatTokens(Math.max(1, Math.round(words * 1.3)));
-  const elapsed =
-    seenAt !== undefined ? formatElapsedMs(Date.now() - seenAt) : null;
+  const elapsed = seenAt !== undefined ? formatElapsedMs(Date.now() - seenAt) : null;
   return { words, tokens, elapsed };
 }
 
@@ -584,12 +591,19 @@ export function extractPillCmd(line: string): { cmd: string; isCommand: boolean 
   return { cmd: line.trim(), isCommand: false };
 }
 
-function pillStatusHtml(status: PillStatus, elapsedLabel: string, exitCode?: number | null): string {
+function pillStatusHtml(
+  status: PillStatus,
+  elapsedLabel: string,
+  exitCode?: number | null,
+): string {
   if (status === 'running') {
     return `<span class="term-pill-status is-running" title="Running"><span class="pill-spin" aria-hidden="true"></span>Running</span>`;
   }
   if (status === 'error') {
-    const code = typeof exitCode === 'number' ? ` <span class="pill-exit">exit ${String(exitCode)}</span>` : '';
+    const code =
+      typeof exitCode === 'number'
+        ? ` <span class="pill-exit">exit ${String(exitCode)}</span>`
+        : '';
     return `<span class="term-pill-status is-error" title="Failed${typeof exitCode === 'number' ? ` (exit ${String(exitCode)})` : ''}"><span class="pill-badge-icon" aria-hidden="true">!</span><span>Failed</span>${code}</span>`;
   }
   return `<span class="term-pill-status is-success" title="Succeeded in ${escapeHtml(elapsedLabel || '—')}"><span class="pill-badge-icon" aria-hidden="true">✓</span>${elapsedLabel ? `<span class="pill-elapsed">${escapeHtml(elapsedLabel)}</span>` : '<span>Done</span>'}</span>`;
@@ -629,10 +643,29 @@ export function termPillItemHtml(
 function fileMicroIcon(path: string): string {
   const ext = path.includes('.') ? (path.split('.').pop() ?? '').toLowerCase() : '';
   const icons: Record<string, string> = {
-    ts: 'TS', tsx: 'TS', js: 'JS', jsx: 'JS', mjs: 'JS', cjs: 'JS',
-    json: '{}', css: '#', scss: '#', html: '<>', md: 'M↓', py: 'PY',
-    rs: 'RS', go: 'GO', yml: 'Y', yaml: 'Y', sh: '$_', bash: '$_',
-    svg: '◇', png: '◫', jpg: '◫', test: '✓', spec: '✓',
+    ts: 'TS',
+    tsx: 'TS',
+    js: 'JS',
+    jsx: 'JS',
+    mjs: 'JS',
+    cjs: 'JS',
+    json: '{}',
+    css: '#',
+    scss: '#',
+    html: '<>',
+    md: 'M↓',
+    py: 'PY',
+    rs: 'RS',
+    go: 'GO',
+    yml: 'Y',
+    yaml: 'Y',
+    sh: '$_',
+    bash: '$_',
+    svg: '◇',
+    png: '◫',
+    jpg: '◫',
+    test: '✓',
+    spec: '✓',
   };
   return icons[ext] ?? (ext ? ext.slice(0, 2).toUpperCase() : '•');
 }
@@ -649,8 +682,14 @@ function fileChipHtml(path: string, extraClass = ''): string {
 
 function diffStatPillsHtml(adds: number, dels: number): string {
   const parts: string[] = [];
-  if (adds > 0) parts.push(`<span class="diff-stat add" title="${String(adds)} additions">+${String(adds)}</span>`);
-  if (dels > 0) parts.push(`<span class="diff-stat del" title="${String(dels)} deletions">-${String(dels)}</span>`);
+  if (adds > 0)
+    parts.push(
+      `<span class="diff-stat add" title="${String(adds)} additions">+${String(adds)}</span>`,
+    );
+  if (dels > 0)
+    parts.push(
+      `<span class="diff-stat del" title="${String(dels)} deletions">-${String(dels)}</span>`,
+    );
   if (!parts.length) return '';
   return `<span class="diff-stat-group">${parts.join('')}</span>`;
 }
@@ -680,11 +719,17 @@ export function toolLineHtml(line: string): string {
 
   html = html.replace(/`([^`]+)`/g, (_m, cmd: string) => `<code class="tool-cmd">${cmd}</code>`);
 
-  html = html.replace(/(^|[\s>])(?!<)((?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.@-]+\.[A-Za-z0-9]+)(?=[\s<,)']|$)/g, (m, pre: string, p: string) => {
-    const raw = p.replace(/&quot;|&#39;|&lt;|&gt;|&amp;/g, (e) => ({'&quot;':'"',"&#39;":"'",'&lt;':'<','&gt;':'>','&amp;':'&'}[e] ?? e));
-    if (!looksLikePath(raw)) return m;
-    return `${pre}${fileChipHtml(raw)}`;
-  });
+  html = html.replace(
+    /(^|[\s>])(?!<)((?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.@-]+\.[A-Za-z0-9]+)(?=[\s<,)']|$)/g,
+    (m, pre: string, p: string) => {
+      const raw = p.replace(
+        /&quot;|&#39;|&lt;|&gt;|&amp;/g,
+        (e) => ({ '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' })[e] ?? e,
+      );
+      if (!looksLikePath(raw)) return m;
+      return `${pre}${fileChipHtml(raw)}`;
+    },
+  );
 
   return html;
 }
@@ -692,7 +737,10 @@ export function toolLineHtml(line: string): string {
 /** Render a file action line as a compact chip for clustered strips (no redundant verb chrome). */
 export function fileActionChipHtml(line: string): string | null {
   const t = line.trim();
-  const m = /^(reading|writing(?: code)?(?: to)?|editing|diffing|patching|deleting|creating)\s+(.+)$/i.exec(t);
+  const m =
+    /^(reading|writing(?: code)?(?: to)?|editing|diffing|patching|deleting|creating)\s+(.+)$/i.exec(
+      t,
+    );
   if (!m) return null;
   const verb = (m[1] ?? '').toLowerCase();
   let rest = (m[2] ?? '').trim();
@@ -704,7 +752,10 @@ export function fileActionChipHtml(line: string): string | null {
   }
   const path = rest.replace(/^['"`]+|['"`]+$/g, '');
   if (!looksLikePath(path) && !path.includes('/')) {
-    const pm = /([A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)+\.[A-Za-z0-9]+|[A-Za-z0-9_.@-]+\.[A-Za-z0-9]+)/.exec(rest);
+    const pm =
+      /([A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)+\.[A-Za-z0-9]+|[A-Za-z0-9_.@-]+\.[A-Za-z0-9]+)/.exec(
+        rest,
+      );
     if (!pm) return null;
     return `<span class="action-pill k-${toolKind(t)}"><span class="action-verb">${escapeHtml(verb.replace(/\s+to$/, ''))}</span>${fileChipHtml(pm[1] ?? path)}${statsHtml}</span>`;
   }
@@ -712,7 +763,9 @@ export function fileActionChipHtml(line: string): string | null {
 }
 
 export function isFileActionLine(line: string): boolean {
-  return /^(reading|writing(?: code)?(?: to)?|editing|diffing|patching|skimming|listing|viewing)\b/i.test(line.trim());
+  return /^(reading|writing(?: code)?(?: to)?|editing|diffing|patching|skimming|listing|viewing)\b/i.test(
+    line.trim(),
+  );
 }
 
 export type LogRole = 'agent' | 'think' | 'system' | 'error';

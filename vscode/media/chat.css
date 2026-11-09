@@ -370,6 +370,26 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   box-shadow: inset 0 0 0 2px var(--vscode-focusBorder);
 }
 
+/* High contrast: the faint 7–10% borders that read as subtle depth in dark
+   mode are invisible against an HC background — force them to the contrast
+   border (--line resolves to --vscode-contrastBorder here). The live-state
+   accent borders are untouched: --accent is the focus color in HC, so they
+   already read. */
+body.vscode-high-contrast .msg.assistant,
+body.vscode-high-contrast .msg.user,
+body.vscode-high-contrast .tool,
+body.vscode-high-contrast pre,
+body.vscode-high-contrast .tools-fold > summary.tools-summary,
+body.vscode-high-contrast .tools-count-pill,
+body.vscode-high-contrast-light .msg.assistant,
+body.vscode-high-contrast-light .msg.user,
+body.vscode-high-contrast-light .tool,
+body.vscode-high-contrast-light pre,
+body.vscode-high-contrast-light .tools-fold > summary.tools-summary,
+body.vscode-high-contrast-light .tools-count-pill {
+  border-color: var(--line);
+}
+
 .posture-ico {
   font-size: 0.95em;
   line-height: 1;
@@ -589,7 +609,7 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   position: fixed;
   left: 10px;
   right: 10px;
-  z-index: var(--z-pop);
+  z-index: var(--z-picker);
   max-height: min(60vh, 460px);
   display: flex;
   flex-direction: column;
@@ -1251,20 +1271,20 @@ body.vscode-high-contrast-light .posture-pill button[aria-pressed='true'] {
   padding: var(--space-5) var(--pad-x) var(--space-6);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-4);
 }
 
 .blocks-root,
 .live-root {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .block-slot {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-4);
 }
 
 .history-overflow {
@@ -1786,7 +1806,15 @@ pre:hover .code-bar [data-copy-code],
   margin: 0;
   border: 0;
   border-radius: 0;
-  border-top: 1px solid var(--line);
+  /* No top border: the code-bar's bottom border is the only divider, so the
+     header + code-bar read as one unified toolbar above the diff lines. */
+}
+
+/* Inside a diff card the code-bar sits flush on the diff lines (no 4px gap)
+   and its label lines up with the diff text (pre padding + span padding). */
+.diff-card .code-bar {
+  margin-bottom: 0;
+  padding-left: calc(var(--space-4) + var(--space-2));
 }
 
 .diff-card > summary.diff-card-head:focus-visible {
@@ -1795,7 +1823,24 @@ pre:hover .code-bar [data-copy-code],
 }
 
 .diff-card {
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.diff-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.diff-card > summary.diff-card-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.diff-card {
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
 .diff-card:hover {
@@ -1903,9 +1948,32 @@ table tbody tr:hover td {
 }
 
 /* Thinking Accordion (`}`) */
- * Translucent glass card with a hairline border. The accordion opens while
- * reasoning streams and collapses by default once thinking completes, keeping
- * the assistant's answer in focus — the summary pill stays visible either way.
+*
+  Translucent
+  glass
+  card
+  with
+  a
+  hairline
+  border.
+  The
+  accordion
+  opens
+  while
+  *
+  reasoning
+  streams
+  and
+  collapses
+  by
+  default
+  once
+  thinking
+  completes,
+keeping
+  *
+  the
+  assistant's answer in focus — the summary pill stays visible either way.
  */
 
 /* Glass card: hairline border, tinted translucent surface, soft shadow. */
@@ -2038,6 +2106,41 @@ details.msg.think > summary.think-summary::-webkit-details-marker {
   letter-spacing: 0.02em;
 }
 
+.think-live-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--violet);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 45%, transparent);
+}
+
+.msg.think.is-streaming .think-live-dot {
+  display: inline-block;
+  animation: think-dot-pulse 1.35s var(--ease-soft) infinite;
+}
+
+@keyframes think-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 40%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--violet) 0%, transparent);
+  }
+}
+
+.think-title {
+  color: color-mix(in srgb, var(--fg) 88%, var(--violet));
+  letter-spacing: 0.01em;
+}
+
+.think-token-chip,
 .think-badge {
   flex: none;
   display: inline-flex;
@@ -2098,9 +2201,8 @@ details.msg.think::details-content {
   from {
     height: 0;
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(-2px);
   }
-
   to {
     height: auto;
     opacity: 1;
@@ -3049,8 +3151,12 @@ details.msg.think::details-content {
    round send button, and the focus ring on the card, not the textarea. */
 /* Floating bottom composer dock: an inset card on the panel surface — model
    selector (#model in the statusline) and action pills unchanged inside it.
-   It stays pinned to the bottom as the body's last flex child. */
-.composer {
+   It stays pinned to the bottom as the body's
+  last
+  flex
+  child.
+  */
+  .composer {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4325,53 +4431,56 @@ body.waking #power {
 .ansi-1 {
   font-weight: 700;
 }
+/* Terminal ANSI colors resolve through the VS Code terminal palette (hex is
+   only the fallback when the theme does not define the variable), so high
+   contrast themes recolor them instead of leaving hardcoded colors. */
 .ansi-30 {
-  color: #7a7a7a;
+  color: var(--vscode-terminal-ansiBlack, #7a7a7a);
 }
 .ansi-31 {
-  color: #f87171;
+  color: var(--vscode-terminal-ansiRed, #f87171);
 }
 .ansi-32 {
-  color: #3fb950;
+  color: var(--vscode-terminal-ansiGreen, #3fb950);
 }
 .ansi-33 {
-  color: #f59e0b;
+  color: var(--vscode-terminal-ansiYellow, #f59e0b);
 }
 .ansi-34 {
-  color: #58a6ff;
+  color: var(--vscode-terminal-ansiBlue, #58a6ff);
 }
 .ansi-35 {
-  color: #c084fc;
+  color: var(--vscode-terminal-ansiMagenta, #c084fc);
 }
 .ansi-36 {
-  color: #2dd4bf;
+  color: var(--vscode-terminal-ansiCyan, #2dd4bf);
 }
 .ansi-37 {
-  color: #d4d4d4;
+  color: var(--vscode-terminal-ansiWhite, #d4d4d4);
 }
 .ansi-90 {
-  color: #9d9d9d;
+  color: var(--vscode-terminal-ansiBrightBlack, #9d9d9d);
 }
 .ansi-91 {
-  color: #ffa198;
+  color: var(--vscode-terminal-ansiBrightRed, #ffa198);
 }
 .ansi-92 {
-  color: #56d364;
+  color: var(--vscode-terminal-ansiBrightGreen, #56d364);
 }
 .ansi-93 {
-  color: #e3b341;
+  color: var(--vscode-terminal-ansiBrightYellow, #e3b341);
 }
 .ansi-94 {
-  color: #79c0ff;
+  color: var(--vscode-terminal-ansiBrightBlue, #79c0ff);
 }
 .ansi-95 {
-  color: #d2a8ff;
+  color: var(--vscode-terminal-ansiBrightMagenta, #d2a8ff);
 }
 .ansi-96 {
-  color: #39c5cf;
+  color: var(--vscode-terminal-ansiBrightCyan, #39c5cf);
 }
 .ansi-97 {
-  color: #f0f0f0;
+  color: var(--vscode-terminal-ansiBrightWhite, #f0f0f0);
 }
 
 /* Split view: conversation on the left, live terminal fixed on the right.
@@ -4418,12 +4527,20 @@ body.split-view .terminal-drawer.collapsed {
 }
 
 @keyframes empty-fade {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .empty-hint code {
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .empty-hint code:hover {
@@ -4508,8 +4625,7 @@ body.split-view .terminal-drawer.collapsed {
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--muted);
-  transition:
-    all var(--dur-fast) var(--ease);
+  transition: all var(--dur-fast) var(--ease);
 }
 
 #inspector .ci-leg-item:hover,
