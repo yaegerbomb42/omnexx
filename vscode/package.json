@@ -536,6 +536,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "package": "node build.mjs && npx @vscode/vsce package --no-dependencies"
+    "package": "node build.mjs && npx @vscode/vsce package --no-dependencies",
+    "preview:capture": "node scripts/capture-ui.mjs"
   }
 }
