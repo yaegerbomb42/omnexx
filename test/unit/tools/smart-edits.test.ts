@@ -184,7 +184,7 @@ describe('post-edit formatting', () => {
     const { root, ctx } = await repo({ 'a.ts': 'x\n', '.prettierrc': '{}' });
     await mkdir(join(root, 'node_modules/.bin'), { recursive: true });
     const bin = join(root, 'node_modules/.bin/prettier');
-    await writeFile(bin, '#!/bin/sh\nfor f; do :; done\necho "// formatted" >> "$f"\n');
+    await writeFile(bin, '#!/bin/sh\ncat -; echo "// formatted"\n');
     await chmod(bin, 0o755);
     const r = await writeFileTool.run({ path: 'a.ts', content: 'const a = 1;\n' }, ctx);
     expect(r.content).toMatch(/Formatted with prettier/);

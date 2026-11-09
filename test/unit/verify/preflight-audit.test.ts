@@ -14,6 +14,8 @@ import {
 import { formatSource, MAX_FORMAT_TIMEOUT_MS } from '../../../src/verify/formatters.js';
 import type { Diagnostic, PreflightRequest } from '../../../src/verify/preflight-types.js';
 import { parseCargo, parseEslint, parseTsc } from '../../../src/verify/parsers/index.js';
+import type * as FormattersModule from '../../../src/verify/formatters.js';
+import type * as AutofixModule from '../../../src/verify/autofix.js';
 
 const formatControl = vi.hoisted(() => ({
   impl: null as null | ((...args: any[]) => Promise<any>),
@@ -26,7 +28,7 @@ const afterEditControl = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../src/verify/formatters.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/verify/formatters.js')>();
+  const actual = await importOriginal<typeof FormattersModule>();
   return {
     ...actual,
     formatSource: async (...args: any[]) =>
@@ -36,7 +38,7 @@ vi.mock('../../../src/verify/formatters.js', async (importOriginal) => {
   };
 });
 vi.mock('../../../src/verify/autofix.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/verify/autofix.js')>();
+  const actual = await importOriginal<typeof AutofixModule>();
   return {
     ...actual,
     runAutofix: async (...args: any[]) =>

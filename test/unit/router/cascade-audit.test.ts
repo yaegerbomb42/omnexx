@@ -22,7 +22,7 @@ describe('S5 audit: fast-path false positives (mutating intents never Tier 1)', 
   // Each prompt *starts* with a read verb so it satisfies the Tier-1 read shape,
   // but also carries a mutating intent. A read-only fast-path classification would
   // be a false positive.
-  const MUTATING_PROMPTS: ReadonlyArray<{ prompt: string; intent: string }> = [
+  const MUTATING_PROMPTS: readonly { prompt: string; intent: string }[] = [
     { prompt: 'read src/auth.ts and edit the login flow', intent: 'edit' },
     { prompt: 'open config.json and write a new key', intent: 'write' },
     { prompt: 'read the manifest and rm the stale entry', intent: 'rm' },
@@ -35,7 +35,7 @@ describe('S5 audit: fast-path false positives (mutating intents never Tier 1)', 
     'never routes a read-shaped prompt that also mutates ($intent) to Tier 1',
     ({ prompt }) => {
       const result = route(prompt);
-      expect(result.tier, `${prompt!} must not be a Tier-1 fast path`).not.toBe(1);
+      expect(result.tier, `${prompt} must not be a Tier-1 fast path`).not.toBe(1);
       expect(result.reason).not.toMatch(/tier 1/);
     },
   );

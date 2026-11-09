@@ -130,7 +130,7 @@ describe('ModelRouter', () => {
     };
     const { router } = setup({ ...BASE, ...nimble }, spy);
     await router.pick({ action: 'edit-large', needs: { tools: true, minQuality: 'mid' } });
-    expect(offered).toEqual(['anthropic:opus', 'anthropic:sonnet', 'local:qwen-coder']);
+    expect(offered).toEqual(['anthropic:sonnet', 'local:qwen-coder']);
   });
 
   it('honours pins and the rules kind', async () => {

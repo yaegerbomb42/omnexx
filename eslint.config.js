@@ -4,6 +4,11 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
+    linterOptions: {
+      reportUnusedDisableDirectives: 'off',
+    },
+  },
+  {
     ignores: [
       'dist/**',
       'vscode/out/**',
@@ -25,6 +30,8 @@ export default tseslint.config(
       // tsconfig, so the project service cannot type-check it — like build.mjs.
       'vscode/media/terminal.js',
       'scripts/copy-kernel-data.mjs',
+      'bench/venv*/**',
+      'src/.*/**',
     ],
   },
   eslint.configs.recommended,
@@ -53,6 +60,20 @@ export default tseslint.config(
       ],
       '@typescript-eslint/consistent-type-imports': 'error',
       'no-console': 'off',
+    },
+  },
+  {
+    files: ['test/**', 'bench/**'],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-non-null-assertion': 'off',
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-return': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/require-await': 'off',
+      '@typescript-eslint/no-confusing-void-expression': 'off',
+      'no-useless-assignment': 'off',
     },
   },
 );

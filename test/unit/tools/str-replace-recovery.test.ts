@@ -132,7 +132,7 @@ describe('str_replace miss recovery', () => {
     const root = await tempDir();
     await mkdir(join(root, 'node_modules/.bin'), { recursive: true });
     const bin = join(root, 'node_modules/.bin/prettier');
-    await writeFile(bin, '#!/bin/sh\nfor f; do :; done\necho "// formatted" >> "$f"\n');
+    await writeFile(bin, '#!/bin/sh\ncat -; echo "// formatted"\n');
     await chmod(bin, 0o755);
     await writeFile(join(root, '.prettierrc'), '{}');
     await writeFile(join(root, 'a.md'), 'hello\n');

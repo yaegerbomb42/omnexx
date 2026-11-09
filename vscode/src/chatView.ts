@@ -190,7 +190,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       this.pills.reset();
       const folder = primaryFolder();
       if (folder) {
-        void daemonStatus(folder).then((running) => this.updateDaemonState(running));
+        void daemonStatus(folder).then((running) => {
+          this.updateDaemonState(running);
+        });
       }
       if (this.server.running) this.server.send({ type: 'sync' });
       else this.server.start();

@@ -30,7 +30,7 @@ export class FeatureOpportunityCollector implements DiscoveryCollector {
     for (const rel of candidates) {
       const full = joinRoot(repoRoot, rel);
       if (!fileExists(full)) continue;
-      let text = '';
+      let text: string;
       try {
         text = await readFile(full, 'utf8');
       } catch {
@@ -81,7 +81,7 @@ export class FeatureOpportunityCollector implements DiscoveryCollector {
       if (file.endsWith('.test.ts') || file.endsWith('.test.tsx')) continue;
 
       const full = joinRoot(repoRoot, file);
-      let content = '';
+      let content: string;
       try {
         content = await readFile(full, 'utf8');
       } catch {

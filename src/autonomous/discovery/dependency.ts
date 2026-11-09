@@ -99,12 +99,9 @@ export class DependencyCollector implements DiscoveryCollector {
       const severity = (vuln.severity ?? 'low').toLowerCase();
       if (severity !== 'critical' && severity !== 'high') continue;
       const fix = vuln.fixAvailable;
-      const targetPkg =
-        typeof fix === 'object' && (fix as { name?: string })?.name
-          ? (fix as { name?: string }).name!
-          : pkg;
-      const fixVersion =
-        typeof fix === 'object' ? ((fix as { version?: string })?.version ?? null) : null;
+      const fixObj = typeof fix === 'object' ? fix : undefined;
+      const targetPkg = fixObj?.name ?? pkg;
+      const fixVersion = fixObj?.version ?? null;
       findings.push(
         makeFinding({
           collector: this.name,

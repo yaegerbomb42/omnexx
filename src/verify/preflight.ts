@@ -41,6 +41,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
 
   return new Promise<PreflightResult>((resolve) => {
     let resolved = false;
+    const isCancelled = (): boolean => resolved || request.signal?.aborted === true;
 
     const timer = setTimeout(() => {
       if (!resolved) {
@@ -83,7 +84,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           }
         }
 
-        if (resolved || request.signal?.aborted) {
+        if (isCancelled()) {
           return;
         }
 
@@ -101,7 +102,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           // Autofix is best effort
         }
 
-        if (resolved || request.signal?.aborted) {
+        if (isCancelled()) {
           return;
         }
 
@@ -114,7 +115,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           }
         }
 
-        if (resolved || request.signal?.aborted) {
+        if (isCancelled()) {
           return;
         }
 
@@ -144,7 +145,7 @@ export function runPreflight(request: PreflightRequest): Promise<PreflightResult
           // LSP is best effort
         }
 
-        if (!resolved) {
+        if (!isCancelled()) {
           resolved = true;
           clearTimeout(timer);
           const diags: Diagnostic[] = [...lspDiagsCollected];

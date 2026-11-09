@@ -62,6 +62,6 @@ export function escalationRung(round: number): EscalationRung {
 }
 
 export function advanceRung(state: BreakerState): EscalationRung {
-  state.rung = Math.min(4, state.rung + 1) as unknown as EscalationRung;
+  state.rung = Math.min(4, state.rung + 1);
   return state.rung as EscalationRung;
 }

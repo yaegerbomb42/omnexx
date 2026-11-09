@@ -262,7 +262,10 @@ function isTypeScriptProject(root: string): boolean {
   if (existsSync(join(root, 'tsconfig.json'))) return true;
   if (existsSync(join(root, 'package.json'))) {
     try {
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
       if (pkg.dependencies?.typescript || pkg.devDependencies?.typescript) return true;
     } catch {
       // ignore

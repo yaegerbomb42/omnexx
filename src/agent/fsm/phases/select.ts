@@ -49,7 +49,7 @@ function compareArrays(a: RankKey, b: RankKey): number {
 }
 
 export function selectBestCandidate(candidates: CandidateEvaluation[]): CandidateEvaluation | null {
-  if (!candidates || candidates.length === 0) return null;
+  if (candidates.length === 0) return null;
   const sorted = [...candidates].sort((a, b) =>
     compareArrays(computeRankKey(a), computeRankKey(b)),
   );
