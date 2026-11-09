@@ -102,7 +102,7 @@ export function toChatMessages(req: CompletionRequest): ChatMessage[] {
               {
                 id: b.id,
                 type: 'function' as const,
-                function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) },
+                function: { name: b.name, arguments: stableJsonStringify(b.input ?? {}) },
               },
             ]
           : [],
