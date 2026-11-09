@@ -21,6 +21,10 @@ export interface LockEnv {
 }
 
 export function pidAlive(pid: number): boolean {
+  // A pid of 0 or less is never a live process: process.kill(-1, 0) returns
+  // true (it addresses the caller's process group), so without this guard a
+  // failed spawn's -1 pid would read as alive.
+  if (pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

@@ -266,15 +266,22 @@ class ChildPtyBackend implements PtyBackend {
 
   kill(signal: NodeJS.Signals = 'SIGTERM'): void {
     // The child leads its own process group (detached spawn): signal the whole
-    // group first, then fall back to the bare pid.
-    try {
-      process.kill(-this.pid, signal);
-    } catch {
+    // group first, then fall back to the bare pid. A failed spawn leaves pid -1:
+    // process.kill(-(-1)) would target PID 1, and process.kill(-1) would
+    // broadcast to every process the caller may signal — so never group-kill
+    // an invalid pid; the bare child.kill on a failed spawn is a no-op.
+    if (this.pid > 0) {
       try {
-        this.child.kill(signal);
+        process.kill(-this.pid, signal);
+        return;
       } catch {
-        // already gone
+        // fall through to the bare pid
       }
+    }
+    try {
+      this.child.kill(signal);
+    } catch {
+      // already gone
     }
   }
 }
@@ -326,13 +333,17 @@ export class PtyBridge {
     backend.onExit((info) => {
       this.handleExit(info);
     });
-    this.registry.register({
-      pid: backend.pid,
-      pgid: backend.pid,
-      kind: this.options.kind ?? 'task',
-      command: this.options.name ?? this.options.command,
-      startedAt: Date.now(),
-    });
+    // A failed spawn leaves pid -1: there is no process to track, and
+    // registering it would hand the reaper an entry it must never signal.
+    if (backend.pid > 0) {
+      this.registry.register({
+        pid: backend.pid,
+        pgid: backend.pid,
+        kind: this.options.kind ?? 'task',
+        command: this.options.name ?? this.options.command,
+        startedAt: Date.now(),
+      });
+    }
     return this;
   }
 

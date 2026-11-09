@@ -126,7 +126,10 @@ export function microCompact(
         }
       }
 
-      // Rule B: Collapse verbose error traces if a subsequent turn succeeded
+      // Rule B: Collapse verbose error traces in the cold zone to their first
+      // line. The collapse applies to every cold error longer than 300 chars —
+      // there is no subsequent-success check; the hot window keeps recent
+      // errors intact, and the detail is gone from the cold zone either way.
       if (block.isError && block.content.length > 300) {
         const lines = block.content.split('\n').filter((l) => l.trim().length > 0);
         const firstLine = lines[0] ?? 'Command failed';
@@ -138,10 +141,18 @@ export function microCompact(
 
       // Rule C: Truncate cold outputs exceeding maxColdChars
       if (block.content.length > maxColdChars) {
-        const head = block.content.slice(0, 1_000);
-        const tail = block.content.slice(-400);
-        const omitted = block.content.length - 1_400;
-        block.content = `${head}\n[... truncated by micro-compaction: ${String(omitted)} cold characters omitted ...]\n${tail}`;
+        if (block.content.length <= 1_400) {
+          // Too short for a head/tail split: a fixed 1,000 + 400 split would
+          // inflate the output and report a negative "omitted" count whenever
+          // maxColdChars < 1,400. Truncate to the ceiling instead.
+          const omitted = block.content.length - maxColdChars;
+          block.content = `${block.content.slice(0, maxColdChars)}\n[... truncated by micro-compaction: ${String(omitted)} cold characters omitted ...]`;
+        } else {
+          const head = block.content.slice(0, 1_000);
+          const tail = block.content.slice(-400);
+          const omitted = block.content.length - 1_400;
+          block.content = `${head}\n[... truncated by micro-compaction: ${String(omitted)} cold characters omitted ...]\n${tail}`;
+        }
         truncatedColdOutputs++;
         totalCharsSaved += initialLength - block.content.length;
       }
