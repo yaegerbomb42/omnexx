@@ -733,6 +733,8 @@ export async function runAgentLoop(
       if (plan.compactedMessages) {
         messages = plan.compactedMessages;
         pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+        // Lease pointers reference packs compaction may have elided; start the lease over.
+        deps.toolCtx.symbolLease?.reset();
         pendingFold = true;
         deps.events.emit('kernel.gc', {
           turn: turns,
@@ -817,6 +819,7 @@ export async function runAgentLoop(
           pendingFold = true;
           // Evict read dedup only for files whose read results fell out of the kept tail.
           pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+          deps.toolCtx.symbolLease?.reset();
           rolling.onNote?.(condensed.note, turns);
           deps.events.emit('context.condensed', {
             turn: turns,
@@ -848,8 +851,10 @@ export async function runAgentLoop(
         deps.compaction.summarize,
         ({ kind, ...rest }) => {
           // Evict read dedup only for files whose read results fell out of the kept tail.
-          if (kind === 'cleared' || kind === 'compacted')
+          if (kind === 'cleared' || kind === 'compacted') {
             pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+            deps.toolCtx.symbolLease?.reset();
+          }
           deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
         },
       );

@@ -11,6 +11,7 @@ import { orderForStrategy, strategyFor, type Strategy } from '../config/routing.
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createSymbolLease } from '../agent/ast-context.js';
 import { buildCodemap, renderCodemap } from '../agent/codemap.js';
 import { capChatHistory, trimChatHistory } from '../agent/chat-context.js';
 import { contextTokens, transcriptFor } from '../agent/compaction.js';
@@ -399,6 +400,7 @@ export class CodeChat {
       nextCommandId: () => `cmd-chat-${++n}`,
       edited: new Set(),
       reads: new Map(),
+      symbolLease: createSymbolLease(),
       ask,
       runningContext: new RunningContext(store, 'chat'),
     };

@@ -108,9 +108,9 @@ async function repo(files: Record<string, string>, withTs = false) {
 }
 
 describe('read_symbol with the TypeScript language service', () => {
-  it('returns the definition, signature types across files, callers and callees', async () => {
+  it('returns the definition, signature types across files, callers and callees (full)', async () => {
     const { ctx } = await repo(TS_FILES, true);
-    const r = await readSymbolTool.run({ symbol: 'orderTotal', depth: 1 }, ctx);
+    const r = await readSymbolTool.run({ symbol: 'orderTotal', depth: 1, full: true }, ctx);
     expect(r.isError).toBeFalsy();
     const out = r.content;
     expect(out).toContain('src/price.ts:7-11');
@@ -128,6 +128,29 @@ describe('read_symbol with the TypeScript language service', () => {
     expect((await lookupSymbol(ctx, { symbol: 'orderTotal', depth: 0 })).kind).toBe('found');
     const viaTs = await lookupSymbol(ctx, { symbol: 'lineCents', depth: 0 });
     expect(viaTs.kind === 'found' && viaTs.engine).toBe('typescript');
+  }, 30_000);
+
+  it('defaults to the AST slice: definition plus 1-hop signatures, no type bodies', async () => {
+    const { ctx } = await repo(TS_FILES, true);
+    const r = await readSymbolTool.run({ symbol: 'orderTotal', depth: 1 }, ctx);
+    expect(r.isError).toBeFalsy();
+    const out = r.content;
+    expect(out).toContain('src/price.ts:7-11 (orderTotal)');
+    expect(out).toContain('    9   for (const item of order.items) cents += lineCents(item);');
+    // Neighbors ship as signatures: callee + signature types, one line each.
+    expect(out).toContain('1-hop signatures');
+    expect(out).toContain('export function lineCents(item: Item): number');
+    expect(out).toContain('export interface Order');
+    expect(out).toContain('export type Total');
+    // Type bodies stay home; depth 1 still lists callers and callees.
+    expect(out).not.toContain('items: Item[]');
+    expect(out).not.toContain('Types in its signature:');
+    expect(out).toContain('Callers (2):');
+    expect(out).toContain('Callees (1):');
+    // A repeat read of the unchanged symbol answers with a lease pointer.
+    const again = await readSymbolTool.run({ symbol: 'orderTotal', depth: 1 }, ctx);
+    expect(again.content).toContain('// orderTotal unchanged — packed earlier this cycle');
+    expect(again.savedTokens).toBeGreaterThan(0);
   }, 30_000);
 
   it('lists candidates for an ambiguous name and resolves it with path', async () => {
@@ -174,7 +197,9 @@ describe('read_symbol heuristic fallback', () => {
     const out = r.content;
     expect(out).toContain('app/price.py:6-10');
     expect(out).toContain('   10     return total');
-    expect(out).toContain('app/models.py:1-3');
+    // Packed default: the annotated type ships as a signature, not its body.
+    expect(out).toContain('app/models.py:1  class Order:');
+    expect(out).not.toContain('self.items = items');
     expect(out).toContain('Callers (1):');
     expect(out).toContain('app/price.py:12  def checkout(order):');
     expect(out).toContain('Callees (1):');

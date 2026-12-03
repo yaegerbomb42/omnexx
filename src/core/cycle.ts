@@ -1,4 +1,5 @@
 import { FAST_TASK } from './fast-path.js';
+import { createSymbolLease } from '../agent/ast-context.js';
 import { withoutVendored } from '../agent/codemap.js';
 import { loadRoleCard } from '../agent/sections.js';
 import { parseDuration } from '../config/duration.js';
@@ -308,6 +309,7 @@ export function toolContext(run: Run, edited: Set<string>): ToolContext {
     nextCommandId: () => `cmd-${run.state.cycle}-${++n}`,
     edited,
     reads: new Map(),
+    symbolLease: createSymbolLease(),
     contractGate: new ContractGate(run.worktree),
   };
   ctx.subagent = subagentRunner(run, ctx);

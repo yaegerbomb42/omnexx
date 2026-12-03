@@ -87,6 +87,7 @@ const PYTHON_QUERY = `
 (function_definition name: (identifier) @name.definition.function) @definition.function
 (expression_statement (assignment left: (identifier) @name.definition.const)) @definition.const
 (call function: [(identifier) @name.reference.call (attribute attribute: (identifier) @name.reference.call)]) @reference.call
+(type [(identifier) @name.reference.type (attribute attribute: (identifier) @name.reference.type)])
 `;
 
 const GO_QUERY = `

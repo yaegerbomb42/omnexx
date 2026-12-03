@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { SymbolLease } from '../agent/ast-context.js';
 import type { EventLog } from '../core/events.js';
 import type { Executor } from '../core/exec.js';
 import type { RunStore } from '../core/run-store.js';
@@ -50,6 +51,12 @@ export interface ToolContext {
    * whenever old tool results are elided or compacted, since the earlier copy is then gone.
    */
   reads?: Map<string, string>;
+  /**
+   * Per-cycle symbol-hash lease for the AST slice packer (`src/agent/ast-context.ts`):
+   * symbols already packed this cycle answer with a one-line pointer. Reset wherever the
+   * reads cache is pruned (compaction), since the earlier pack may have been elided.
+   */
+  symbolLease?: SymbolLease;
   /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never

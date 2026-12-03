@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { relative, sep } from 'node:path';
 import { z } from 'zod';
-import { estimateTokens } from '../core/tokens.js';
+import {
+  createSymbolLease,
+  packSymbolContext,
+  packerHostForRoot,
+} from '../agent/ast-context.js';
+import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { extractSymbols, renderOutline } from './outline.js';
@@ -40,6 +46,12 @@ const schema = z.strictObject({
   anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
   note: z.string().max(280).optional().describe('What you learned; unchanged re-reads return this'),
   refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
+  symbol: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('One symbol: definition + 1-hop signatures'),
+  full: z.boolean().optional().describe('With symbol: ignore it'),
 });
 
 interface ReadTarget {
@@ -128,9 +140,53 @@ async function readOne(
   return ok(shownText);
 }
 
+/**
+ * One symbol's AST slice: its definition plus 1-hop signatures, lease-aware so an
+ * unchanged repeat costs a pointer line. Falls through to `readOne` (undefined) only
+ * when the file itself cannot be read, so error handling stays in one place.
+ */
+async function readSymbolSlice(
+  path: string,
+  symbol: string,
+  ctx: ToolContext,
+  refresh?: boolean,
+): Promise<ToolOutput | undefined> {
+  let abs: string;
+  try {
+    abs = await resolvePath(ctx, path, 'read');
+  } catch (err) {
+    return fail(await openError(ctx, path, err, '', 'read'));
+  }
+  const root = ctx.jail.resolve('.', 'read');
+  const rel = relative(root, abs).split(sep).join('/');
+  const lease = refresh ? undefined : (ctx.symbolLease ??= createSymbolLease());
+  const pack = await packSymbolContext({
+    host: packerHostForRoot(root),
+    path: rel,
+    symbol: symbol.trim(),
+    tokenBudget: 4_000,
+    ...(lease ? { lease } : {}),
+  });
+  if (!pack.text) return undefined;
+  if (pack.leaseHits > 0 && pack.savedTokens > 0) {
+    const seed = pack.spans[0];
+    ctx.events.emit('read.dedup', {
+      path,
+      fromStep: ctx.turn ?? ctx.cycle,
+      turn: ctx.turn,
+      cycle: ctx.cycle,
+      savedTokens: pack.savedTokens,
+      savedChars: Math.round(pack.savedTokens * CHARS_PER_TOKEN),
+      range: seed ? `${String(seed.start)}-${String(seed.end)}` : '',
+      mode: 'unchanged',
+    });
+  }
+  const out = ok(ctx.redactor.text(pack.text));
+  return pack.savedTokens ? { ...out, savedTokens: pack.savedTokens } : out;
+}
+
 /** Header of one file's section in a multi-file read. */
-function heading(t: ReadTarget): string {
-  const range =
+function heading(t: ReadTarget): string {  const range =
     t.start !== undefined || t.end !== undefined
       ? ` (lines ${String(t.start ?? 1)}-${t.end === undefined ? 'end' : String(t.end)})`
       : '';
@@ -210,6 +266,12 @@ export const readTool: Tool<typeof schema> = {
   async run(input, ctx) {
     if (input.files && input.path !== undefined)
       return fail('read takes either path (with start/end) or files: [...], not both');
+    if (input.symbol && !input.full) {
+      if (input.files) return fail('read symbol takes a single path, not files: [...]');
+      if (input.path === undefined) return fail('read symbol needs path');
+      const sliced = await readSymbolSlice(input.path, input.symbol, ctx, input.refresh);
+      if (sliced) return sliced;
+    }
     if (input.files)
       return readMany(
         input.files.map((f) => ({ ...f, ...(input.note ? { note: input.note } : {}) })),

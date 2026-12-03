@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  createSymbolLease,
+  packSymbolContext,
+  packerHostForRoot,
+} from '../agent/ast-context.js';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { OmnexxError } from '../errors.js';
 import { onHost } from './post-edit.js';
@@ -11,7 +16,7 @@ import type {
   SymbolRef,
   SymbolResult,
 } from './symbol-types.js';
-import { fail, ok, type Tool, type ToolContext } from './types.js';
+import { fail, ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** Whole answer budget: about 2.5k tokens. */
 export const MAX_CHARS = 2_500 * CHARS_PER_TOKEN;
@@ -27,6 +32,7 @@ const schema = z.strictObject({
     .union([z.literal(0), z.literal(1)])
     .optional()
     .describe('1 adds caller and callee signatures'),
+  full: z.boolean().optional(),
 });
 
 const refLine = (r: SymbolRef): string => `  ${r.file}:${String(r.line)}  ${r.text}`;
@@ -102,10 +108,45 @@ export async function lookupSymbol(
   return readSymbolHeuristic(root, q);
 }
 
+/**
+ * The default answer: the definition's AST slice plus 1-hop signatures (callees and
+ * signature types as one-liners), lease-aware so a repeat read of an unchanged symbol
+ * costs a pointer line. Depth 1 still appends the caller/callee reference sections.
+ * Returns undefined when the packer fell back, so the caller renders the legacy result.
+ */
+async function renderPacked(
+  ctx: ToolContext,
+  q: SymbolQuery,
+  r: SymbolFound,
+): Promise<ToolOutput | undefined> {
+  const root = ctx.jail.resolve('.', 'read');
+  const lease = (ctx.symbolLease ??= createSymbolLease());
+  const pack = await packSymbolContext({
+    host: packerHostForRoot(root),
+    path: r.def.file,
+    symbol: q.symbol,
+    seedSpan: { start: r.def.start, end: r.def.end },
+    tokenBudget: q.depth ? 2_000 : 2_500,
+    lease,
+  });
+  if (pack.fallback) return undefined;
+  let text = pack.text;
+  if (q.depth) {
+    const refs = [
+      ...refSection('Callers', r.callers, r.callerTotal),
+      ...refSection('Callees', r.callees, r.calleeTotal),
+    ].join('\n');
+    text = `${text}\n${refs}`;
+    if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS);
+  }
+  const out = ok(ctx.redactor.text(text));
+  return pack.savedTokens ? { ...out, savedTokens: pack.savedTokens } : out;
+}
+
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
   description:
-    'Read a symbol by name: its definition with line numbers and the types in its signature.',
+    'Read a symbol: definition + 1-hop signatures (full: type bodies).',
   schema,
   readOnly: true,
   concurrent: true,
@@ -123,6 +164,10 @@ export const readSymbolTool: Tool<typeof schema> = {
       ...(input.path ? { path: input.path.replace(/^\.\//, '').replace(/\/$/, '') } : {}),
     };
     const r = await lookupSymbol(ctx, q);
+    if (r.kind === 'found' && !input.full) {
+      const packed = await renderPacked(ctx, q, r);
+      if (packed) return packed;
+    }
     const text = ctx.redactor.text(renderResult(q, r));
     return r.kind === 'missing' ? fail(text) : ok(text);
   },
