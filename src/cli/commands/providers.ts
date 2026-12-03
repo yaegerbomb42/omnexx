@@ -329,6 +329,14 @@ export async function providersTest(io: CliIO, name: string): Promise<number> {
     headers: ep.headers,
   });
   println(io.stdout, t.ok ? `ok: ${t.detail}` : `failed: ${t.detail}`);
+  if (lower === 'omnexx-free') {
+    // The hosted trial: what is left of today's seat, read without spending any of it.
+    // Loaded lazily: free-tier → provider-setup → connect imports this module.
+    const { freeTierStatus } = await import('../free-tier.js');
+    const status = await freeTierStatus(io, ep.base_url, key?.key);
+    println(io.stdout, status.line);
+    if (!status.ok) return EXIT.error;
+  }
   return t.ok ? EXIT.ok : EXIT.error;
 }
 
@@ -390,6 +398,13 @@ export const register: CommandRegistrar = (
           return;
         }
         const n = name ?? 'custom';
+        if (n === 'omnexx-free' && !opts.baseUrl && !opts.key) {
+          // The hosted trial: get this machine its own trial token, then set it up.
+          const { setupFreeTier } = await import('../free-tier.js');
+          println(io.stdout, (await setupFreeTier(io)).message);
+          setExit(EXIT.ok);
+          return;
+        }
         if (smart.wantsSmartAdd(n, opts) || (n === 'custom' && !opts.baseUrl && io.isTTY)) {
           setExit(await smart.providersAddSmart(io, n, opts));
           return;
