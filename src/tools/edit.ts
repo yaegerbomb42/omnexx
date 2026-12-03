@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { OmnexxError } from '../errors.js';
 import { openError } from './did-you-mean.js';
-import { missText } from './edit-recovery.js';
+import { ambiguousText, missText, type Occurrence } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
 import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
@@ -79,21 +79,46 @@ function applyOne(
       return { text: fuzzy.text, ...(altText ? { altText } : {}), note, focusLine };
     }
     if (fuzzy.found === 0) return { error: missText(index, path, text, e.old_str), miss: true };
-    return ambiguous(index, path, `${fuzzy.lines.length} times ignoring whitespace`, fuzzy.lines);
+    const span = trimBlankEdgesCount(e.old_str);
+    return ambiguous(
+      index,
+      path,
+      `${fuzzy.total} times ignoring whitespace`,
+      fuzzy.lines.map((start) => ({ start, end: start + span - 1 })),
+      fuzzy.total,
+      text,
+    );
   }
-  return ambiguous(index, path, `${n} times`, linesOf(text, e.old_str));
+  const span = e.old_str.split('\n').length;
+  return ambiguous(
+    index,
+    path,
+    `${n} times`,
+    linesOf(text, e.old_str).map((start) => ({ start, end: start + span - 1 })),
+    n,
+    text,
+  );
+}
+
+/** Non-blank-edged line count of a needle: the span a whitespace-insensitive hit covers. */
+function trimBlankEdgesCount(oldStr: string): number {
+  const lines = oldStr.split('\n');
+  let a = 0;
+  let b = lines.length;
+  while (a < b && (lines[a] ?? '').trim() === '') a++;
+  while (b > a && (lines[b - 1] ?? '').trim() === '') b--;
+  return Math.max(1, b - a);
 }
 
 function ambiguous(
   index: number,
   path: string,
   count: string,
-  lines: readonly number[],
+  occurrences: readonly Occurrence[],
+  total: number,
+  text: string,
 ): OneResult {
-  const where = lines.length ? ` (at lines ${lines.join(', ')})` : '';
-  return {
-    error: `edit ${index}: old_str found ${count} in ${path}${where}; it must match exactly once: add a line before or after that only the one you mean has. No changes were written.`,
-  };
+  return { error: ambiguousText(index, path, count, occurrences, total, text) };
 }
 
 /** Apply edits in order to an in-memory copy; nothing is written unless every edit applies and passes the <5ms AST gate. */

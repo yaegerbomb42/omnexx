@@ -114,7 +114,7 @@ describe('whitespace-tolerant str_replace', () => {
   });
 
   it('reports every place when the loose match is ambiguous', () => {
-    expect(fuzzyReplace('  x\ny\n x\n', 'x', 'z')).toEqual({ found: 'many', lines: [1, 3] });
+    expect(fuzzyReplace('  x\ny\n x\n', 'x', 'z')).toEqual({ found: 'many', lines: [1, 3], total: 2 });
     expect(fuzzyReplace('a\n', 'nope', 'z')).toEqual({ found: 0 });
     expect(fuzzyReplace('a\n', '\n\n', 'z')).toEqual({ found: 0 });
   });
