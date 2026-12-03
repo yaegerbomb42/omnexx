@@ -189,7 +189,12 @@ describe('search', () => {
     const root = await repo();
     const ctx = await toolContext(root);
     const r = await searchTool.run({ pattern: 'return a' }, ctx);
-    expect(r.content).toMatch(/^src\/a\.ts\n(.*\n)*\s+2:\s+return a/m);
+    expect(r.content).toMatch(
+      /^1 matches in 1 files\nsrc\/a\.ts — function add 1-3 \(export function add\(a: number, b: number\)\)\n\s+2: return a \+ b;/,
+    );
+    const legacy = await searchTool.run({ pattern: 'return a', full: true }, ctx);
+    expect(legacy.content).toMatch(/^src\/a\.ts\n(.*\n)*\s+2:\s+return a/m);
+    expect(legacy.content).toContain('1-export function add');
     expect((await searchTool.run({ pattern: 'sk-ant' }, ctx)).content).toBe('no matches');
     expect((await searchTool.run({ pattern: 'v\\d\\d', glob: 'src/*.ts' }, ctx)).content).toMatch(
       /src\/big\.ts has more than 20 matches/,
@@ -207,7 +212,7 @@ describe('search', () => {
     const ctx = await toolContext(root);
     const r = await searchTool.run({ pattern: 'return a', path: 'src/a.ts' }, ctx);
     expect(r.isError).toBeUndefined();
-    expect(r.content).toMatch(/^a\.ts\n(.*\n)*\s+2:\s+return a/m);
+    expect(r.content).toMatch(/^1 matches in 1 files\na\.ts — function add 1-3/);
     expect(await _internal.viaJs('return a', join(root, 'src'), undefined, 'a.ts')).toEqual([
       'a.ts\u00002:  return a + b;',
     ]);
@@ -476,7 +481,9 @@ describe('search scoping', () => {
     await writeFile(join(root, 'node_modules/pkg/i.js'), 'turbotoolbox\n');
     const r = await searchTool.run({ pattern: 'turbotoolbox' }, ctx);
     expect(r.isError).toBeFalsy();
-    expect(r.content).toMatch(/^src\/open\.ts\n\s+1:/m);
+    expect(r.content).toMatch(
+      /src\/open\.ts — const turbotoolbox 1 \(export const turbotoolbox = 2\)\n\s+1: export const turbotoolbox = 2;/m,
+    );
     expect(r.content).not.toContain('node_modules');
     await chmod(join(root, 'src/locked.ts'), 0o644);
 
@@ -489,8 +496,8 @@ describe('search scoping', () => {
         );
     }
     const broad = await searchTool.run({ pattern: 'hit\\d', path: 'apps' }, ctx);
-    expect(broad.content).toMatch(/^240 matches in 24 files/);
-    expect(broad.content).toMatch(/^a\d\/f\d\.ts \(10\)/m);
+    expect(broad.content).toMatch(/^240 matches in 24 files; showing 72/);
+    expect(broad.content).toMatch(/^a\d\/f\d\.ts \(10 matches\)/m);
     expect(broad.content).toMatch(/narrow with path or glob/);
   });
 });

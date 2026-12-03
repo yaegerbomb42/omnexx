@@ -14,7 +14,7 @@ const OVERVIEW_FILES = 25;
 /** A matched line in an overview is cut to this many characters. */
 const OVERVIEW_LINE_CHARS = 120;
 
-interface Hit {
+export interface Hit {
   file: string;
   line: number;
   text: string;
@@ -45,7 +45,8 @@ function parseNul(raw: string): Hit | undefined {
   return { file: raw.slice(0, at), line: Number(m[1]), text: m[3] ?? '', match: m[2] === ':' };
 }
 
-function parseAll(lines: readonly string[]): Hit[] {
+/** Parse rg output lines into hits (matches and context), in output order. */
+export function parseHits(lines: readonly string[]): Hit[] {
   const clean = lines.map((l) => l.replace(/^\.\//, ''));
   if (clean.some((l) => l.includes('\0')))
     return clean.map(parseNul).filter((h): h is Hit => h !== undefined);
@@ -98,12 +99,12 @@ function overview(matches: readonly Hit[]): string {
 /** Matches per file, for the "has more than N matches" note. */
 export function matchCounts(lines: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const h of parseAll(lines)) if (h.match) counts.set(h.file, (counts.get(h.file) ?? 0) + 1);
+  for (const h of parseHits(lines)) if (h.match) counts.set(h.file, (counts.get(h.file) ?? 0) + 1);
   return counts;
 }
 
 export function formatHits(lines: readonly string[]): string {
-  const hits = parseAll(lines);
+  const hits = parseHits(lines);
   const matches = hits.filter((h) => h.match);
   if (matches.length > LIST_MAX) return overview(matches);
   return grouped(hits, matches.length <= CONTEXT_MAX);
