@@ -506,6 +506,12 @@ export function createQuotaProxy(env: QuotaProxyEnv, opts: QuotaProxyOptions = {
         });
       }
       if (req.method === 'POST' && url.pathname.endsWith('/trial')) return mintToken(req, nowMs);
+      const isQuota = req.method === 'GET' && url.pathname.endsWith('/quota');
+      const isChat = req.method === 'POST' && url.pathname.endsWith('/chat/completions');
+      // Anything else (an API-flavor probe, a stray GET) is not a chat call: it must not take a
+      // seat, count toward the RPM window, or reach an upstream key.
+      if (!isQuota && !isChat)
+        return jsonError(404, 'NOT_FOUND', `No route for ${req.method} ${url.pathname}`);
 
       const who = await seatFor(req);
       if ('error' in who) return who.error;

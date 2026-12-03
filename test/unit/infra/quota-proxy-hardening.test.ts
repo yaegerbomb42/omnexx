@@ -204,6 +204,24 @@ describe('quota proxy: per-user quota headers and fairness', () => {
     expect(out.headers.get('retry-after')).toBe(String(12 * 3600));
   });
 
+  it('only chat completions reach an upstream; probes of other routes take no seat', async () => {
+    const up = upstream(() => ok());
+    const proxy = createQuotaProxy(
+      { GROQ_KEYS: 'g1', MAX_TRIAL_SEATS: '1' },
+      { now: () => T0, fetchImpl: up.fetchImpl },
+    );
+    const probe = await proxy.handle(
+      new Request(`${BASE}/messages`, {
+        method: 'POST',
+        headers: { 'x-omnexx-trial-id': 'prober' },
+        body: '{}',
+      }),
+    );
+    expect(probe.status).toBe(404);
+    expect(up.calls).toHaveLength(0);
+    expect((await proxy.handle(chat({ 'x-omnexx-trial-id': 'real' }))).status).toBe(200);
+  });
+
   it('rejects a body that is not a JSON object', async () => {
     const proxy = createQuotaProxy({ GROQ_KEYS: 'g1' });
     const r = await proxy.handle(

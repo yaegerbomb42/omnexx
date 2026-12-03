@@ -3,6 +3,7 @@ import { loadConfig } from '../config/load.js';
 import { upsertTomlKeys } from '../config/toml-file.js';
 import { resolvePaths, userConfigFile } from '../core/paths.js';
 import { connectFromEnv, envKeys, providerForKey } from './connect.js';
+import { setupFreeTier } from './free-tier.js';
 import { println, readLine, readSecret, type CliIO } from './io.js';
 import { probeProvider, setupProvider } from './provider-setup.js';
 
@@ -58,10 +59,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
   let suggested: string | undefined;
   const found = await envKeys(io).catch(() => []);
   if (io.env.OMNEXX_FREE_TIER === '1') {
-    const setup = await setupProvider(io, {
-      provider: 'omnexx-free',
-      url: io.env.OMNEXX_FREE_PROXY_URL ?? 'https://api.omnexx.org/v1',
-    });
+    const setup = await setupFreeTier(io);
     provider = setup.name;
     if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
     println(io.stdout, setup.message);
@@ -87,10 +85,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
       return false;
     }
     if (key.trim().toLowerCase() === 'free') {
-      const setup = await setupProvider(io, {
-        provider: 'omnexx-free',
-        url: io.env.OMNEXX_FREE_PROXY_URL ?? 'https://api.omnexx.org/v1',
-      });
+      const setup = await setupFreeTier(io);
       provider = setup.name;
       if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
       println(io.stdout, setup.message);
