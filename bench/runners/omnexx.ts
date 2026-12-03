@@ -120,8 +120,11 @@ export class OmnexxRunner extends AgentRunner {
       console.warn(`  could not save the omnexx run log: ${String(e)}`);
     });
     const state = await latestState(home);
+    const tail = `${stderr}\n${stdout}`.trim().split('\n').slice(-6).join(' | ');
+    if (state && exitCode !== 0 && state.spend.tokens.output === 0)
+      // It crashed before any model call: say why instead of reporting an empty "attempt".
+      throw new Error(`omnexx exited ${String(exitCode)} before any model call: ${tail}`);
     if (!state) {
-      const tail = `${stderr}\n${stdout}`.trim().split('\n').slice(-6).join(' | ');
       throw new Error(
         `omnexx exited ${String(exitCode)} and left no run state in ${home}${tail ? `: ${tail}` : ''}`,
       );
