@@ -5,7 +5,7 @@ import { defaultConfig } from '../../../src/config/load.js';
 import type { GateConfig } from '../../../src/config/schema.js';
 import type { Executor } from '../../../src/core/exec.js';
 import { clearGateCaches } from '../../../src/verify/gate-cache.js';
-import { runGate, type GateRunContext } from '../../../src/verify/gates.js';
+import { runGate, runGates, type GateRunContext } from '../../../src/verify/gates.js';
 import { tempDir, tempRepo } from '../../support/tmp.js';
 
 interface Behavior {
@@ -234,5 +234,39 @@ describe('gate pass cache', () => {
     const second = await runGate(browser, { ...ctx, label: 'c2' });
     expect(calls()).toBe(2);
     expect(second.cached).toBeUndefined();
+  });
+
+  it('batch hash refreshes after a mutating gate, so later gates get no stale hit', async () => {
+    const repo = await tempRepo();
+    await writeFile(join(repo, 'a.txt'), 'v1\n');
+    let mutations = 0;
+    const exec: Executor = async (command, opts) => {
+      if (command === 'mutate-checks') {
+        mutations++;
+        await writeFile(join(opts.cwd, 'generated.txt'), `gen ${mutations}\n`);
+      }
+      if (opts.logPath) await writeFile(opts.logPath, 'ok\n');
+      return { output: 'ok\n', exitCode: 0, timedOut: false, durationMs: 1 };
+    };
+    const ctx = await ctxFor(repo, exec);
+    const check = gate();
+    const mutator = { ...gate({ name: 'mutator', run: 'mutate-checks' }), serial: true };
+
+    // Cache a pass for `check` on the original tree.
+    const warm = await runGate(check, ctx);
+    expect(warm.cached).toBeUndefined();
+
+    // Batch: the serial mutator runs first and changes the tree; `check` must
+    // re-execute against the new tree, not serve the pre-mutation cached pass.
+    const results = await runGates([mutator, check], { ...ctx, label: 'batch' });
+    expect(mutations).toBe(1);
+    expect(results[0]?.cached).toBeUndefined(); // mutator never caches (tree moved)
+    expect(results[1]?.cached).toBeUndefined(); // no stale hit for check
+    expect(results[1]?.exitCode).toBe(0);
+
+    // The batch stored check's pass for the post-mutation tree: a fresh batch
+    // on the now-unchanged tree serves it from cache.
+    const again = await runGates([check], { ...ctx, label: 'batch2' });
+    expect(again[0]?.cached).toBe(true);
   });
 });

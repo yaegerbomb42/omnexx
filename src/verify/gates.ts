@@ -84,6 +84,13 @@ export interface GateRunContext {
   rerunGuard?: TestRerunGuard;
   /** Max gates in flight at once in runGates (1 = one at a time). Overrides OMNEXX_GATE_PARALLEL. */
   parallel?: number;
+  /**
+   * Shared tree-hash holder for one runGates batch: hashed once before the pool
+   * starts instead of once per gate (~300ms each on a large repo). A gate whose
+   * own run mutates the tree refreshes the holder with its post-run hash, so
+   * gates starting afterwards look up against the new tree.
+   */
+  batchTreeHash?: { hash: string | undefined };
 }
 
 const TEST_PARSERS = new Set(['vitest', 'jest', 'node-test', 'pytest', 'gotest', 'cargo']);
@@ -220,6 +227,16 @@ export async function mapGatesPooled<T>(
   });
 }
 
+/**
+ * Derive a context carrying a batch tree-hash holder, hashing once up front.
+ * Batch entry points (runGates, runGatesWithFlakyCheck) call this so N gates
+ * pay one tree hash instead of N; single-gate callers skip it and hash per gate.
+ */
+export async function withBatchTreeHash(ctx: GateRunContext): Promise<GateRunContext> {
+  if (ctx.batchTreeHash || !gateCacheEnabled(ctx.env)) return ctx;
+  return { ...ctx, batchTreeHash: { hash: await gateTreeHash(ctx.cwd) } };
+}
+
 export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<GateResult> {
   // Pass cache: a clean pass on an identical tree + gate definition + env is served
   // without executing. Browser gates start servers (state outside the tree) and are
@@ -227,7 +244,9 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
   const cacheable =
     gate.kind !== 'browser' && gateCacheEnabled(ctx.env) && !ctx.signal?.aborted;
   const started = Date.now();
-  const preHash = cacheable ? await gateTreeHash(ctx.cwd) : undefined;
+  const preHash = cacheable
+    ? (ctx.batchTreeHash?.hash ?? (await gateTreeHash(ctx.cwd)))
+    : undefined;
   if (preHash) {
     const hit = lookupGatePass(ctx.cwd, gate, ctx.env, preHash);
     if (hit) return cachedResult(gate, ctx, hit, Date.now() - started);
@@ -247,6 +266,10 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
         ...(result.tests ? { tests: result.tests } : {}),
         structured: result.structured,
       });
+    } else if (ctx.batchTreeHash) {
+      // The tree moved under the batch: later gates must look up against the new
+      // tree, not the batch-start hash.
+      ctx.batchTreeHash.hash = postHash;
     }
   }
   return result;
@@ -419,7 +442,8 @@ export async function runGates(
   gates: readonly SchedulableGate[],
   ctx: GateRunContext,
 ): Promise<GateResult[]> {
-  return mapGatesPooled(gates, gateParallelCap(ctx), (g) => runGate(g, ctx));
+  const batchCtx = await withBatchTreeHash(ctx);
+  return mapGatesPooled(gates, gateParallelCap(batchCtx), (g) => runGate(g, batchCtx));
 }
 
 export function snapshot(r: GateResult): GateSnapshot {

@@ -3,6 +3,7 @@ import {
   gateParallelCap,
   mapGatesPooled,
   runGate,
+  withBatchTreeHash,
   type GateResult,
   type GateRunContext,
   type SchedulableGate,
@@ -33,8 +34,9 @@ export async function runGatesWithFlakyCheck(
   /** First-run results already taken for this exact tree (speculative checks), by gate name. */
   firstRuns: ReadonlyMap<string, GateResult> = new Map(),
 ): Promise<{ results: GateResult[]; flaky: FlakyFinding[]; reruns: number }> {
-  const perGate = await mapGatesPooled(gates, gateParallelCap(ctx), async (gate) => {
-    let result = firstRuns.get(gate.name) ?? (await runGate(gate, ctx));
+  const batchCtx = await withBatchTreeHash(ctx);
+  const perGate = await mapGatesPooled(gates, gateParallelCap(batchCtx), async (gate) => {
+    let result = firstRuns.get(gate.name) ?? (await runGate(gate, batchCtx));
     const seen = new Set<string>();
     let reruns = 0;
     for (let i = 1; i <= gate.flaky_reruns; i++) {
@@ -42,7 +44,7 @@ export async function runGatesWithFlakyCheck(
       const fresh = v.newFailures.filter((id) => !known.has(id));
       if (v.pass || result.timedOut || !result.structured || !fresh.length) break;
       for (const id of v.newFailures) seen.add(id);
-      result = await runGate(gate, { ...ctx, label: `${ctx.label}-rerun${i}` });
+      result = await runGate(gate, { ...batchCtx, label: `${batchCtx.label}-rerun${i}` });
       reruns++;
     }
     const still = new Set(result.failures.map((f) => f.id));

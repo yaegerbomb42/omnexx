@@ -207,7 +207,7 @@ async function symbolsForFile(abs: string): Promise<PackedSymbol[] | undefined> 
 
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep) over file contents, grouped by enclosing symbol; full:true for the legacy listing. Scope with path and glob.`,
+  description: `Regex search (ripgrep) over file contents, grouped by enclosing symbol. Scope with path/glob; full:true for legacy listing.`,
   schema,
   readOnly: true,
   concurrent: true,

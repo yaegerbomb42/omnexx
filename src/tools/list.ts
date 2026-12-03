@@ -317,7 +317,7 @@ export async function listTree(
 export const listTool: Tool<typeof schema> = {
   name: 'list',
   description:
-    'List files and folders grouped by folder with size and line counts (dependency and build folders collapse to counted lines). Prefer outline: a directory path returns the codebase-map slice (files and each file\'s top symbols).',
+    'List files and folders grouped by folder with size and line counts (vendored folders collapse to counts). Prefer outline: a directory path returns the codebase-map slice (files and each file\'s top symbols).',
   schema,
   readOnly: true,
   concurrent: true,

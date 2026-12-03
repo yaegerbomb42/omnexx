@@ -48,6 +48,9 @@ export function gateCacheEnabled(env: Record<string, string>): boolean {
 /**
  * Content hash of the whole working tree, or undefined when it cannot be taken
  * (not a git repo, git unavailable): caching is then skipped, never guessed.
+ * Gates check file contents, so the content-addressed tree id suffices here; the
+ * bash lease (src/tools/bash-lease.ts) hashes refs+config too, because leaseable
+ * git commands change output when those move.
  */
 export async function gateTreeHash(cwd: string): Promise<string | undefined> {
   try {

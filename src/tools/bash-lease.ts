@@ -172,6 +172,14 @@ export function leasePointer(entry: BashLeaseEntry, normalized: string): string 
  * outside a git repo (or when git fails), which drops the lease to output-compare mode.
  * Untracked mtimes make a bare `touch` invalidate — the safe direction (re-execute).
  */
+/**
+ * Lease-validity hash. Deliberately NOT `workingTreeHash` (src/git/repo.ts, used by
+ * the gate pass cache): leaseable git commands (`log`, `branch`, `status`) change
+ * output when refs move or effective config changes, with no tree change at all, and
+ * staged-vs-unstaged state matters to `git diff` output. This hash covers HEAD + all
+ * refs + config + porcelain + diffs + untracked stats; the gate cache only needs
+ * file contents, where the content-addressed tree id is the right (and cheaper) key.
+ */
 export async function treeHash(root: string): Promise<string | undefined> {
   try {
     const status = await git(root, ['status', '--porcelain=v1', '-uall'], {

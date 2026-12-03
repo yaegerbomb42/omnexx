@@ -290,7 +290,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Run a shell command in a persistent named session ('main', 'test', 'repl') preserving cwd/env across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo, outside paths need approval; unattended runs refuse them. Repeated read-only commands on an unchanged tree return a 1-line lease pointer; fresh:true forces full output.",
+    "Run a shell command in a persistent named session ('main', 'test', 'repl') preserving cwd/env across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo, outside paths need approval; unattended runs refuse them. Repeated read-only commands return a lease pointer; fresh:true forces full output.",
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
