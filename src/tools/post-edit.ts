@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
 import { registerChild, unregisterChild } from '../core/process-registry.js';
 import { runShell } from '../core/exec.js';
-import { checkTs, TS_EXTENSIONS, type Diag } from './ts-check.js';
+import { checkTs, checkTsBatch, TS_EXTENSIONS, type Diag } from './ts-check.js';
 import type { ToolContext } from './types.js';
 
 interface TsParseDiag {
@@ -469,6 +469,35 @@ export async function diagnoseInMemory(
 ): Promise<Diag[]> {
   if (!onHost(ctx)) return [];
   return diagnose(ctx.jail.root, abs, before, after, timeoutMs);
+}
+
+/**
+ * Module-resolution diagnostics: legitimate mid-refactor states (the referenced module lands
+ * in a later edit), so they warn after the write instead of blocking it.
+ */
+export const MODULE_RESOLUTION_CODES: ReadonlySet<string> = new Set(['TS2307', 'TS7016', 'TS2792']);
+
+/**
+ * Net-new diagnostics for a whole multi-file edit set, checked with every candidate text
+ * applied at once — a rename plus its call-site updates passes as the consistent set it is,
+ * while a missed call site (in the set or in an importer outside it) is caught. Null when
+ * the check could not run (no TypeScript files in the set, no repo TypeScript, sandbox, or
+ * timeout): callers fall back to syntax-only validation and say so.
+ */
+export async function diagnoseBatchInMemory(
+  ctx: ToolContext,
+  files: readonly { abs: string; before: string; after: string }[],
+  timeoutMs = DIAG_TIMEOUT_MS * 2,
+): Promise<Diag[] | null> {
+  if (!onHost(ctx)) return null;
+  const tsFiles = files.filter((f) => TS_EXTENSIONS.test(f.abs));
+  if (!tsFiles.length) return null;
+  const pair = await checkTsBatch(
+    ctx.jail.root,
+    tsFiles.map((f) => ({ file: f.abs, before: f.before, after: f.after })),
+    timeoutMs,
+  );
+  return pair ? newDiags(pair.before, pair.after) : null;
 }
 
 /**

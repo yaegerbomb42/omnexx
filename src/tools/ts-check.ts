@@ -79,6 +79,106 @@ parentPort.on('message', ({ id, file, before, after }) => {
 
 export const TS_EXTENSIONS = /\.(?:[cm]?tsx?|[cm]?jsx?)$/;
 
+/** One file's before/after pair for a batch check. */
+export interface BatchFile {
+  file: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * Batch worker: diagnostics for a whole edit set at once. Every override is applied before
+ * collecting, so a rename in one file plus its call-site updates in others type-checks as the
+ * consistent set it is — per-file checks would flag the not-yet-updated importers as breakage.
+ * Every diagnostic is tagged with its file (relative to root) so callers can attribute it.
+ * Importer discovery is one scan for all targets, not one scan per target.
+ */
+const BATCH_WORKER_SOURCE = `${LS_PRELUDE}
+const path = require('node:path');
+
+function getDiagnosticsForFile(f, targets) {
+  const isTarget = targets.has(f);
+  const raw = isTarget
+    ? [...ls.getSyntacticDiagnostics(f), ...ls.getSemanticDiagnostics(f)]
+    : ls.getSemanticDiagnostics(f);
+  const relFile = path.relative(root, f);
+  return raw.map((d) => ({
+    file: relFile,
+    line: d.file && d.start !== undefined ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : 0,
+    code: 'TS' + d.code,
+    message: ts.flattenDiagnosticMessageText(d.messageText, ' '),
+  }));
+}
+
+function collect(targetFiles) {
+  const targets = new Set(targetFiles);
+  const bases = new Map(targetFiles.map((f) => [f.replace(/\\.[cm]?[jt]sx?$/, ''), f]));
+  const importers = new Set();
+  for (const f of host.getScriptFileNames()) {
+    if (targets.has(f) || importers.size >= 25) continue;
+    const snap = host.getScriptSnapshot(f);
+    if (!snap) continue;
+    const pre = ts.preProcessFile(snap.getText(0, snap.getLength()));
+    const dir = path.dirname(f);
+    for (const imp of pre.importedFiles) {
+      const resolved = path.resolve(dir, imp.fileName).replace(/\\.[cm]?[jt]sx?$/, '');
+      if (bases.has(resolved)) {
+        importers.add(f);
+        break;
+      }
+    }
+  }
+  const out = [];
+  for (const f of [...targetFiles, ...importers]) out.push(...getDiagnosticsForFile(f, targets));
+  out.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line || (a.code < b.code ? -1 : 1)));
+  return out;
+}
+
+function applyOverrides(files, key) {
+  for (const f of files) {
+    overrides.set(f.file, f[key]);
+    versions.set(f.file, (versions.get(f.file) || 0) + 1);
+  }
+}
+
+parentPort.on('message', ({ id, files }) => {
+  reply(id, () => {
+    try {
+      const targets = files.map((f) => f.file);
+      applyOverrides(files, 'before');
+      const before = collect(targets);
+      applyOverrides(files, 'after');
+      const after = collect(targets);
+      return { before, after };
+    } finally {
+      for (const f of files) {
+        overrides.delete(f.file);
+        versions.set(f.file, (versions.get(f.file) || 0) + 1);
+      }
+    }
+  });
+});
+`;
+
+/**
+ * Diagnostics for a set of files before and after a multi-file edit, with every file's
+ * candidate text applied at once, or null when the repo has no TypeScript, the checker
+ * failed, or it took longer than `timeoutMs`.
+ */
+export async function checkTsBatch(
+  root: string,
+  files: readonly BatchFile[],
+  timeoutMs: number,
+): Promise<DiagPair | null> {
+  return askTsWorker<DiagPair>(
+    'check-batch',
+    BATCH_WORKER_SOURCE,
+    root,
+    { files: files.map((f) => ({ file: f.file, before: f.before, after: f.after })) },
+    timeoutMs,
+  );
+}
+
 /** True when the repo has its own TypeScript and a tsconfig at the root. */
 export const canCheck = hasRepoTypescript;
 
