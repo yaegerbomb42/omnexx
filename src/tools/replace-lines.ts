@@ -4,7 +4,7 @@ import { locateRange } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { recordEdit } from './edit.js';
 import { runPreflight } from '../verify/preflight.js';
-import { preWriteSyntaxCheck } from './post-edit.js';
+import { preWriteDiagnosticGuard, preWriteSyntaxCheck } from './post-edit.js';
 import { fail, ok, resolvePath, type Tool } from './types.js';
 
 const schema = z.strictObject({
@@ -70,6 +70,8 @@ export const replaceLinesTool: Tool<typeof schema> = {
     const newText = out.join('\n');
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, newText);
     if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    const guard = await preWriteDiagnosticGuard(ctx, abs, text, newText);
+    if (!guard.ok) return fail(guard.error);
     await writeFile(abs, newText);
     recordEdit(ctx, abs);
     const moved = at.moved ? `; the lines had moved, applied at ${at.start}-${at.end}` : '';

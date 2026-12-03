@@ -6,7 +6,14 @@ import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
-import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import {
+  diagnoseInMemory,
+  invalidateDiagnosisCache,
+  preWriteDiagnosticGuard,
+  preWriteSyntaxCheck,
+  renderAnchoredSnippet,
+  renderGuardRejection,
+} from './post-edit.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -96,7 +103,7 @@ function ambiguous(
   };
 }
 
-/** Apply edits in order to an in-memory copy; nothing is written unless every edit applies and passes the <5ms AST gate. */
+/** Apply edits in order to an in-memory copy; nothing is written unless every edit applies and passes the syntax gate and the pre-write diagnostic guard. */
 async function applyEdits(
   path: string,
   edits: readonly z.infer<typeof editSchema>[],
@@ -144,6 +151,26 @@ async function applyEdits(
   }
 
   if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+
+  // Pre-write semantic guard: reject edits that introduce new type errors before disk is
+  // touched. The verbatim-indent alternate gets the same tournament treatment as the syntax
+  // gate above: if the primary candidate type-breaks but the alternate is clean, it wins.
+  const guard = await preWriteDiagnosticGuard(ctx, abs, before, text);
+  if (!guard.ok) {
+    if (altCandidate === null) return fail(guard.error);
+    const altGuard = await preWriteDiagnosticGuard(ctx, abs, before, altCandidate);
+    if (!altGuard.ok) {
+      return fail(
+        renderGuardRejection(
+          guard.diags,
+          text,
+          `(verbatim-indent variant also rejected: ${String(altGuard.diags.length)} new error(s))`,
+        ),
+      );
+    }
+    text = altCandidate;
+    notes.push('selected verbatim-indent candidate via diagnostic guard');
+  }
 
   await writeFile(abs, text);
   recordEdit(ctx, abs);
@@ -208,6 +235,7 @@ export async function runCandidateTournament(
     focusLine: number;
     fuzzyCount: number;
     newDiagCount: number;
+    diags: Awaited<ReturnType<typeof diagnoseInMemory>>;
     diffSize: number;
   }
 
@@ -251,6 +279,7 @@ export async function runCandidateTournament(
       focusLine,
       fuzzyCount,
       newDiagCount: diags.length,
+      diags,
       diffSize: Math.abs(current.length - before.length),
     });
   }
@@ -277,6 +306,21 @@ export async function runCandidateTournament(
       winnerId: 'none',
       output: fail(
         'All candidate patches were rejected by the pre-write syntax gate or failed to match.',
+      ),
+      evaluated: candidates.length,
+    };
+  }
+  // Guard-consistent: a tournament never writes a candidate that introduces new type errors,
+  // even when it is the least-bad survivor. Disk stays byte-identical.
+  if (winner.newDiagCount > 0) {
+    return {
+      winnerId: 'none',
+      output: fail(
+        renderGuardRejection(
+          winner.diags,
+          winner.text,
+          `Best candidate "${winner.id}" still introduces new type errors; no candidate was written.`,
+        ),
       ),
       evaluated: candidates.length,
     };
@@ -419,9 +463,11 @@ export const writeFileTool: Tool<typeof writeSchema> = {
       if (!check.ok) return fail(check.error ?? 'write rejected by contract gate');
     }
     let before = '';
+    let existed = false;
     try {
       const existing = await readFile(abs, 'utf8');
       before = existing;
+      existed = true;
       if (existing.split('\n').length > WRITE_MAX_LINES) {
         return fail(
           `${input.path} has more than ${WRITE_MAX_LINES} lines; use str_replace or multi_edit instead of rewriting it`,
@@ -432,6 +478,10 @@ export const writeFileTool: Tool<typeof writeSchema> = {
     }
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, input.content);
     if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    const guard = await preWriteDiagnosticGuard(ctx, abs, before, input.content, {
+      isNewFile: !existed,
+    });
+    if (!guard.ok) return fail(guard.error);
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, input.content);
     recordEdit(ctx, abs);
@@ -450,6 +500,7 @@ export const writeFileTool: Tool<typeof writeSchema> = {
 
 /** Note a successful edit: the file joins `edited`, and every edit (repeat ones too) is counted. */
 export function recordEdit(ctx: ToolContext, abs: string): void {
+  invalidateDiagnosisCache();
   const rel = ctx.jail.relative(abs);
   ctx.edited.add(rel);
   ctx.onEdit?.(rel);

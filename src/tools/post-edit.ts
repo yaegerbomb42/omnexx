@@ -1,11 +1,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
 import { registerChild, unregisterChild } from '../core/process-registry.js';
 import { runShell } from '../core/exec.js';
-import { checkTs, TS_EXTENSIONS, type Diag } from './ts-check.js';
+import { checkTs, checkTsAfter, TS_EXTENSIONS, type Diag } from './ts-check.js';
 import type { ToolContext } from './types.js';
 
 interface TsParseDiag {
@@ -442,6 +443,62 @@ export function renderDiags(diags: readonly Diag[]): string {
   return `\n${rows.join('\n')}${more}`;
 }
 
+/**
+ * Baseline diagnostics by file + pre-edit content hash. A hit skips the worker's before pass
+ * (one incremental LS diagnostic pass instead of two). The hot case is the guard's own retry
+ * loop: a rejected edit leaves the file unchanged, so the model's fixed retry reuses the
+ * baseline. Soundness: any successful edit-tool write invalidates the whole cache (a write
+ * anywhere can change reverse-importer diagnostics), so a cached baseline is only reused while
+ * no tool-mediated write has happened since it was computed.
+ */
+const BASELINE_CACHE_MAX = 32;
+const baselineCache = new Map<string, Diag[]>();
+const diagCacheStats = { hits: 0, misses: 0 };
+
+export function diagnosisCacheStats(): { hits: number; misses: number } {
+  return { ...diagCacheStats };
+}
+
+export function resetDiagnosisCache(): void {
+  baselineCache.clear();
+  diagCacheStats.hits = 0;
+  diagCacheStats.misses = 0;
+}
+
+/** Drop cached baselines after a successful edit-tool write (importer diagnostics may shift). */
+export function invalidateDiagnosisCache(): void {
+  baselineCache.clear();
+}
+
+function baselineKey(abs: string, before: string): string {
+  return `${abs}\0${createHash('sha1').update(before).digest('hex')}`;
+}
+
+async function diagnoseTs(
+  root: string,
+  abs: string,
+  before: string,
+  after: string,
+  ms: number,
+): Promise<Diag[]> {
+  const k = baselineKey(abs, before);
+  const cached = baselineCache.get(k);
+  if (cached) {
+    diagCacheStats.hits++;
+    const afterDiags = await checkTsAfter(root, abs, after, ms);
+    return afterDiags ? newDiags(cached, afterDiags) : [];
+  }
+  diagCacheStats.misses++;
+  const pair = await checkTs(root, abs, before, after, ms);
+  if (!pair) return [];
+  baselineCache.set(k, pair.before);
+  if (baselineCache.size > BASELINE_CACHE_MAX) {
+    const oldest = baselineCache.keys().next().value;
+    if (oldest !== undefined) baselineCache.delete(oldest);
+  }
+  return newDiags(pair.before, pair.after);
+}
+
 async function diagnose(
   root: string,
   abs: string,
@@ -449,10 +506,7 @@ async function diagnose(
   after: string,
   ms: number,
 ): Promise<Diag[]> {
-  if (TS_EXTENSIONS.test(abs)) {
-    const pair = await checkTs(root, abs, before, after, ms);
-    return pair ? newDiags(pair.before, pair.after) : [];
-  }
+  if (TS_EXTENSIONS.test(abs)) return diagnoseTs(root, abs, before, after, ms);
   if (extname(abs) !== '.py') return [];
   const a = await pythonSyntax(abs, after, ms);
   if (!a.length) return [];
@@ -469,6 +523,79 @@ export async function diagnoseInMemory(
 ): Promise<Diag[]> {
   if (!onHost(ctx)) return [];
   return diagnose(ctx.jail.root, abs, before, after, timeoutMs);
+}
+
+/**
+ * Module-resolution errors never block a brand-new file: creating files in dependency order
+ * (importer before importee) is legitimate, and the missing module may be the next write.
+ */
+const MODULE_RESOLUTION_CODES: ReadonlySet<string> = new Set([
+  'TS2307',
+  'TS7016',
+  'TS2792',
+  'TS2306',
+]);
+
+/** A guard rejection stays under this many characters: actionable in-turn, cheaper than a verify cycle. */
+export const GUARD_MAX_CHARS = 600;
+const GUARD_MAX_ROWS = 2;
+const GUARD_ROW_CHARS = 140;
+
+export type GuardResult = { ok: true } | { ok: false; error: string; diags: Diag[] };
+
+/** Render a guard rejection within the char budget: header, top diagnostics, source line, hint. */
+export function renderGuardRejection(
+  diags: readonly Diag[],
+  after: string,
+  extraNote?: string,
+): string {
+  const n = diags.length;
+  const header = `Edit rejected: introduces ${String(n)} new type error${n > 1 ? 's' : ''} — file unchanged on disk.`;
+  const rows = diags.slice(0, GUARD_MAX_ROWS).map((d) => {
+    const loc = d.file ? `${d.file}:${String(d.line)}` : `line ${String(d.line)}`;
+    const row = `⚠ ${loc}: ${d.code} ${d.message}`;
+    return row.length > GUARD_ROW_CHARS ? `${row.slice(0, GUARD_ROW_CHARS - 1)}…` : row;
+  });
+  if (n > GUARD_MAX_ROWS) rows.push(`(+${String(n - GUARD_MAX_ROWS)} more)`);
+  const first = diags[0];
+  let sourceLine = '';
+  if (first && first.file === undefined && first.line >= 1) {
+    const text = after.split('\n')[first.line - 1]?.trim() ?? '';
+    if (text) {
+      sourceLine = `\n  ${String(first.line)} | ${text.length > 100 ? `${text.slice(0, 99)}…` : text}`;
+    }
+  }
+  const hint = 'Fix the new error(s) and re-apply. Pre-existing errors are not listed.';
+  const build = (withSource: boolean, withNote: boolean): string =>
+    `${[header, ...rows].join('\n')}${withSource ? sourceLine : ''}\n${hint}${withNote && extraNote ? `\n${extraNote}` : ''}`;
+  let out = build(true, true);
+  if (out.length > GUARD_MAX_CHARS) out = build(true, false);
+  if (out.length > GUARD_MAX_CHARS) out = build(false, false);
+  if (out.length > GUARD_MAX_CHARS) out = `${out.slice(0, GUARD_MAX_CHARS - 1)}…`;
+  return out;
+}
+
+/**
+ * Pre-write semantic guard for TS/JS edits: diagnose the candidate in memory against the
+ * file's pre-edit baseline and reject the write when it introduces NEW type errors (including
+ * in reverse importers), leaving disk byte-identical. Pre-existing errors never block.
+ * Fail-open: no repo TypeScript, a checker timeout, or a sandbox context all pass the edit
+ * through, exactly like the post-write diagnostics do today.
+ */
+export async function preWriteDiagnosticGuard(
+  ctx: ToolContext,
+  abs: string,
+  before: string,
+  after: string,
+  opts: { isNewFile?: boolean } = {},
+): Promise<GuardResult> {
+  if (!TS_EXTENSIONS.test(abs)) return { ok: true };
+  const diags = await diagnoseInMemory(ctx, abs, before, after);
+  const blocking = opts.isNewFile
+    ? diags.filter((d) => !MODULE_RESOLUTION_CODES.has(d.code))
+    : diags;
+  if (!blocking.length) return { ok: true };
+  return { ok: false, error: renderGuardRejection(blocking, after), diags: blocking };
 }
 
 /**

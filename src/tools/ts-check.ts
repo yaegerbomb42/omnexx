@@ -17,6 +17,31 @@ export interface DiagPair {
 const WORKER_SOURCE = `${LS_PRELUDE}
 const path = require('node:path');
 
+// parsed.fileNames is frozen at worker start; files created later (write_file) would be
+// invisible to reverse-importer discovery and to the LS program. Refresh the known set from
+// the tsconfig globs when the target is unknown or the cache is stale, bumping versions of
+// newly seen files so the LS re-reads them from disk.
+let knownFiles = new Set(parsed.fileNames);
+let lastRefresh = 0;
+function refreshFileNames(force) {
+  const now = Date.now();
+  if (!force && now - lastRefresh < 2000) return;
+  lastRefresh = now;
+  try {
+    const reparsed = ts.getParsedCommandLineOfConfigFile(cfgPath, {}, {
+      ...ts.sys, onUnRecoverableConfigFileDiagnostic() {},
+    });
+    if (!reparsed) return;
+    for (const f of reparsed.fileNames) {
+      if (!knownFiles.has(f)) {
+        knownFiles.add(f);
+        versions.set(f, (versions.get(f) || 0) + 1);
+      }
+    }
+  } catch {}
+}
+host.getScriptFileNames = () => [...new Set([...knownFiles, ...overrides.keys()])];
+
 function getDiagnosticsForFile(f, targetFile) {
   const isTarget = f === targetFile;
   const raw = isTarget
@@ -56,6 +81,7 @@ function findReverseImporters(targetFile) {
 }
 
 function diags(file, text) {
+  refreshFileNames(!knownFiles.has(file));
   overrides.set(file, text);
   versions.set(file, (versions.get(file) || 0) + 1);
 
@@ -68,6 +94,7 @@ function diags(file, text) {
 parentPort.on('message', ({ id, file, before, after }) => {
   reply(id, () => {
     try {
+      if (before === undefined) return { after: diags(file, after) };
       return { before: diags(file, before), after: diags(file, after) };
     } finally {
       overrides.delete(file);
@@ -102,6 +129,26 @@ export async function checkTs(
     timeoutMs,
   );
   return r;
+}
+
+/**
+ * Diagnostics for `file` with `after` applied, without the before pass — for callers holding a
+ * cached baseline for the pre-edit content. Null on the same conditions as {@link checkTs}.
+ */
+export async function checkTsAfter(
+  root: string,
+  file: string,
+  after: string,
+  timeoutMs: number,
+): Promise<Diag[] | null> {
+  const r = await askTsWorker<{ after: Diag[] }>(
+    'check',
+    WORKER_SOURCE,
+    root,
+    { file, after },
+    timeoutMs,
+  );
+  return r ? r.after : null;
 }
 
 /** Stop every warm checker (tests, shutdown). */
