@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { FRONTIER_TASKS } from './tasks-frontier.ts';
 import { HARD_TASKS } from './tasks-hard.ts';
 import type { EvalTask, VerifyResult } from './types.ts';
 
@@ -406,4 +407,5 @@ export const EVAL_TASKS: EvalTask[] = [
     },
   },
   ...HARD_TASKS,
+  ...FRONTIER_TASKS,
 ];
