@@ -10,7 +10,8 @@
 import { rmSync } from 'node:fs';
 import { cp, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { isSecretPath } from '../security/paths.js';
 
 export interface ShadowWorkspace {
   /** Absolute path to the shadow copy. */
@@ -51,8 +52,25 @@ export function cleanupAllShadowsSync(): void {
 }
 
 /**
+ * What a shadow copy must never carry: dependency trees (huge, and the
+ * sandbox installs its own), VCS internals, and anything secret-shaped
+ * (.env*, keys, credentials) — secrets duplicated into /tmp are a leak,
+ * not a convenience.
+ */
+function shadowCopyFilter(src: string): boolean {
+  const base = basename(src);
+  if (base === 'node_modules' || base === '.git') return false;
+  if (isSecretPath(src)) return false;
+  return true;
+}
+
+/**
  * Provision a shadow workspace: a fresh temporary directory populated with a recursive
  * copy of `sourceRoot`. The returned `cleanup()` removes the shadow and is idempotent.
+ *
+ * The temp dir is registered BEFORE the copy, so a failed copy (disk full,
+ * unreadable file) cleans up after itself instead of leaking an
+ * unregistered directory.
  *
  * @throws when `sourceRoot` does not exist or is not a directory.
  */
@@ -66,10 +84,15 @@ export async function provisionShadowWorkspace(sourceRoot: string): Promise<Shad
   }
 
   const shadowPath = await mkdtemp(join(tmpdir(), 'omnexx-shadow-'));
-  await cp(src, shadowPath, { recursive: true });
-
   active.add(shadowPath);
   ensureExitHook();
+  try {
+    await cp(src, shadowPath, { recursive: true, filter: shadowCopyFilter });
+  } catch (err) {
+    active.delete(shadowPath);
+    await rm(shadowPath, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
 
   let cleaned = false;
   const cleanup = async (): Promise<void> => {
