@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { parseGoTest, parseJestLike, parsePytest } from '../verify/parsers/index.js';
 import { relevantLines } from '../verify/triage.js';
 import { testSummary } from './output-summary.js';
@@ -11,7 +13,7 @@ import { testSummary } from './output-summary.js';
  * chooses the assertion text versus project frames once a failure block is isolated.
  */
 
-const MAX_DIGEST_CHARS = 1500;
+const MAX_DIGEST_CHARS = 1200;
 const PARSE = { gate: 'bash', exitCode: 1, cwd: '' };
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g');
 
@@ -44,7 +46,13 @@ type Kind = 'vitest' | 'jest' | 'pytest' | 'go' | 'cargo' | 'script';
 interface DigestFailure {
   name: string;
   assertion: string;
+  /** The expected value, when the runner printed one separately from the assertion. */
+  expected?: string | undefined;
+  /** The actual/received value, paired with `expected`. */
+  actual?: string | undefined;
   frame?: string | undefined;
+  /** The failing source line's text, read from disk when the output didn't show it. */
+  sourceLine?: string | undefined;
 }
 
 function unquoted(command: string): string {
@@ -62,6 +70,11 @@ function testCommandKind(command: string): Kind | undefined {
   if (CARGO_TEST.test(flat)) return 'cargo';
   if (NPM_TEST.test(flat)) return 'script';
   return undefined;
+}
+
+/** Whether `command` is a single recognized test run (the digest/guard notion of a test gate). */
+export function isTestCommand(command: string): boolean {
+  return testCommandKind(command) !== undefined;
 }
 
 function clipText(text: string, max = 300): string {
@@ -100,8 +113,80 @@ function messageAfterLocation(text: string, frame: string | undefined): string {
   return '';
 }
 
-/** Assertion text via `relevantLines`, then the first project file:line. */
-function parts(block: string): { assertion: string; frame?: string } {
+/** The first `- `/`+ ` value line after a diff header, skipping context and the opposite header. */
+function diffValue(lines: readonly string[], from: number, sign: '-' | '+'): string | undefined {
+  const opposite = sign === '-' ? '+ Received' : '- Expected';
+  const otherSign = sign === '-' ? '+' : '-';
+  for (let i = from; i < Math.min(lines.length, from + 12); i++) {
+    const raw = lines[i] ?? '';
+    if (raw.startsWith(`${sign} `)) return clipText(raw.slice(2), 160);
+    const l = raw.trim();
+    // Blank lines, the opposite header/value, and space-prefixed diff context are skippable.
+    if (l === '' || l === opposite || raw.startsWith(' ') || raw.startsWith(`${otherSign} `)) {
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Expected/actual values the runner printed as separate lines: vitest/jest `- Expected` /
+ * `+ Received` diff blocks, jest `Expected:` / `Received:`, cargo `left:` / `right:`.
+ * These carry the failure's whole signal and are kept even when the assertion line is terse.
+ */
+function expectedActual(text: string): { expected?: string; actual?: string } {
+  const lines = text.split('\n');
+  let expected: string | undefined;
+  let actual: string | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const l = (lines[i] ?? '').trim();
+    if (l === '- Expected') expected ??= diffValue(lines, i + 1, '-');
+    else if (l === '+ Received') actual ??= diffValue(lines, i + 1, '+');
+    else {
+      expected ??= /^Expected:\s*(.+)$/.exec(l)?.[1];
+      actual ??= /^(?:Received|Actual):\s*(.+)$/.exec(l)?.[1];
+    }
+    expected ??= /^left:\s*(.+)$/.exec(l)?.[1];
+    actual ??= /^right:\s*(.+)$/.exec(l)?.[1];
+    if (expected && actual) break;
+  }
+  return {
+    ...(expected ? { expected: clipText(expected, 160) } : {}),
+    ...(actual ? { actual: clipText(actual, 160) } : {}),
+  };
+}
+
+const FRAME_PARTS = /^(.*\.[a-z]+):(\d+)(?::\d+)?$/i;
+const MAX_SOURCE_BYTES = 512_000;
+
+/** The text of the failing line, read from disk; undefined when unreadable or already shown. */
+function sourceLineFor(
+  frame: string | undefined,
+  block: string,
+  cwd: string | undefined,
+): string | undefined {
+  if (!frame || !cwd) return undefined;
+  const m = FRAME_PARTS.exec(frame);
+  if (!m) return undefined;
+  const file = m[1] ?? '';
+  const lineNo = Number(m[2]);
+  if (!file || !lineNo || RUNNER_PATH.test(file)) return undefined;
+  try {
+    const abs = isAbsolute(file) ? file : join(cwd, file);
+    if (statSync(abs).size > MAX_SOURCE_BYTES) return undefined;
+    const line = readFileSync(abs, 'utf8').split('\n')[lineNo - 1]?.trim();
+    if (!line) return undefined;
+    // Runners that print a code frame already showed this line; don't pay for it twice.
+    if (block.includes(line)) return undefined;
+    return clipText(line, 160);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Assertion text via `relevantLines`, expected/actual values, then the first project span. */
+function parts(block: string, cwd?: string): Omit<DigestFailure, 'name'> {
   const text = normalizeBlock(block);
   const frame = projectFrame(text);
   const kept = relevantLines(
@@ -112,8 +197,22 @@ function parts(block: string): { assertion: string; frame?: string } {
   ).filter((l) => !FRAME_LINE.test(l));
   const interesting = kept.filter((l) => ASSERT_LINE.test(l));
   const chosen = (interesting.length > 0 ? interesting : kept).slice(0, 4).join('\n');
-  const assertion = clipText(chosen || messageAfterLocation(text, frame));
-  return { assertion: assertion || 'failed', ...(frame ? { frame } : {}) };
+  const assertion = clipText(chosen || messageAfterLocation(text, frame)) || 'failed';
+  const pair = expectedActual(text);
+  // The assertion often already states both values ("expected 4 to be 5"); repeat them
+  // only when it doesn't.
+  const stated =
+    pair.expected !== undefined &&
+    pair.actual !== undefined &&
+    assertion.includes(pair.expected) &&
+    assertion.includes(pair.actual);
+  const sourceLine = sourceLineFor(frame, text, cwd);
+  return {
+    assertion,
+    ...(stated ? {} : pair),
+    ...(frame ? { frame } : {}),
+    ...(sourceLine ? { sourceLine } : {}),
+  };
 }
 
 function between(lines: readonly string[], start: number, stop: (line: string) => boolean): string {
@@ -126,15 +225,15 @@ function between(lines: readonly string[], start: number, stop: (line: string) =
   return body.join('\n');
 }
 
-function jestJson(output: string): DigestFailure[] | undefined {
+function jestJson(output: string, cwd?: string): DigestFailure[] | undefined {
   if (!output.includes('"testResults"')) return undefined;
   const parsed = parseJestLike(output, PARSE);
   if (!parsed.structured || parsed.failures.length === 0) return undefined;
-  return parsed.failures.map((f) => ({ name: f.id, ...parts(f.message) }));
+  return parsed.failures.map((f) => ({ name: f.id, ...parts(f.message, cwd) }));
 }
 
-function parseVitest(output: string): DigestFailure[] | undefined {
-  const fromJson = jestJson(output);
+function parseVitest(output: string, cwd?: string): DigestFailure[] | undefined {
+  const fromJson = jestJson(output, cwd);
   if (fromJson) return fromJson;
   if (!/^ FAIL\s+/m.test(output) || !/(^ ❯ |^ Test Files |^⎯)/m.test(output)) return undefined;
   const lines = output.split('\n');
@@ -151,13 +250,13 @@ function parseVitest(output: string): DigestFailure[] | undefined {
         l.startsWith(' Test Files ') ||
         /^\s+Tests\s{2}/.test(l),
     );
-    out.push({ name: clipText(name, 180), ...parts(body) });
+    out.push({ name: clipText(name, 180), ...parts(body, cwd) });
   }
   return out.length > 0 ? out : undefined;
 }
 
-function parseJest(output: string): DigestFailure[] | undefined {
-  const fromJson = jestJson(output);
+function parseJest(output: string, cwd?: string): DigestFailure[] | undefined {
+  const fromJson = jestJson(output, cwd);
   if (fromJson) return fromJson;
   if (!/^ FAIL\s+\S/m.test(output) || !output.includes('●')) return undefined;
   const lines = output.split('\n');
@@ -179,7 +278,7 @@ function parseJest(output: string): DigestFailure[] | undefined {
         l.startsWith('Tests:'),
     );
     const name = file ? `${file} > ${title}` : title;
-    out.push({ name: clipText(name, 180), ...parts(body) });
+    out.push({ name: clipText(name, 180), ...parts(body, cwd) });
   }
   return out.length > 0 ? out : undefined;
 }
@@ -194,27 +293,31 @@ function pytestSection(output: string, id: string): string | undefined {
   return between(lines, start + 1, (l) => /^_+\s+\S/.test(l) || /^=+/.test(l));
 }
 
-function parsePytestDigest(output: string): DigestFailure[] | undefined {
+function parsePytestDigest(output: string, cwd?: string): DigestFailure[] | undefined {
   const parsed = parsePytest(output, PARSE);
   if (!parsed.structured || parsed.failures.length === 0) return undefined;
   return parsed.failures.map((f) => {
     const section = pytestSection(output, f.id);
-    const fromSection = section ? parts(section) : undefined;
-    const fromMessage = parts(f.message);
-    const assertion =
-      fromSection && fromSection.assertion !== 'failed'
-        ? fromSection.assertion
-        : fromMessage.assertion;
-    const frame = fromSection?.frame ?? fromMessage.frame;
-    return { name: f.id, assertion, ...(frame ? { frame } : {}) };
+    const fromSection = section ? parts(section, cwd) : undefined;
+    const fromMessage = parts(f.message, cwd);
+    const chosen =
+      fromSection && fromSection.assertion !== 'failed' ? fromSection : fromMessage;
+    const frame = chosen.frame ?? fromSection?.frame ?? fromMessage.frame;
+    const sourceLine = chosen.sourceLine ?? fromSection?.sourceLine ?? fromMessage.sourceLine;
+    return {
+      name: f.id,
+      ...chosen,
+      ...(frame ? { frame } : {}),
+      ...(sourceLine ? { sourceLine } : {}),
+    };
   });
 }
 
-function parseGo(output: string): DigestFailure[] | undefined {
+function parseGo(output: string, cwd?: string): DigestFailure[] | undefined {
   if (output.includes('"Action"') && /^\{/m.test(output)) {
     const parsed = parseGoTest(output, PARSE);
     if (parsed.structured && parsed.failures.length > 0)
-      return parsed.failures.map((f) => ({ name: f.id, ...parts(f.message) }));
+      return parsed.failures.map((f) => ({ name: f.id, ...parts(f.message, cwd) }));
   }
   const lines = output.split('\n');
   const out: DigestFailure[] = [];
@@ -226,14 +329,14 @@ function parseGo(output: string): DigestFailure[] | undefined {
       i + 1,
       (l) => /^[ \t]*--- (?:FAIL|PASS|SKIP):/.test(l) || /^(?:=== RUN|FAIL|ok)\b/.test(l),
     );
-    const failure = parts(body);
+    const failure = parts(body, cwd);
     if (failure.assertion === 'failed' && !failure.frame) continue;
     out.push({ name, ...failure });
   }
   return out.length > 0 ? out : undefined;
 }
 
-function parseCargo(output: string): DigestFailure[] | undefined {
+function parseCargo(output: string, cwd?: string): DigestFailure[] | undefined {
   if (!/^---- .+ stdout ----$/m.test(output) && !/^test result: FAILED/m.test(output))
     return undefined;
   const lines = output.split('\n');
@@ -246,12 +349,15 @@ function parseCargo(output: string): DigestFailure[] | undefined {
       i + 1,
       (l) => /^---- .+ stdout ----$/.test(l) || /^failures:\s*$/.test(l),
     );
-    out.push({ name, ...parts(body) });
+    out.push({ name, ...parts(body, cwd) });
   }
   return out.length > 0 ? out : undefined;
 }
 
-const PARSERS: Record<Exclude<Kind, 'script'>, (output: string) => DigestFailure[] | undefined> = {
+const PARSERS: Record<
+  Exclude<Kind, 'script'>,
+  (output: string, cwd?: string) => DigestFailure[] | undefined
+> = {
   vitest: parseVitest,
   jest: parseJest,
   pytest: parsePytestDigest,
@@ -259,10 +365,10 @@ const PARSERS: Record<Exclude<Kind, 'script'>, (output: string) => DigestFailure
   cargo: parseCargo,
 };
 
-function extract(kind: Kind, output: string): DigestFailure[] | undefined {
-  if (kind !== 'script') return PARSERS[kind](output);
+function extract(kind: Kind, output: string, cwd?: string): DigestFailure[] | undefined {
+  if (kind !== 'script') return PARSERS[kind](output, cwd);
   for (const parse of Object.values(PARSERS)) {
-    const found = parse(output);
+    const found = parse(output, cwd);
     if (found && found.length > 0) return found;
   }
   return undefined;
@@ -285,7 +391,7 @@ interface DedupedFailure extends DigestFailure {
 function deduplicateFailures(failures: readonly DigestFailure[]): DedupedFailure[] {
   const map = new Map<string, DedupedFailure>();
   for (const f of failures) {
-    const key = `${f.name}::${f.assertion}::${f.frame ?? ''}`;
+    const key = `${f.name}::${f.assertion}::${f.expected ?? ''}::${f.actual ?? ''}::${f.frame ?? ''}`;
     const existing = map.get(key);
     if (existing) {
       existing.count++;
@@ -299,9 +405,14 @@ function deduplicateFailures(failures: readonly DigestFailure[]): DedupedFailure
 function formatFailure(f: DedupedFailure): string {
   const countTag = f.count > 1 ? ` (repeats ${String(f.count)}x)` : '';
   const assertion = f.assertion.replace(/\n/g, '\n  ');
-  return [`- ${f.name}${countTag}`, `  ${assertion}`, ...(f.frame ? [`  ${f.frame}`] : [])].join(
-    '\n',
-  );
+  return [
+    `- ${f.name}${countTag}`,
+    `  ${assertion}`,
+    ...(f.expected ? [`  expected: ${f.expected}`] : []),
+    ...(f.actual ? [`  actual: ${f.actual}`] : []),
+    ...(f.frame ? [`  ${f.frame}`] : []),
+    ...(f.sourceLine ? [`    ${f.sourceLine}`] : []),
+  ].join('\n');
 }
 
 function joinDigest(header: string, kept: readonly string[], omitted: number): string {
@@ -338,14 +449,21 @@ function renderDigest(
 }
 
 /**
- * Failing-test digest (≤ 1500 chars) plus the read_log id, or undefined when `command` is not a
+ * Failing-test digest (≤ 1200 chars) plus the read_log id, or undefined when `command` is not a
  * single test run or the output has no recognizable failure. Callers then use `trimOutput`.
+ * Each failure keeps its name, assertion, expected/actual values, first project span, and
+ * (with `cwd`, when the output didn't already show it) the failing source line's text.
  */
-export function testDigest(command: string, output: string, logId: string): string | undefined {
+export function testDigest(
+  command: string,
+  output: string,
+  logId: string,
+  opts: { cwd?: string } = {},
+): string | undefined {
   const kind = testCommandKind(command);
   if (!kind) return undefined;
   const text = output.replace(ANSI, '').replace(/\r/g, '');
-  const failures = extract(kind, text);
+  const failures = extract(kind, text, opts.cwd);
   if (!failures || failures.length === 0) return undefined;
   return renderDigest(counts(text, failures.length), logId, failures);
 }

@@ -1,6 +1,9 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { trimOutput } from '../../../src/tools/bash.js';
 import { testDigest } from '../../../src/tools/test-digest.js';
+import { tempDir } from '../../support/tmp.js';
 
 const VITEST_FAIL = `
  RUN  v3.2.4 /repo
@@ -222,5 +225,91 @@ describe('testDigest', () => {
     if (!out) return;
     expect(out).toContain('adds two numbers (repeats 2x)');
     expect(out).toContain('src/add.test.ts:7:28');
+  });
+});
+
+const DEEP_EQUAL_FAIL = `
+ RUN  v3.2.4 /repo
+
+ ❯ src/config.test.ts (3 tests | 1 failed) 12ms
+   × loads defaults 9ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/config.test.ts > loads defaults
+AssertionError: expected { retries: 3, verbose: false } to deeply equal { retries: 5, verbose: false }
+
+- Expected
++ Received
+
+  {
+-   "retries": 5,
++   "retries": 3,
+    "verbose": false,
+  }
+
+ ❯ node_modules/@vitest/expect/dist/index.js:99:5
+ ❯ node_modules/@vitest/runner/dist/index.js:1204:11
+ ❯ src/config.test.ts:14:22
+ ❯ node_modules/@vitest/runner/dist/index.js:1550:3
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  2 passed | 1 failed (3)
+   Start at  12:00:00
+   Duration  220ms
+`;
+
+describe('testDigest compression depth', () => {
+  it('keeps expected/actual values from the diff block, not just the assertion prose', () => {
+    const out = testDigest('npx vitest run', DEEP_EQUAL_FAIL, 'cmd-11');
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).toContain('expected: "retries": 5,');
+    expect(out).toContain('actual: "retries": 3,');
+    expect(out).toContain('src/config.test.ts:14:22');
+    expect(out).not.toContain('node_modules');
+  });
+
+  it('compresses a realistic failure log by at least half', () => {
+    const noisy = [
+      ...Array.from({ length: 40 }, (_, i) => ` ✓ src/pass${i}.test.ts (2 tests) 3ms`),
+      DEEP_EQUAL_FAIL,
+      ...Array.from({ length: 20 }, (_, i) => `stderr | worker ${i} booted in ${i * 7}ms`),
+    ].join('\n');
+    const out = testDigest('npx vitest run', noisy, 'cmd-12');
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out.length).toBeLessThanOrEqual(noisy.length / 2);
+    expect(out.length).toBeLessThanOrEqual(1200);
+    expect(out).toContain('loads defaults');
+  });
+
+  it('adds the failing source line from disk when the output shows no code frame', async () => {
+    const cwd = await tempDir('omnexx-digest-');
+    await mkdir(join(cwd, 'src'), { recursive: true });
+    await writeFile(
+      join(cwd, 'src', 'calc.ts'),
+      'export function add(a: number, b: number): number {\n  return a - b;\n}\n',
+    );
+    const output = [
+      ' FAIL  src/calc.test.ts > adds',
+      'AssertionError: expected -1 to be 3',
+      ' ❯ src/calc.ts:2:10',
+      ' Test Files  1 failed (1)',
+      '      Tests  1 failed (1)',
+    ].join('\n');
+    const out = testDigest('npx vitest run', output, 'cmd-13', { cwd });
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).toContain('src/calc.ts:2:10');
+    expect(out).toContain('return a - b;');
+  });
+
+  it('unparseable failure output falls back to a trim that still shows the failure', () => {
+    const garbage = `${'noise line\n'.repeat(200)}FAIL src/x.test.ts something broke\n${'more noise\n'.repeat(200)}`;
+    const out = testDigest('npx vitest run', garbage, 'cmd-14') ?? trimOutput(garbage, 'cmd-14');
+    expect(out).toContain('FAIL src/x.test.ts something broke');
   });
 });

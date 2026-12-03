@@ -4,8 +4,19 @@ import { parseDuration } from '../config/duration.js';
 import type { GateConfig } from '../config/schema.js';
 import { runShell, type Executor } from '../core/exec.js';
 import type { GateSnapshot } from '../core/run-store.js';
+import { sharedTestRerunGuard, workingTreeHash, type TestRerunGuard } from '../guard/test-rerun.js';
+import { isTestCommand } from '../tools/test-digest.js';
+import {
+  affectedCommand,
+  selectAffectedTests,
+  verifyModeFromEnv,
+  type AffectedSelection,
+  type VerifyMode,
+} from './affected-tests.js';
 import { parseGateOutput } from './parsers/index.js';
 import type { Failure, TestCounts } from './parsers/types.js';
+import { failureSignature } from './ratchet.js';
+import { readScripts, scriptCommand, selectionOf } from './related-tests.js';
 
 export interface GateResult {
   name: string;
@@ -19,6 +30,10 @@ export interface GateResult {
   logFile: string;
   /** Ran only the tests related to the changed files (a red loop check settled early). */
   narrowed?: boolean;
+  /** Affected-test selection behind this run: specs run, suite size, reason, fallback. */
+  selection?: AffectedSelection;
+  /** Answered by the re-run stagnation guard: the tree is unchanged since this failure. */
+  stagnant?: boolean;
 }
 
 export interface GateRunContext {
@@ -34,13 +49,90 @@ export interface GateRunContext {
   signal?: AbortSignal;
   /** Run the gate server is registered under (for run-end cleanup and `omnexx ps`). */
   runId?: string | undefined;
+  /** Files changed in this round; enables affected-test selection inside the gate. */
+  changedFiles?: readonly string[];
+  /** 'affected' selects graph-affected specs; 'strict' runs full suites. Env-resolved when unset. */
+  verifyMode?: VerifyMode;
+  /** Working-tree content hash for the re-run guard; computed via git when unset. */
+  treeHash?: string;
+  /** Re-run stagnation guard instance; the shared process guard when unset. */
+  rerunGuard?: TestRerunGuard;
+}
+
+const TEST_PARSERS = new Set(['vitest', 'jest', 'node-test', 'pytest', 'gotest', 'cargo']);
+/** Flaky re-runs re-execute on purpose (to see whether the failure moves); never guarded. */
+const FLAKY_RERUN_LABEL = /-rerun\d+$/;
+
+const isTestGate = (gate: GateConfig): boolean =>
+  TEST_PARSERS.has(gate.parser) || isTestCommand(gate.run);
+
+const signatureOf = (r: GateResult): string =>
+  failureSignature([
+    ...r.failures.map((f) => f.id),
+    ...r.failures.map((f) => f.message.split('\n')[0] ?? ''),
+  ]);
+
+/**
+ * The gate to actually run: the caller's gate, rewritten to its affected specs when the
+ * context carries changed files and the mode selects them. A selection recorded by
+ * `relatedGate` upstream is reused as-is (the command already names the specs).
+ */
+async function effectiveGate(
+  gate: GateConfig,
+  ctx: GateRunContext,
+): Promise<{ gate: GateConfig; selection?: AffectedSelection; narrowed: boolean }> {
+  const recorded = selectionOf(gate);
+  if (recorded) return { gate, selection: recorded, narrowed: !recorded.fallback };
+  const mode = ctx.verifyMode ?? verifyModeFromEnv(ctx.env);
+  if (mode !== 'affected' || !ctx.changedFiles?.length || !isTestGate(gate)) {
+    return { gate, narrowed: false };
+  }
+  const selection = selectAffectedTests(ctx.changedFiles, { cwd: ctx.cwd });
+  if (selection.fallback) return { gate, selection, narrowed: false };
+  const direct = affectedCommand(gate.run, selection);
+  if (direct) return { gate: { ...gate, run: direct }, selection, narrowed: true };
+  const script = scriptCommand(gate.run, await readScripts(ctx.cwd));
+  const viaScript = script ? affectedCommand(script, selection) : undefined;
+  if (viaScript) return { gate: { ...gate, run: viaScript }, selection, narrowed: true };
+  return { gate, selection, narrowed: false };
 }
 
 export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<GateResult> {
   if (gate.kind === 'exists') return runExistsGate(gate, ctx);
   const logFile = join(ctx.logsDir, `gate-${ctx.label}-${gate.name}.log`);
   const timeoutMs = Math.min(parseDuration(gate.timeout), ctx.maxCmdTimeoutMs);
-  const r = await (ctx.exec ?? runShell)(gate.run, {
+  const exec = ctx.exec ?? runShell;
+  const eff = await effectiveGate(gate, ctx);
+
+  // Re-run stagnation guard: an identical test command on an unchanged tree reproduces
+  // its recorded failure; answer from the record instead of re-executing.
+  const guard = ctx.rerunGuard ?? sharedTestRerunGuard;
+  const guarded = isTestGate(eff.gate) && !FLAKY_RERUN_LABEL.test(ctx.label);
+  const guardKey = guard.key(ctx.runId ?? ctx.cwd, eff.gate.run);
+  const treeHash = guarded
+    ? (ctx.treeHash ?? (await workingTreeHash(ctx.cwd, Math.min(10_000, timeoutMs))))
+    : undefined;
+  if (guarded && treeHash) {
+    const hit = guard.lookup(guardKey, treeHash);
+    if (hit) {
+      await writeFile(
+        logFile,
+        `stagnation guard: identical re-run skipped — the tree is unchanged since this ` +
+          `failure was recorded.\nprevious log: ${hit.result.logFile}\n` +
+          `signature: ${hit.signature}\n`,
+      );
+      return {
+        ...hit.result,
+        durationMs: 0,
+        logFile,
+        stagnant: true,
+        ...(eff.selection ? { selection: eff.selection } : {}),
+        ...(eff.narrowed ? { narrowed: true } : {}),
+      };
+    }
+  }
+
+  const r = await exec(eff.gate.run, {
     cwd: ctx.cwd,
     env: ctx.env,
     timeoutMs,
@@ -53,7 +145,7 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
     exitCode: r.exitCode,
     cwd: ctx.cwd,
   });
-  return {
+  const result: GateResult = {
     name: gate.name,
     level: gate.level,
     exitCode: r.exitCode,
@@ -63,7 +155,17 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
     ...(parsed.tests ? { tests: parsed.tests } : {}),
     structured: parsed.structured,
     logFile,
+    ...(eff.selection ? { selection: eff.selection } : {}),
+    ...(eff.narrowed ? { narrowed: true } : {}),
   };
+  if (guarded && treeHash && !r.timedOut) {
+    if (r.exitCode !== 0 || result.failures.length > 0) {
+      guard.record(guardKey, treeHash, signatureOf(result), result);
+    } else {
+      guard.clear(guardKey);
+    }
+  }
+  return result;
 }
 
 /**
