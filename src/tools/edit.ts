@@ -7,6 +7,15 @@ import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
 import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import {
+  ABSENT_FINGERPRINT,
+  argsHash,
+  checkRepeat,
+  clearRepeatForFile,
+  fileFingerprint,
+  recordRepeatFailure,
+  repeatGuardState,
+} from '../guard/repeat-failure.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -114,6 +123,20 @@ async function applyEdits(
     const check = ctx.contractGate.validateEdit(path);
     if (!check.ok) return fail(check.error ?? 'edit rejected by contract gate');
   }
+  // Repeated identical failure on the unchanged file: answer from the guard instead of
+  // re-running fuzzy matching and the syntax gate for a result that cannot differ.
+  const guard = repeatGuardState(ctx);
+  const toolName = edits.length > 1 ? 'multi_edit' : 'str_replace';
+  // Hash only the semantic edit fields: str_replace's single "edit" is its whole input,
+  // path included, and path spelling must not split the key (abs already carries it).
+  const hash = argsHash(edits.map((e) => ({ old_str: e.old_str, new_str: e.new_str })));
+  const fingerprint = fileFingerprint(text);
+  const repeat = checkRepeat(guard, toolName, abs, hash, fingerprint, path);
+  if (repeat)
+    return repeat.miss
+      ? { content: repeat.content, isError: true, miss: true }
+      : fail(repeat.content);
+  guard.fullRuns++;
   const before = text;
   let altCandidate: string | null = null;
   const notes: string[] = [];
@@ -121,8 +144,10 @@ async function applyEdits(
 
   for (const [i, e] of edits.entries()) {
     const r = applyOne(text, e, i + 1, path);
-    if ('error' in r)
+    if ('error' in r) {
+      recordRepeatFailure(guard, toolName, abs, hash, fingerprint, r.error, r.miss === true);
       return r.miss ? { content: r.error, isError: true, miss: true } : fail(r.error);
+    }
     if (i === 0) primaryFocusLine = r.focusLine;
     if (r.altText !== undefined && edits.length === 1) {
       altCandidate = r.altText;
@@ -143,7 +168,10 @@ async function applyEdits(
     }
   }
 
-  if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+  if (!syntaxCheck.ok) {
+    recordRepeatFailure(guard, toolName, abs, hash, fingerprint, syntaxCheck.error, false);
+    return fail(syntaxCheck.error);
+  }
 
   await writeFile(abs, text);
   recordEdit(ctx, abs);
@@ -419,9 +447,11 @@ export const writeFileTool: Tool<typeof writeSchema> = {
       if (!check.ok) return fail(check.error ?? 'write rejected by contract gate');
     }
     let before = '';
+    let exists = false;
     try {
       const existing = await readFile(abs, 'utf8');
       before = existing;
+      exists = true;
       if (existing.split('\n').length > WRITE_MAX_LINES) {
         return fail(
           `${input.path} has more than ${WRITE_MAX_LINES} lines; use str_replace or multi_edit instead of rewriting it`,
@@ -430,8 +460,18 @@ export const writeFileTool: Tool<typeof writeSchema> = {
     } catch {
       // new file
     }
+    // Repeated identical failure (same content, target unchanged): skip the syntax gate.
+    const guard = repeatGuardState(ctx);
+    const hash = argsHash(input.content);
+    const fingerprint = exists ? fileFingerprint(before) : ABSENT_FINGERPRINT;
+    const repeat = checkRepeat(guard, 'write_file', abs, hash, fingerprint, input.path);
+    if (repeat) return fail(repeat.content);
+    guard.fullRuns++;
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, input.content);
-    if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    if (!syntaxCheck.ok) {
+      recordRepeatFailure(guard, 'write_file', abs, hash, fingerprint, syntaxCheck.error, false);
+      return fail(syntaxCheck.error);
+    }
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, input.content);
     recordEdit(ctx, abs);
@@ -453,4 +493,6 @@ export function recordEdit(ctx: ToolContext, abs: string): void {
   const rel = ctx.jail.relative(abs);
   ctx.edited.add(rel);
   ctx.onEdit?.(rel);
+  // The file's state moved on: identical retries of previously failing edits deserve a fresh run.
+  clearRepeatForFile(ctx.repeatGuard, abs);
 }

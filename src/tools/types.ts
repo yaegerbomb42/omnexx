@@ -9,6 +9,7 @@ import type { Redactor } from '../security/redact.js';
 import type { SandboxSession } from '../sandbox/session.js';
 import type { SubagentResult } from '../agent/subagent.js';
 import type { ContractGate } from '../core/contract.js';
+import type { RepeatGuardState } from '../guard/repeat-failure.js';
 
 /** An agent card a helper plays: its instructions and the tools it asked for. */
 export interface HelperCard {
@@ -50,6 +51,12 @@ export interface ToolContext {
    * whenever old tool results are elided or compacted, since the earlier copy is then gone.
    */
   reads?: Map<string, string>;
+  /**
+   * Per-run repeated-failure guard for the edit tools: an identical failing edit on an
+   * unchanged file short-circuits with a compact note instead of re-running. Created lazily
+   * by the tools on first use; cleared per file on every successful edit.
+   */
+  repeatGuard?: RepeatGuardState;
   /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never
