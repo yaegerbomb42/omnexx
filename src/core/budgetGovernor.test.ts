@@ -7,8 +7,15 @@ import {
   BudgetLedgerCorruptError,
   DaemonBudgetGovernor,
   JsonFileBudgetLedger,
+  MemoryBudgetLedger,
 } from './budgetGovernor.js';
-import type { BudgetStorage, LedgerEntry, PriceCard } from './budgetGovernor.js';
+import type {
+  BudgetEvent,
+  BudgetStorage,
+  DaemonBudgetCaps,
+  LedgerEntry,
+  PriceCard,
+} from './budgetGovernor.js';
 
 const priceCard: PriceCard = { m: { input: 0.01, output: 0.02 } };
 
@@ -193,7 +200,7 @@ describe('JsonFileBudgetLedger integrity', () => {
       ledger: new JsonFileBudgetLedger(ledgerPath),
       priceCard,
     });
-    const decision = governor.recordUsage('task-1', call(10, 10));
+    const decision = governor.reserve('task-1', { tokens: 20, usd: 0.01 });
     expect(decision.allowed).toBe(false);
     expect(decision.code).toBe('BUDGET_LEDGER_CORRUPT');
     expect(governor.isCircuitOpen()).toBe(true);
@@ -206,5 +213,154 @@ describe('JsonFileBudgetLedger integrity', () => {
     expect(() => ledger.record(entry({ tokens: -1 }))).toThrow(TypeError);
     // History is intact and still readable.
     expect(ledger.entries()).toEqual([entry()]);
+  });
+});
+
+describe('DaemonBudgetGovernor reserve/settle', () => {
+  const makeGovernor = (
+    caps: Partial<DaemonBudgetCaps> = {},
+    events: BudgetEvent[] = [],
+  ): { governor: DaemonBudgetGovernor; ledger: MemoryBudgetLedger } => {
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps,
+      onEvent: (e) => events.push(e),
+    });
+    return { governor, ledger };
+  };
+
+  it('reserve allows under the caps without writing the ledger', () => {
+    const { governor, ledger } = makeGovernor();
+    const decision = governor.reserve('task-1', { tokens: 1000, usd: 0.01 });
+    expect(decision.allowed).toBe(true);
+    expect(ledger.entries()).toHaveLength(0);
+  });
+
+  it('reserve denies over the per-task hard cap without writing', () => {
+    const events: BudgetEvent[] = [];
+    const { governor, ledger } = makeGovernor({ taskHardTokens: 100 }, events);
+    const decision = governor.reserve('task-1', { tokens: 101, usd: 0.01 });
+    expect(decision.allowed).toBe(false);
+    expect(decision.code).toBe('BUDGET_TASK_EXCEEDED');
+    expect(decision.action).toBe('QUARANTINE');
+    expect(ledger.entries()).toHaveLength(0);
+    expect(events.map((e) => e.type)).toContain('TASK_CAP_TRIP');
+  });
+
+  it('reserve counts settled spend toward the hard cap', () => {
+    const { governor } = makeGovernor({ taskHardTokens: 150 });
+    governor.settle('task-1', { tokens: 100, usd: 0.01 });
+    expect(governor.reserve('task-1', { tokens: 51, usd: 0.01 }).allowed).toBe(false);
+    expect(governor.reserve('task-1', { tokens: 50, usd: 0.01 }).allowed).toBe(true);
+    // A different task is unaffected by task-1's spend.
+    expect(governor.reserve('task-2', { tokens: 100, usd: 0.01 }).allowed).toBe(true);
+  });
+
+  it('window denial carries a resumeAt past the window edge', () => {
+    const now = 1_700_000_000_000;
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps: { hourTokens: 1000 },
+      now: () => now,
+    });
+    ledger.record({ at: now - 60_000, usd: 0, tokens: 900, taskId: 'task-0', shipped: false });
+    const decision = governor.reserve('task-1', { tokens: 200, usd: 0 });
+    expect(decision.allowed).toBe(false);
+    expect(decision.code).toBe('BUDGET_WINDOW_EXCEEDED');
+    expect(decision.resumeAt).toBe(now - 60_000 + 3_600_000);
+  });
+
+  it('settle writes the ledger and warns at the soft cap', () => {
+    const events: BudgetEvent[] = [];
+    const { governor, ledger } = makeGovernor({ taskSoftTokens: 100, taskSoftWarnAt: 0.8 }, events);
+    governor.settle('task-1', { tokens: 85, usd: 0.02 });
+    expect(ledger.entries()).toHaveLength(1);
+    expect(governor.taskUsage('task-1')).toEqual({ tokens: 85, usd: 0.02 });
+    expect(events.map((e) => e.type)).toContain('SOFT_CAP_WARNING');
+  });
+
+  it('ship resets unproductive spend and closes the circuit', () => {
+    const { governor } = makeGovernor({ unproductiveUsd: 1 });
+    governor.settle('task-1', { tokens: 10, usd: 1.5 });
+    expect(governor.unproductiveSpend()).toBeCloseTo(1.5);
+    expect(governor.isCircuitOpen()).toBe(true);
+    expect(governor.reserve('task-2', { tokens: 1, usd: 0.01 }).code).toBe(
+      'BUDGET_CIRCUIT_BREAKER',
+    );
+    governor.recordShip('task-1');
+    expect(governor.unproductiveSpend()).toBe(0);
+    expect(governor.isCircuitOpen()).toBe(false);
+    expect(governor.reserve('task-2', { tokens: 1, usd: 0.01 }).allowed).toBe(true);
+  });
+
+  it('circuit state is derived from the ledger across restarts', () => {
+    const ledger = new MemoryBudgetLedger();
+    const first = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    first.settle('task-1', { tokens: 10, usd: 2 });
+    // A fresh governor over the same ledger (daemon restart) sees it open.
+    const restarted = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    expect(restarted.isCircuitOpen()).toBe(true);
+    restarted.resetCircuitBreaker();
+    expect(restarted.isCircuitOpen()).toBe(false);
+    // The reset persists: another restart still sees it closed.
+    const restartedAgain = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    expect(restartedAgain.isCircuitOpen()).toBe(false);
+  });
+
+  it('circuit-reset marker survives a JSON ledger round-trip', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omnexx-ledger-'));
+    const path = join(dir, 'budget_ledger.json');
+    const first = new DaemonBudgetGovernor({
+      ledger: new JsonFileBudgetLedger(path),
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    first.settle('task-1', { tokens: 10, usd: 2 });
+    first.resetCircuitBreaker();
+    // A fresh governor over the same file (daemon restart) must still see
+    // the reset: the marker has to survive validateLedgerEntry on read.
+    const restarted = new DaemonBudgetGovernor({
+      ledger: new JsonFileBudgetLedger(path),
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    expect(restarted.unproductiveSpend()).toBe(0);
+    expect(restarted.isCircuitOpen()).toBe(false);
+  });
+
+  it('recordUsage still reserves and settles in one step', () => {
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: { m: { input: 0.001, output: 0.002 } },
+      caps: { taskHardTokens: 1000 },
+    });
+    const ok = governor.recordUsage('task-1', { promptTokens: 100, outputTokens: 50, model: 'm' });
+    expect(ok.allowed).toBe(true);
+    expect(ledger.entries()).toHaveLength(1);
+    const denied = governor.recordUsage('task-1', {
+      promptTokens: 900,
+      outputTokens: 50,
+      model: 'm',
+    });
+    expect(denied.allowed).toBe(false);
+    expect(denied.code).toBe('BUDGET_TASK_EXCEEDED');
+    expect(ledger.entries()).toHaveLength(1);
   });
 });

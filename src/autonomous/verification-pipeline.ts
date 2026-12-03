@@ -421,6 +421,8 @@ export interface VerificationOptions {
   claudeMdRules?: string;
   /** Force Stage 3 on/off. Default: on for test_runner / self_review / coverage_gap. */
   runStage3?: boolean;
+  /** Called as each stage completes (watchdog progress from the daemon). */
+  onStage?: (stage: StageResult) => void;
   /** Command runner (injectable for tests). */
   runCommand?: RunCommand;
   timeouts?: {
@@ -477,6 +479,10 @@ export class VerificationPipeline {
     const diagnostics: string[] = [];
     let netLoc = 0;
     let bloatNeedsHumanReview = false;
+    const pushStage = (stage: StageResult): void => {
+      stages.push(stage);
+      options.onStage?.(stage);
+    };
 
     const diff = await this.collectDiff(root);
     netLoc = diff.linesAdded - diff.linesDeleted;
@@ -500,7 +506,7 @@ export class VerificationPipeline {
 
     // -- Stage 0: Diff Hygiene -------------------------------------------
     const stage0 = await this.runStage0(root, diff, options);
-    stages.push(stage0);
+    pushStage(stage0);
     if (stage0.status === 'fail') {
       diagnostics.push(...stage0.diagnostics);
       return failImmediately(); // safety violations quarantine, never repair-loop
@@ -508,7 +514,7 @@ export class VerificationPipeline {
 
     // -- Stage 1: Static & Type ------------------------------------------
     const stage1 = await this.runStage1(root, diff, options);
-    stages.push(stage1);
+    pushStage(stage1);
     if (stage1.status === 'fail') {
       diagnostics.push(...stage1.diagnostics);
       return this.finishRepairOrFail(
@@ -523,7 +529,7 @@ export class VerificationPipeline {
 
     // -- Stage 2: Tests ----------------------------------------------------
     const stage2 = await this.runStage2(root, diff, task, options, stage1.metrics);
-    stages.push(stage2);
+    pushStage(stage2);
     const health = stage2.health;
     if (stage2.status === 'fail') {
       diagnostics.push(...stage2.diagnostics);
@@ -542,7 +548,7 @@ export class VerificationPipeline {
       const ratchet = assertNonDegradationPure(options.baselineHealth, health);
       if (!ratchet.ok) {
         const messages = ratchet.violations.map((v) => v.message);
-        stages.push({
+        pushStage({
           stage: 2,
           name: 'Quality ratchet',
           status: 'fail',
@@ -567,7 +573,7 @@ export class VerificationPipeline {
       options.runStage3 ?? ['test_runner', 'self_review', 'coverage_gap'].includes(task.kind);
     if (wantStage3) {
       const stage3 = await this.runStage3(root, diff);
-      stages.push(stage3);
+      pushStage(stage3);
       if (stage3.status === 'fail') {
         diagnostics.push(...stage3.diagnostics);
         return this.finishRepairOrFail(
@@ -580,7 +586,7 @@ export class VerificationPipeline {
         );
       }
     } else {
-      stages.push({
+      pushStage({
         stage: 3,
         name: 'Revert-Test Proof',
         status: 'skipped',
@@ -592,7 +598,7 @@ export class VerificationPipeline {
 
     // -- Stage 4: Adversarial Critic ---------------------------------------
     const stage4 = await this.runStage4(root, task, diff, options);
-    stages.push(stage4);
+    pushStage(stage4);
     if (stage4.status === 'fail') {
       diagnostics.push(...stage4.diagnostics);
       return this.finishRepairOrFail(

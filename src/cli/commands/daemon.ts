@@ -10,13 +10,13 @@
  * (`.omnexx/daemon.lock`), the state DB and the control file, so they are honest
  * about a daemon that is not running.
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, openSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import pc from 'picocolors';
-import { buildDaemonBudgetGate, createUsageRecorder } from '../../autonomous/budget-gate.js';
-import type { DaemonUsageRecorder } from '../../autonomous/budget-gate.js';
+import { buildDaemonBudgetGate } from '../../autonomous/budget-gate.js';
+import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from '../../autonomous/budget-gate.js';
 import type {
   ArchitectPlanner,
   BudgetGate,
@@ -32,9 +32,15 @@ import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
 import { ShippingController } from '../../autonomous/shipping.js';
 import type { AutonomousStateStore } from '../../autonomous/state-store.js';
 import { TriageEngine } from '../../autonomous/triage.js';
+import {
+  requestDaemonPause,
+  requestDaemonResume,
+  requestDaemonStop,
+} from '../../autonomous/pause-control.js';
 import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
+import { tombstoneCooldownsFromHours } from '../../autonomous/state-store.js';
 import type { OmnexxConfig } from '../../config/schema.js';
 import type { AutonomousCollector } from '../../config/sections/autonomous.js';
 import { describeError, UsageError } from '../../errors.js';
@@ -51,7 +57,6 @@ import {
   readQueue,
   readReviewQueue,
   resolveAutonomousPaths,
-  writeDaemonControl,
   type AutonomousPaths,
 } from '../../autonomous/state.js';
 import { EXIT } from '../exit-codes.js';
@@ -63,15 +68,6 @@ async function autonomousPaths(io: CliIO) {
   return { config, paths: resolveAutonomousPaths(io.cwd, config.autonomous) };
 }
 
-function runGit(args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, timeout: 30_000 }, (err, stdout) => {
-      if (err) reject(err instanceof Error ? err : new Error('git failed'));
-      else resolve(stdout);
-    });
-  });
-}
-
 export async function daemonStatus(io: CliIO, json = false): Promise<number> {
   const { config, paths } = await autonomousPaths(io);
   const now = Date.now();
@@ -81,6 +77,12 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
   const burn = await readBurn(paths, now);
   const last = await readLastActivity(paths);
   const active = last ? await findTask(paths, last.taskId) : null;
+  // Unproductive-spend circuit, derived from the same ledger entries the
+  // gate enforces (readBurn sums them): spend since the last SHIP/reset
+  // marker vs the configured cap.
+  const unproductiveSpendUsd = burn.unproductiveSpendUsd;
+  const unproductiveCapUsd = config.autonomous.budget.max_unproductive_spend_usd;
+  const budgetCircuitOpen = unproductiveSpendUsd > 0 && unproductiveSpendUsd >= unproductiveCapUsd;
   const data = {
     running: lock !== null,
     ...(lock ? { pid: lock.pid, started_at: new Date(lock.startedAt).toISOString() } : {}),
@@ -102,6 +104,9 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     tokens_24h: burn.tokens24h,
     cost_1h_usd: burn.cost1hUsd,
     cost_24h_usd: burn.cost24hUsd,
+    unproductive_spend_usd: unproductiveSpendUsd,
+    budget_circuit_open: budgetCircuitOpen,
+    ...(burn.ledgerError ? { budget_ledger_error: burn.ledgerError } : {}),
     // Ratchet health is not persisted anywhere yet; the quality ratchet measures
     // the live worktree, so there is nothing to report while the daemon is down.
     ratchet_health: null as string | null,
@@ -128,6 +133,17 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     `${tokens.toLocaleString()} tokens · $${cost.toFixed(2)}`;
   println(io.stdout, `  burn 1h ${burnLine(data.tokens_1h, data.cost_1h_usd)}`);
   println(io.stdout, `  burn 24h ${burnLine(data.tokens_24h, data.cost_24h_usd)}`);
+  if (burn.ledgerError) {
+    println(io.stdout, pc.red(`  ${burn.ledgerError} — burn unknown, budget gate fail-closed`));
+  }
+  if (data.budget_circuit_open) {
+    println(
+      io.stdout,
+      pc.red(
+        `  budget circuit OPEN — $${data.unproductive_spend_usd.toFixed(2)} unproductive spend (cap $${unproductiveCapUsd.toFixed(2)}); human inspection needed`,
+      ),
+    );
+  }
   println(io.stdout, `  ratchet ${data.ratchet_health ?? 'unknown'}`);
   if (!existsSync(paths.dbPath))
     println(io.stdout, pc.dim(`  no state DB yet at ${paths.dbPath} (start the daemon first)`));
@@ -155,6 +171,8 @@ export type PlannerFactory = (opts: {
   config: OmnexxConfig;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  timeoutMs?: number;
 }) => ArchitectPlanner | Promise<ArchitectPlanner>;
 
 export type ExecutorFactory = (opts: {
@@ -163,6 +181,8 @@ export type ExecutorFactory = (opts: {
   repoRoot: string;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  turnTimeoutMs?: number;
 }) => TaskExecutor | Promise<TaskExecutor>;
 
 export interface DaemonCollaborators {
@@ -222,34 +242,38 @@ export async function buildDaemonCollaborators(
   const logger = options.logger;
   const targetBranch = options.targetBranch ?? config.autonomous.target_branch;
 
-  // Budget gate first: the planner/executor need the usage recorder, which
-  // writes every priced model call into the gate's ledger. Without it the
-  // gate reads an empty ledger and the caps can never trip.
+  // Budget gate first: the planner/executor enforce spend through the
+  // reserve→settle enforcer over the gate's ledger. Without it the gate
+  // reads an empty ledger and the caps can never trip; with only the old
+  // post-call recorder the caps still never bind the call path.
   const {
     gate: budget,
     governor,
-    ledger,
+    enforcer,
   } = buildDaemonBudgetGate({
     repoRoot,
     budget: config.autonomous.budget,
+    store,
     ...(options.maxCostDayUsd !== undefined ? { maxCostDayUsd: options.maxCostDayUsd } : {}),
     ...(options.ledger ? { ledger: options.ledger } : {}),
   });
-  const onUsage = createUsageRecorder(ledger);
+  const turnTimeoutMs = config.autonomous.circuit_breakers.turn_timeout_sec * 1000;
 
   // LLM-backed pieces first: fail fast here, before boot-pruning worktrees.
   const planner = await (options.plannerFactory ?? createArchitectPlanner)({
     provider,
     config,
     ...(logger ? { logger } : {}),
-    onUsage,
+    budget: enforcer,
+    timeoutMs: turnTimeoutMs,
   });
   const executor = await (options.executorFactory ?? createTaskExecutor)({
     provider,
     config,
     repoRoot,
     ...(logger ? { logger } : {}),
-    onUsage,
+    budget: enforcer,
+    turnTimeoutMs,
   });
 
   const enabledCollectors = new Set(config.autonomous.discovery.collectors_enabled);
@@ -350,7 +374,14 @@ export async function daemonStart(
   }
   const { AutonomousStateStore } = await import('../../autonomous/state-store.js');
   const { AutonomousDaemon } = await import('../../autonomous/daemon.js');
-  const store = new AutonomousStateStore({ repoRoot: io.cwd, dbPath: paths.dbPath });
+  const store = new AutonomousStateStore({
+    repoRoot: io.cwd,
+    dbPath: paths.dbPath,
+    tombstoneCooldownsMs: tombstoneCooldownsFromHours(
+      config.autonomous.circuit_breakers.tombstone_strike1_cooldown_hours,
+      config.autonomous.circuit_breakers.tombstone_strike2_cooldown_hours,
+    ),
+  });
   await store.open();
   let collaborators: DaemonCollaborators;
   try {
@@ -381,8 +412,13 @@ export async function daemonStart(
     worktrees: collaborators.worktrees,
     qualityRatchet: collaborators.qualityRatchet,
     budget: collaborators.budget,
+    budgetGovernor: collaborators.governor,
     evolutionGate: collaborators.evolutionGate,
     maxTurnsPerTask: config.autonomous.circuit_breakers.max_turns_per_task,
+    maxWallClockPerTaskSec: config.autonomous.circuit_breakers.max_wall_clock_per_task_sec,
+    maxIdenticalToolErrors: config.autonomous.circuit_breakers.max_identical_tool_errors,
+    treeCycleWindowSize: config.autonomous.circuit_breakers.tree_cycle_window_size,
+    maxReadOnlyStreak: config.autonomous.circuit_breakers.max_read_only_streak,
     idleSleepBaseMs: config.autonomous.discovery.interval_sec * 1000,
     idleSleepMaxMs: config.autonomous.discovery.max_backoff_sec * 1000,
     watchdogStallMs: config.autonomous.circuit_breakers.watchdog_stall_timeout_sec * 1000,
@@ -397,69 +433,34 @@ export async function daemonStart(
 
 export async function daemonPause(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  if (lock === null) {
-    println(io.stderr, pc.yellow('daemon is not running'));
-    return EXIT.error;
+  // Turn-boundary pause (src/autonomous/pause-control.ts): control-file
+  // request → daemon checkpoints + parks + acks; SIGSTOP only as a
+  // verified-lock escalation. The old SIGSTOP-first flow froze the daemon
+  // mid-write and reported success even when the signal failed.
+  const result = await requestDaemonPause(paths);
+  if (result.outcome === 'parked') {
+    println(io.stdout, `daemon paused (${result.detail}; resume with \`omnexx daemon resume\`)`);
+    return EXIT.ok;
   }
-  const last = await readLastActivity(paths);
-  const active = last ? await findTask(paths, last.taskId) : null;
-  const activeTask =
-    active && ['PLANNING', 'IMPLEMENTING', 'VERIFYING'].includes(active.status) ? active : null;
-  writeDaemonControl(paths.controlPath, 'pause', activeTask?.id);
-  // Freeze the process now, and checkpoint the active task's worktree HEAD so the
-  // work survives a crash: refs/omnexx/wip/<task-id>.
-  try {
-    process.kill(lock.pid, 'SIGSTOP');
-  } catch {
-    println(io.stderr, pc.yellow(`could not SIGSTOP pid ${String(lock.pid)}`));
+  if (result.outcome === 'sigstop') {
+    println(io.stdout, pc.yellow(`daemon paused via escalation: ${result.detail}`));
+    return EXIT.ok;
   }
-  if (activeTask?.worktreePath) {
-    try {
-      const head = (await runGit(['rev-parse', 'HEAD'], activeTask.worktreePath)).trim();
-      await runGit(['update-ref', `refs/omnexx/wip/${activeTask.id}`, head], io.cwd);
-      println(io.stdout, `checkpointed ${activeTask.id} to refs/omnexx/wip/${activeTask.id}`);
-    } catch {
-      println(io.stdout, pc.yellow(`could not checkpoint ${activeTask.id} (no worktree HEAD)`));
-    }
-  } else if (activeTask) {
-    println(io.stdout, `active task ${activeTask.id} has no worktree to checkpoint`);
-  } else {
-    println(io.stdout, 'no active task to checkpoint');
-  }
-  println(io.stdout, 'daemon paused (SIGSTOP; resume with `omnexx daemon resume`)');
-  return EXIT.ok;
+  println(io.stderr, pc.yellow(result.detail));
+  return EXIT.error;
 }
 
 export async function daemonResume(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  writeDaemonControl(paths.controlPath, 'resume');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGCONT');
-    } catch {
-      println(io.stderr, pc.yellow(`could not SIGCONT pid ${String(lock.pid)}`));
-    }
-  }
-  println(io.stdout, 'resume requested');
+  const result = await requestDaemonResume(paths);
+  println(io.stdout, result.detail);
   return EXIT.ok;
 }
 
 export async function daemonStop(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  writeDaemonControl(paths.controlPath, 'stop');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGTERM');
-      println(io.stdout, `stop requested (SIGTERM to pid ${String(lock.pid)})`);
-    } catch {
-      println(io.stdout, 'stop requested (daemon pid already gone)');
-    }
-  } else {
-    println(io.stdout, 'stop requested (daemon was not running)');
-  }
+  const result = await requestDaemonStop(paths);
+  println(io.stdout, `stop requested (${result.detail})`);
   return EXIT.ok;
 }
 

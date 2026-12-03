@@ -18,14 +18,16 @@
  */
 
 import type { OmnexxConfig } from '../config/schema.js';
-import { costUsd, resolveChain, type ResolvedModel } from '../providers/pricing.js';
+import { estimateTokens } from '../core/tokens.js';
+import { costUsd, resolveChain, worstCaseUsd, type ResolvedModel } from '../providers/pricing.js';
 import {
   type CompletionRequest,
   type CompletionResponse,
   type Provider,
 } from '../providers/types.js';
-import type { DaemonUsageRecorder } from './budget-gate.js';
-import { usageTokenTotals } from './budget-gate.js';
+import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from './budget-gate.js';
+import { BudgetRefusalError, usageTokenTotals } from './budget-gate.js';
+import { turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
 import { boundPlan, type ArchitectPlanner, type TaskExecutionPlan } from './daemon.js';
 import type { QueuedTask } from './state-store.js';
 import { isTestFilePath } from './ast-analysis.js';
@@ -92,6 +94,19 @@ export interface LlmArchitectPlannerOptions {
    * unreported call is invisible to the caps).
    */
   onUsage?: DaemonUsageRecorder;
+  /**
+   * Reserve→settle budget enforcement. When set it supersedes `onUsage`:
+   * each attempt reserves its worst-case estimate (a denial throws
+   * `BudgetRefusalError` immediately — no retry) and settles actuals after.
+   */
+  budget?: DaemonBudgetEnforcer;
+  /**
+   * Per-attempt timeout (ms): the call's signal aborts after this long so a
+   * hung planner call is cancelled and its estimate settled. Unset/0: no
+   * timeout. `createArchitectPlanner` defaults it from
+   * `[autonomous.circuit_breakers] turn_timeout_sec`.
+   */
+  timeoutMs?: number;
 }
 
 export interface CreateArchitectPlannerOptions {
@@ -99,6 +114,8 @@ export interface CreateArchitectPlannerOptions {
   config: OmnexxConfig;
   logger?: PlannerLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  timeoutMs?: number;
 }
 
 /**
@@ -114,6 +131,9 @@ export function createArchitectPlanner(opts: CreateArchitectPlannerOptions): Llm
     models: resolveChain(opts.config.models.planner, opts.config),
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.onUsage ? { onUsage: opts.onUsage } : {}),
+    ...(opts.budget ? { budget: opts.budget } : {}),
+    timeoutMs:
+      opts.timeoutMs ?? (opts.config.autonomous?.circuit_breakers?.turn_timeout_sec ?? 300) * 1000,
   });
 }
 
@@ -123,6 +143,8 @@ export class LlmArchitectPlanner implements ArchitectPlanner {
   private readonly maxTokens: number;
   private readonly logger: PlannerLogger;
   private readonly onUsage: DaemonUsageRecorder | undefined;
+  private readonly budget: DaemonBudgetEnforcer | undefined;
+  private readonly timeoutMs: number;
 
   constructor(opts: LlmArchitectPlannerOptions) {
     if (opts.models.length === 0) {
@@ -136,33 +158,81 @@ export class LlmArchitectPlanner implements ArchitectPlanner {
         : DEFAULT_PLANNER_MAX_TOKENS;
     this.logger = opts.logger ?? console;
     this.onUsage = opts.onUsage;
+    this.budget = opts.budget;
+    this.timeoutMs =
+      opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.floor(opts.timeoutMs)
+        : 0;
   }
 
-  async plan(task: QueuedTask): Promise<TaskExecutionPlan> {
+  async plan(
+    task: QueuedTask,
+    signal?: AbortSignal,
+    onProgress?: () => void,
+  ): Promise<TaskExecutionPlan> {
     let lastError = 'no attempts made';
     for (let attempt = 0; attempt < MAX_PLANNER_ATTEMPTS; attempt++) {
+      // Attempt boundaries are real progress for the watchdog: a planner
+      // making attempts is alive; one stuck inside an attempt is bounded
+      // by the per-attempt timeout below.
+      onProgress?.();
       const model = this.models[attempt % this.models.length] as ResolvedModel;
+      const request = this.buildRequest(task, model, attempt, lastError);
+      const inputEstimate = estimateTokens(JSON.stringify([request.system, request.messages]));
+      const estimate = {
+        tokens: inputEstimate + this.maxTokens,
+        usd: worstCaseUsd(inputEstimate, this.maxTokens, model.price),
+      };
+      if (this.budget) {
+        const decision = this.budget.reserve(task.taskId, estimate);
+        // A budget denial is not a planning failure: surface it typed so
+        // the daemon freezes the task to PAUSED_BUDGET instead of retrying
+        // (or tombstoning) it.
+        if (!decision.allowed) throw new BudgetRefusalError(decision);
+      }
+      const timeout = turnTimeoutSignal(signal, this.timeoutMs);
       try {
-        const response = await this.provider.complete(
-          this.buildRequest(task, model, attempt, lastError),
-        );
+        const response = await this.provider.complete({ ...request, signal: timeout.signal });
         // Record the call's priced usage before parsing: the tokens were
         // spent even if the reply turns out to be unusable JSON.
         const totals = usageTokenTotals(response.usage);
-        this.onUsage?.({
-          taskId: task.taskId,
-          inputTokens: totals.inputTokens,
-          outputTokens: totals.outputTokens,
-          usd: costUsd(response.usage, model.price),
-        });
+        const usd = costUsd(response.usage, model.price);
+        if (this.budget) {
+          this.budget.settle(task.taskId, {
+            tokens: totals.inputTokens + totals.outputTokens,
+            usd,
+          });
+        } else {
+          this.onUsage?.({
+            taskId: task.taskId,
+            inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens,
+            usd,
+          });
+        }
         const parsed = extractPlanJson(responseText(response));
+        onProgress?.();
         return boundPlan(validatePlan(parsed, task));
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        if (signal?.aborted) throw err;
+        // A budget refusal raised while settling (e.g. a corrupt ledger)
+        // is not a planning failure: surface it typed so the daemon
+        // freezes the task instead of retrying into a tombstone.
+        if (err instanceof BudgetRefusalError) throw err;
+        if (timeout.timedOut()) {
+          // The request was aborted but may still bill: settle the
+          // estimate, then let the attempt fail and the chain move on.
+          this.budget?.settle(task.taskId, estimate);
+          lastError = new TurnTimeoutError(this.timeoutMs).message;
+        } else {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
         this.logger.warn(
           `[planner] attempt ${attempt + 1}/${MAX_PLANNER_ATTEMPTS} failed for ` +
             `${task.taskId} (${model.provider}:${model.id}): ${lastError}`,
         );
+      } finally {
+        timeout.dispose();
       }
     }
     throw new Error(

@@ -24,6 +24,7 @@ import {
   cooldownUntilForStrike,
   globMatches,
   MAX_STRIKES_BEFORE_PERMANENT,
+  tombstoneCooldownsFromHours,
   TOMBSTONE_COOLDOWNS_MS,
   uuidv7,
   type EnqueueTaskInput,
@@ -188,6 +189,34 @@ describe('AutonomousStateStore — tombstones and cooldowns', () => {
     expect(cooldownUntilForStrike(4, clock.now())).toBe(clock.now() + 7 * 24 * HOUR);
     expect(cooldownUntilForStrike(5, clock.now())).toBe(-1);
     expect(cooldownUntilForStrike(99, clock.now())).toBe(-1);
+  });
+
+  it('configured strike hours drive the first two ladder rungs', async () => {
+    // tombstoneCooldownsFromHours maps config hours onto rungs 1–2 and
+    // keeps the built-in 24h/7d rungs for strikes 3–4.
+    expect(tombstoneCooldownsFromHours(2, 12)).toEqual([2 * HOUR, 12 * HOUR, 24 * HOUR, 7 * 24 * HOUR]);
+    const now = 1_700_000_000_000;
+    expect(cooldownUntilForStrike(1, now, tombstoneCooldownsFromHours(2, 12))).toBe(now + 2 * HOUR);
+    expect(cooldownUntilForStrike(2, now, tombstoneCooldownsFromHours(2, 12))).toBe(now + 12 * HOUR);
+    expect(cooldownUntilForStrike(3, now, tombstoneCooldownsFromHours(2, 12))).toBe(now + 24 * HOUR);
+
+    // A store built with the configured ladder applies it in tombstone().
+    const configured = new AutonomousStateStore({
+      repoRoot: '/nonexistent',
+      dbPath: ':memory:',
+      tombstoneCooldownsMs: tombstoneCooldownsFromHours(2, 12),
+    });
+    await configured.open();
+    try {
+      const before = Date.now();
+      const first = configured.tombstone({ fingerprint: 'fp-cfg', failure: tombstoneFailure() });
+      expect(first.cooldownUntilMs - before).toBeGreaterThanOrEqual(2 * HOUR - 5000);
+      expect(first.cooldownUntilMs - before).toBeLessThanOrEqual(2 * HOUR + 5000);
+      const second = configured.tombstone({ fingerprint: 'fp-cfg', failure: tombstoneFailure() });
+      expect(second.cooldownUntilMs - before).toBeGreaterThanOrEqual(12 * HOUR - 5000);
+    } finally {
+      configured.close();
+    }
   });
 
   it('tombstone() increments strikes and lengthens the cooldown each time', () => {

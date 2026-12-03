@@ -99,7 +99,10 @@ export class ProviderRouter implements Provider {
         return res;
       } catch (err) {
         lastError = err;
-        if (!shouldFailover(err)) {
+        // An aborted request (caller cancel or turn timeout) must never be
+        // replayed on the next route: the original may still be billing,
+        // and the caller has already given up on this call.
+        if (req.signal?.aborted || !shouldFailover(err)) {
           cb.releaseProbe();
           throw err;
         }

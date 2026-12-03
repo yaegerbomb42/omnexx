@@ -77,10 +77,12 @@ const circuitBreakersSchema = z.strictObject({
   max_read_only_streak: z.number().int().positive().default(6),
   /** Seconds with no tool call or output before the watchdog kills the task. */
   watchdog_stall_timeout_sec: z.number().int().positive().default(300),
+  /** Seconds a single model call may run before it is aborted (turn timeout). */
+  turn_timeout_sec: z.number().int().positive().default(300),
   /** First tombstone on a task signature: no retry for this long. */
-  tombstone_strike1_cooldown_hours: z.number().int().positive().default(24),
+  tombstone_strike1_cooldown_hours: z.number().int().positive().default(1),
   /** Second tombstone on the same signature: no retry for this long. */
-  tombstone_strike2_cooldown_hours: z.number().int().positive().default(168),
+  tombstone_strike2_cooldown_hours: z.number().int().positive().default(6),
 });
 
 const autonomousBudgetSchema = z.strictObject({

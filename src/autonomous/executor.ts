@@ -56,8 +56,9 @@ import { ProviderError } from '../errors.js';
 import { statusPorcelain, workingTreeDiff } from '../git/repo.js';
 import { preflight } from '../guard/budget.js';
 import { costUsd, resolveChain, type ResolvedModel } from '../providers/pricing.js';
-import type { DaemonUsageRecorder } from './budget-gate.js';
-import { usageTokenTotals } from './budget-gate.js';
+import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from './budget-gate.js';
+import { BudgetRefusalError, usageTokenTotals } from './budget-gate.js';
+import { turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
 import { shouldFailover } from '../providers/router.js';
 import {
   type CompletionResponse,
@@ -164,10 +165,21 @@ export interface AgentTaskExecutorOptions {
    */
   onUsage?: DaemonUsageRecorder;
   /**
-   * Hard per-turn timeout (ms) for a single provider call. When set, an
-   * unresponsive provider call is rejected (retryable) after this long, so a
-   * hung upstream never wedges the daemon's turn or blocks a clean shutdown.
-   * Defaults to unset (no timeout).
+   * Reserve→settle budget enforcement. When set it SUPERSEDES `onUsage` as
+   * the recording path: each call reserves its worst-case estimate against
+   * the autonomous caps before running and settles actuals after, so the
+   * per-task hard caps, rolling windows, and unproductive-spend breaker all
+   * bind the call path (the plain recorder only wrote spend post-call and
+   * enforced nothing).
+   */
+  budget?: DaemonBudgetEnforcer;
+  /**
+   * Hard per-turn timeout (ms) for a single provider call. When set, the
+   * call's signal aborts after this long — the request is actually
+   * cancelled, its estimated cost settled, and the turn fails with a
+   * {@link TurnTimeoutError} (no failover on a hung route). Defaults to
+   * unset (no timeout); `createTaskExecutor` defaults it from
+   * `[autonomous.circuit_breakers] turn_timeout_sec`.
    */
   turnTimeoutMs?: number;
 }
@@ -188,6 +200,8 @@ interface TaskAgentContext {
   edited: Set<string>;
   /** Spend (USD) on this task so far, for the per-call budget preflight. */
   spentUsd: number;
+  /** Tokens spent on this task so far (cumulative cycle tokens for preflight). */
+  spentTokens: number;
 }
 
 const summarizeInput = (input: unknown): string => {
@@ -203,6 +217,32 @@ const clip = (text: string, max: number): string =>
 function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error('executeTurn aborted');
+  }
+}
+
+/**
+ * Race a tool call against the turn signal so a hung tool (a FIFO read, a
+ * wedged subprocess) can never block the turn past a breaker/watchdog abort.
+ * The abandoned promise gets a no-op rejection handler — it may still settle
+ * later, and that must not surface as an unhandled rejection. Tools that
+ * honor `ctx.signal` (bash, read) also cancel their own work; this race is
+ * the bound for the ones that don't.
+ */
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) throwIfAborted(signal);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('tool call aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  promise.catch(() => undefined);
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -512,8 +552,11 @@ export class AgentTaskExecutor implements TaskExecutor {
   private readonly clock: Clock;
   private readonly logger: DaemonLogger;
   private readonly onUsage: DaemonUsageRecorder | undefined;
+  private readonly budget: DaemonBudgetEnforcer | undefined;
   private readonly turnTimeoutMs: number;
   private readonly contexts = new Map<string, TaskAgentContext>();
+  /** Frozen conversations awaiting restore into a fresh context (budget thaw). */
+  private readonly pendingRestore = new Map<string, Message[]>();
 
   constructor(opts: AgentTaskExecutorOptions) {
     this.repoRoot = opts.repoRoot;
@@ -523,11 +566,43 @@ export class AgentTaskExecutor implements TaskExecutor {
     this.clock = opts.clock ?? realClock;
     this.logger = opts.logger ?? console;
     this.onUsage = opts.onUsage;
+    this.budget = opts.budget;
     this.turnTimeoutMs = opts.turnTimeoutMs ?? 0;
   }
 
   disposeTaskContext(taskId: string): void {
     this.contexts.delete(taskId);
+    this.pendingRestore.delete(taskId);
+  }
+
+  /**
+   * Snapshot a task's conversation for a budget freeze. Returns a deep copy
+   * so the frozen context is immune to later mutation; undefined when the
+   * task has no live context.
+   */
+  freezeContext(taskId: string): { messages: unknown[]; stepCursor: number } | undefined {
+    const ctx = this.contexts.get(taskId);
+    if (!ctx) return undefined;
+    return {
+      messages: JSON.parse(JSON.stringify(ctx.messages)) as unknown[],
+      stepCursor: ctx.toolCtx.turn ?? 0,
+    };
+  }
+
+  /**
+   * Restore a thawed conversation: replaces the live context's messages, or
+   * stashes them for the next `contextFor` when no context exists yet (the
+   * usual resume path — the freeze kept the context, but a daemon restart
+   * loses it).
+   */
+  restoreTaskContext(taskId: string, messages: unknown[]): void {
+    const restored = messages as Message[];
+    const ctx = this.contexts.get(taskId);
+    if (ctx) {
+      ctx.messages = restored;
+    } else {
+      this.pendingRestore.set(taskId, restored);
+    }
   }
 
   async executeTurn(
@@ -573,6 +648,10 @@ export class AgentTaskExecutor implements TaskExecutor {
       res = await this.completeOnce(ctx, task.taskId, turn, signal);
     } catch (err) {
       throwIfAborted(signal);
+      // A budget refusal is not a turn failure: it must reach the daemon as
+      // a typed error so the task freezes to PAUSED_BUDGET instead of
+      // counting as a read-stall turn toward a tombstone.
+      if (err instanceof BudgetRefusalError) throw err;
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`[executor] turn ${turn} of ${task.taskId} failed: ${message}`);
       return finish({
@@ -770,8 +849,17 @@ export class AgentTaskExecutor implements TaskExecutor {
       toolCtx,
       store,
       edited,
-      spentUsd: 0,
+      // Seed from the ledger: a task resumed after a budget freeze (or a
+      // daemon restart) keeps its prior spend in the preflight accounting
+      // instead of restarting from $0.
+      spentUsd: this.budget?.taskUsage(task.taskId).usd ?? 0,
+      spentTokens: this.budget?.taskUsage(task.taskId).tokens ?? 0,
     };
+    const restored = this.pendingRestore.get(task.taskId);
+    if (restored !== undefined) {
+      ctx.messages = restored;
+      this.pendingRestore.delete(task.taskId);
+    }
     this.contexts.set(task.taskId, ctx);
     return ctx;
   }
@@ -862,71 +950,83 @@ export class AgentTaskExecutor implements TaskExecutor {
         estimateTokens(JSON.stringify([ctx.system, ctx.specs, snapshot])) + maxTokens;
       const pf = preflight(this.config.budget, {
         spentUsd: ctx.spentUsd,
-        cycle: { turns: turn - 1, tokens: 0 },
+        cycle: { turns: turn - 1, tokens: ctx.spentTokens },
         estimatedInputTokens: estimate,
         maxOutputTokens: maxTokens,
         price: model.price,
+        ...(this.budget ? { spentTodayUsd: this.budget.spentTodayUsd(this.clock.now()) } : {}),
       });
       if (!pf.ok) {
-        throw new Error(`budget refused the turn: ${pf.detail}`);
-      }
-      try {
-        const res = await this.withTurnTimeout(() =>
-          this.provider.complete({
-            ...turnRequest(
-              { system: ctx.system, tools: ctx.specs },
-              snapshot,
-              model.id,
-              maxTokens,
-              `daemon-${taskId}`,
-            ),
-            route: model.provider,
-            signal,
-          }),
-        );
-        ctx.spentUsd += costUsd(res.usage, model.price);
-        // Report the priced call to the budget ledger (via the recorder the
-        // wiring layer injected); the per-task preflight above only tracks
-        // spend in memory, it never persists it.
-        const totals = usageTokenTotals(res.usage);
-        this.onUsage?.({
-          taskId,
-          inputTokens: totals.inputTokens,
-          outputTokens: totals.outputTokens,
-          usd: costUsd(res.usage, model.price),
+        throw new BudgetRefusalError({
+          code: 'BUDGET_PREFLIGHT',
+          action: 'BUDGET_PAUSE',
+          detail: pf.detail,
         });
+      }
+      // Reserve the worst case against the autonomous caps before the call
+      // runs; a denial means the call never happens.
+      if (this.budget) {
+        const decision = this.budget.reserve(taskId, { tokens: estimate, usd: pf.worstCaseUsd });
+        if (!decision.allowed) throw new BudgetRefusalError(decision);
+      }
+      const timeout = turnTimeoutSignal(signal, this.turnTimeoutMs);
+      try {
+        const res = await this.provider.complete({
+          ...turnRequest(
+            { system: ctx.system, tools: ctx.specs },
+            snapshot,
+            model.id,
+            maxTokens,
+            `daemon-${taskId}`,
+          ),
+          route: model.provider,
+          signal: timeout.signal,
+        });
+        const usd = costUsd(res.usage, model.price);
+        const totals = usageTokenTotals(res.usage);
+        const tokens = totals.inputTokens + totals.outputTokens;
+        ctx.spentUsd += usd;
+        ctx.spentTokens += tokens;
+        if (this.budget) {
+          this.budget.settle(taskId, { tokens, usd });
+        } else {
+          // Report the priced call to the budget ledger (via the recorder
+          // the wiring layer injected); the per-task preflight above only
+          // tracks spend in memory, it never persists it.
+          this.onUsage?.({
+            taskId,
+            inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens,
+            usd,
+          });
+        }
         return res;
       } catch (err) {
         if (signal.aborted) throw err;
+        if (timeout.timedOut()) {
+          // The request was aborted, but the provider may still bill the
+          // partial generation: settle the reserved estimate so the ledger
+          // never under-counts, then fail the turn WITHOUT failing over —
+          // a route that hangs for the full timeout is deeply broken, and
+          // replaying the call elsewhere while the original may still be
+          // billing is exactly the double-spend this prevents. The next
+          // turn retries the chain fresh.
+          ctx.spentUsd += pf.worstCaseUsd;
+          ctx.spentTokens += estimate;
+          this.budget?.settle(taskId, { tokens: estimate, usd: pf.worstCaseUsd });
+          throw new TurnTimeoutError(this.turnTimeoutMs);
+        }
         if (!shouldFailover(err)) throw err;
         errors.push(`${model.provider}:${model.id}: ${(err as Error).message}`);
         this.logger.warn(
           `[executor] failover from ${model.provider}:${model.id}: ${(err as Error).message}`,
         );
+      } finally {
+        timeout.dispose();
       }
     }
     throw new ProviderError(`no provider in the chain could take the call: ${errors.join('; ')}`, {
       retryable: true,
-    });
-  }
-
-  /**
-   * Race `fn` against an optional strict per-turn timeout. On timeout the call is
-   * rejected with a retryable {@link ProviderError}, so the daemon sees a turn
-   * error and can fail over / quarantine rather than hang. Best-effort: it does
-   * not cancel the underlying request, which is bounded by the provider SDK.
-   */
-  private withTurnTimeout<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.turnTimeoutMs <= 0) return fn();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new ProviderError('daemon turn timed out', { retryable: true }));
-      }, this.turnTimeoutMs);
-      timer.unref();
-    });
-    return Promise.race([fn(), timeout]).finally(() => {
-      if (timer !== undefined) clearTimeout(timer);
     });
   }
 
@@ -1048,8 +1148,13 @@ export class AgentTaskExecutor implements TaskExecutor {
 
     let out: ToolOutput;
     try {
-      out = await tool.run(parsed.data, ctx.toolCtx);
+      out = await raceWithAbort(tool.run(parsed.data, ctx.toolCtx), ctx.toolCtx.signal);
     } catch (err) {
+      if (ctx.toolCtx.signal?.aborted) {
+        return errorResult(
+          `tool ${call.name} aborted: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       return errorResult(`tool ${call.name} threw: ${(err as Error).message}`);
     }
     const content = ctx.toolCtx.redactor.text(out.content);
@@ -1081,10 +1186,17 @@ export function createTaskExecutor(opts: {
   repoRoot: string;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  turnTimeoutMs?: number;
 }): AgentTaskExecutor {
   return new AgentTaskExecutor({
     ...opts,
     models: resolveChain(opts.config.models.worker, opts.config),
+    // Default the per-call timeout from config so a hung provider call is
+    // always bounded in production wiring; an explicit 0 disables it.
+    turnTimeoutMs:
+      opts.turnTimeoutMs ??
+      (opts.config.autonomous?.circuit_breakers?.turn_timeout_sec ?? 300) * 1000,
   });
 }
 

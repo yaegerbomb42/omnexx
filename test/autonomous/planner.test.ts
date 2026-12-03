@@ -8,6 +8,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { DaemonUsageReport } from '../../src/autonomous/budget-gate.js';
+import { BudgetRefusalError, createBudgetEnforcer } from '../../src/autonomous/budget-gate.js';
+import { DaemonBudgetGovernor, MemoryBudgetLedger } from '../../src/core/budgetGovernor.js';
 import {
   createArchitectPlanner,
   LlmArchitectPlanner,
@@ -294,6 +296,115 @@ describe('LlmArchitectPlanner.plan', () => {
     expect(reports[0]?.outputTokens).toBe(500);
     // (1000 × $3 + 500 × $15) / 1e6 per-million-token prices.
     expect(reports[0]?.usd).toBeCloseTo(0.0105, 10);
+  });
+});
+
+describe('planner timeout and budget enforcement', () => {
+  /** A provider that hangs until the request signal aborts. */
+  class HangingProvider implements Provider {
+    readonly name = 'hanging';
+    readonly requests: CompletionRequest[] = [];
+    abortedInFlight = false;
+
+    complete(req: CompletionRequest): Promise<CompletionResponse> {
+      this.requests.push(req);
+      return new Promise<CompletionResponse>((_resolve, reject) => {
+        req.signal?.addEventListener(
+          'abort',
+          () => {
+            this.abortedInFlight = true;
+            reject(new Error('request aborted'));
+          },
+          { once: true },
+        );
+      });
+    }
+  }
+
+  it('aborts a hung planner call at the timeout and settles the estimate', async () => {
+    const provider = new HangingProvider();
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+    const planner = new LlmArchitectPlanner({
+      provider,
+      models: [model('mock-1')],
+      logger: silentLogger,
+      timeoutMs: 30,
+      budget: createBudgetEnforcer(governor),
+    });
+    await expect(planner.plan(makeTask())).rejects.toThrow(/timed out after 30ms/);
+    expect(provider.abortedInFlight).toBe(true);
+    expect(provider.requests).toHaveLength(MAX_PLANNER_ATTEMPTS);
+    // Every timed-out attempt settled its estimate (the provider may bill).
+    expect(ledger.entries()).toHaveLength(MAX_PLANNER_ATTEMPTS);
+  });
+
+  it('a budget denial throws BudgetRefusalError without calling the provider', async () => {
+    const provider = new HangingProvider();
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({
+      ledger,
+      priceCard: {},
+      caps: { taskHardTokens: 10 },
+    });
+    const planner = new LlmArchitectPlanner({
+      provider,
+      models: [model('mock-1')],
+      logger: silentLogger,
+      budget: createBudgetEnforcer(governor),
+    });
+    await expect(planner.plan(makeTask())).rejects.toBeInstanceOf(BudgetRefusalError);
+    expect(provider.requests).toHaveLength(0);
+    expect(ledger.entries()).toHaveLength(0);
+  });
+
+  it('settles actuals on a successful plan', async () => {
+    const provider = new CannedProvider([VALID_PLAN]);
+    const ledger = new MemoryBudgetLedger();
+    const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+    const planner = new LlmArchitectPlanner({
+      provider,
+      models: [model('mock-1')],
+      logger: silentLogger,
+      budget: createBudgetEnforcer(governor),
+    });
+    const plan = await planner.plan(makeTask());
+    expect(plan.summary).toBe('Fix the off-by-one in the adder');
+    expect(ledger.entries()).toHaveLength(1);
+    expect(ledger.entries()[0]?.taskId).toBe('task-1');
+  });
+
+  it('a corrupt ledger surfaces as a budget refusal, not a planning failure', async () => {
+    class CorruptLedger extends MemoryBudgetLedger {
+      override record(): never {
+        const err = new Error('budget ledger is corrupt');
+        err.name = 'BudgetLedgerCorruptError';
+        throw err;
+      }
+    }
+    const provider = new CannedProvider([VALID_PLAN]);
+    const governor = new DaemonBudgetGovernor({ ledger: new CorruptLedger(), priceCard: {} });
+    const planner = new LlmArchitectPlanner({
+      provider,
+      models: [model('mock-1')],
+      logger: silentLogger,
+      budget: createBudgetEnforcer(governor),
+    });
+    await expect(planner.plan(makeTask())).rejects.toBeInstanceOf(BudgetRefusalError);
+    // No retry storm against a corrupt ledger: one attempt, then freeze.
+    expect(provider.callCount).toBe(1);
+  });
+
+  it('passes the daemon signal through to the provider', async () => {
+    const provider = new CannedProvider([VALID_PLAN]);
+    const planner = new LlmArchitectPlanner({
+      provider,
+      models: [model('mock-1')],
+      logger: silentLogger,
+    });
+    const ctl = new AbortController();
+    await planner.plan(makeTask(), ctl.signal);
+    expect(provider.requests[0]?.signal).toBeDefined();
   });
 });
 
