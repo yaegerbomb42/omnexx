@@ -30,6 +30,26 @@ Then `omnexx --ollama` to start free on a local model, or just `omnexx` and past
 In VS Code or Cursor, install the [omnexx extension](https://marketplace.visualstudio.com/items?itemName=yaegerbomb42.omnexx)
 for the chat panel.
 
+## 30-second quickstart
+
+```bash
+npx omnexx                                                    # interactive session in this repo
+export NVIDIA_API_KEY_1=... NVIDIA_API_KEY_2=...              # any key(s); never in the repo
+npx omnexx providers add nim --url https://integrate.api.nvidia.com/v1 --key-pool NVIDIA --role both
+npx omnexx run "make the failing tests pass" --mode auto --micro-model nim:google/gemma-3-4b-it
+npx omnexx daemon start --detach                              # work the queue around the clock
+```
+
+- `providers add --url` takes any base URL (OpenAI, Anthropic, Gemini, vLLM, LM Studio, Ollama...),
+  detects the API flavor, models and context windows, and binds a planner and a micro model
+  with `--role planner|micro|both`. `--key-pool PREFIX` rotates `PREFIX_API_KEY`,
+  `PREFIX_API_KEY_1..n` on 429s. Local servers need no key: `--url http://localhost:8000/v1`.
+- `run --mode auto` sends big-context planning to the planner and small edits to the stateless
+  micro executor (`--micro-model provider:model`); `--mode planner|micro` pins one. Add
+  `--gate "npm test"` (repeatable) and `--budget 2` / `--hours 1h30m` to cap it.
+- `daemon start` takes `--max-cost-day <usd>` and `--target-branch <branch>`; check it with
+  `omnexx daemon status`, stop it with `omnexx daemon stop`.
+
 ## Real numbers
 
 From an unattended run that built a Markdown notes app from a single goal, on free models:
