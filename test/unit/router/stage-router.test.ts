@@ -12,7 +12,6 @@ describe('stageForAction', () => {
     expect(stageForAction('docs')).toBe('exploration');
     expect(stageForAction('summarize')).toBe('exploration');
     expect(stageForAction('compact')).toBe('exploration');
-    expect(stageForAction('browser-step')).toBe('exploration');
   });
 
   it('maps architecture & complex refactoring to architecture stage', () => {

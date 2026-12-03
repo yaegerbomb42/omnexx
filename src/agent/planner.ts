@@ -92,7 +92,7 @@ export const BEYOND_RUBRIC = [
   'security: dependency audit, secrets, injection, unsafe defaults',
   'performance of hot paths, measured before and after',
   'developer experience: README, setup scripts, types, clear errors',
-  'accessibility and UX polish when there is a UI (check it in a browser if one is available)',
+  'accessibility and UX polish when there is a UI',
   'observability: logs and errors that make failures diagnosable',
   'refactors that remove real duplication or risk, with tests green before and after',
 ];

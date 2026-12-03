@@ -61,7 +61,6 @@ describe('scriptCommand / relatedGate', () => {
     parser: 'vitest',
     flaky_reruns: 1,
     kind: 'command',
-    url: '',
   };
 
   it('reads through npm test to the script, adding the runner a script gets for free', () => {
@@ -73,7 +72,7 @@ describe('scriptCommand / relatedGate', () => {
       'npx vitest related --run --passWithNoTests src/a.ts',
     );
     expect(relatedGate(gate, ['src/a.ts'], { test: 'tsc && vitest run' })).toBeUndefined();
-    expect(relatedGate({ ...gate, kind: 'browser' }, ['src/a.ts'], {})).toBeUndefined();
+    expect(relatedGate({ ...gate, kind: 'exists' }, ['src/a.ts'], {})).toBeUndefined();
   });
 });
 

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { z } from 'zod';
-import { pickHighPort } from '../browser/dev-server.js';
+import { pickHighPort } from '../core/ports.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';

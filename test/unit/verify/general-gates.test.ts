@@ -52,7 +52,7 @@ describe('exists gates (artifact checks)', () => {
 });
 
 describe('gate schema validation', () => {
-  it('an exists gate needs a path; command and browser gates need a run', () => {
+  it('an exists gate needs a path; command gates need a run', () => {
     expect(() => gateSchema.parse({ name: 'x', kind: 'exists' })).toThrow(/path/);
     expect(() => gateSchema.parse({ name: 'x' })).toThrow(/run/);
     expect(gateSchema.parse({ name: 'x', kind: 'exists', path: 'a.md' }).run).toBe('');

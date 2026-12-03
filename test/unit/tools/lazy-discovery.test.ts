@@ -30,7 +30,6 @@ describe('Lazy Tool Discovery', () => {
       expect(TOOL_GROUPS.fs).toContain('search');
       expect(TOOL_GROUPS.shell).toContain('bash');
       expect(TOOL_GROUPS.web).toContain('web_fetch');
-      expect(TOOL_GROUPS.browser).toContain('browser');
       expect(TOOL_GROUPS.memory).toContain('remember');
       expect(TOOL_GROUPS.memory).toContain('recall');
       expect(TOOL_GROUPS.task).toContain('task');
@@ -43,7 +42,6 @@ describe('Lazy Tool Discovery', () => {
       // search is in both fs and search groups; first match wins (fs)
       expect(groupOf('search')).toBe('fs');
       expect(groupOf('web_fetch')).toBe('web');
-      expect(groupOf('browser')).toBe('browser');
       expect(groupOf('remember')).toBe('memory');
       expect(groupOf('task')).toBe('task');
       expect(groupOf('unknown_tool')).toBeUndefined();

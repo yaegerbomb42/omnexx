@@ -49,12 +49,10 @@ async function fakeRun(over: { speculative?: boolean; gates?: object[] } = {}) {
 }
 
 describe('think-loop speculative checks', () => {
-  it('is off when configured off or when only browser gates exist', async () => {
+  it('is off when configured off or when no gates exist', async () => {
     expect(speculativeChecks((await fakeRun({ speculative: false })).run, task)).toBeUndefined();
-    const browserOnly = await fakeRun({
-      gates: [{ name: 'ui', kind: 'browser', run: 'npm start', url: 'http://x' }],
-    });
-    expect(speculativeChecks(browserOnly.run, task)).toBeUndefined();
+    const noGates = await fakeRun({ gates: [] });
+    expect(speculativeChecks(noGates.run, task)).toBeUndefined();
   });
 
   it('runs the gates after an edit and hands the result back for the same tree', async () => {

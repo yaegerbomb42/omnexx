@@ -35,18 +35,13 @@ export const gateSchema = z
     /** Re-runs of the whole gate when it shows new, named failures; ids that then pass are flaky. */
     flaky_reruns: z.number().int().min(0).max(3).default(1),
     /**
-     * "browser": `run` starts the app (it gets a free port in $PORT), the gate waits for `url`,
-     * then checks it in a real browser with `script`'s steps, or a smoke check without one.
+     * "command" (default): run `run` and parse its output.
      * "exists": no command runs; the gate passes when `path` exists in the workspace — an
      * artifact check for work with no test suite (the general domain's typical gate).
      */
-    kind: z.enum(['command', 'browser', 'exists']).default('command'),
+    kind: z.enum(['command', 'exists']).default('command'),
     /** For `kind: "exists"`: the workspace-relative file or directory that must exist. */
     path: z.string().optional(),
-    url: z.string().default('http://localhost:${PORT}'),
-    script: z.string().optional(),
-    /** Pass without running while package.json has no script of this name (e.g. "start"). */
-    requires_script: z.string().optional(),
   })
   .superRefine((gate, ctx) => {
     if (gate.kind === 'exists') {
@@ -60,7 +55,7 @@ export const gateSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['run'],
-        message: 'command and browser gates need a run command',
+        message: 'command gates need a run command',
       });
     }
   });

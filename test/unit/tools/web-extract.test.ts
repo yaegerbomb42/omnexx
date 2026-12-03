@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { htmlToMarkdown } from '../../../src/tools/extra/web_extractor.js';
 import { estimateTokens } from '../../../src/core/tokens.js';
 
-const SITES = join(dirname(fileURLToPath(import.meta.url)), '../../../bench/suites/web5');
+const SITES = join(dirname(fileURLToPath(import.meta.url)), '../../fixtures/web');
 const page = (rel: string): string => readFileSync(join(SITES, rel), 'utf-8');
 
 /** A docs page as real sites ship it: the content is a small part of the bytes. */
@@ -65,15 +65,15 @@ describe('htmlToMarkdown', () => {
     expect(md / raw).toBeLessThan(0.1);
   });
 
-  it('saves tokens on the web5 docs pages too, and keeps the facts tasks need', () => {
-    const rates = page('task-03-rate-card-lookup/site/carriers/rates.html');
+  it('saves tokens on realistic docs pages too, and keeps the facts tasks need', () => {
+    const rates = page('rates.html');
     const md = htmlToMarkdown(rates);
     expect(md).toContain('| C | 7.75 | 1.60 |');
     expect(md).toContain('remote-area surcharge of 2.50');
     expect(md).not.toContain('1-800-PARCELS');
     expect(estimateTokens(md)).toBeLessThan(estimateTokens(rates) * 0.6);
 
-    const guide = htmlToMarkdown(page('task-04-migrate-datekit/site/migrate-v2.html'));
+    const guide = htmlToMarkdown(page('migrate-v2.html'));
     expect(guide).toContain('`DateKit.from(str, { pattern })`');
     expect(guide).not.toContain('We use cookies');
   });

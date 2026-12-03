@@ -8,11 +8,11 @@ import { asNarrowed, gateContext, relatedGates, settlesRed } from './think-loop-
 
 /**
  * Background gate runs for a loop session under `[plan] speculative_checks`, or undefined when
- * off. Browser gates are left to the check itself: they start a server and a browser.
+ * off or when no gates are configured.
  */
 export function speculativeChecks(run: Run, task: PlanNode): SpeculativeChecks | undefined {
   if (!run.config.plan.speculative_checks) return undefined;
-  const gates = run.config.gates.filter((g) => g.kind !== 'browser');
+  const gates = run.config.gates;
   if (!gates.length) return undefined;
   let runs = 0;
   return new SpeculativeChecks({

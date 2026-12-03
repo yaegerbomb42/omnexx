@@ -60,7 +60,6 @@ describe('chat-server: helpers (subagents) in the panel state', () => {
     expect(scout).toMatchObject({ agent: 'scout', status: 'done', id: 1 });
     expect(scout?.turns).toBeGreaterThanOrEqual(1);
     expect(scout?.description).toMatch(/List the source files/);
-    expect(states().every((s) => s.browser === null)).toBe(true);
 
     // A new chat clears them.
     stdin.write(`${JSON.stringify({ type: 'clear' })}\n`);

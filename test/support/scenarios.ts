@@ -84,8 +84,7 @@ export const fileWorker: Script = (m) => {
  * writes its pid/port to server-a.pid / server-a.port. It must be gone (pid dead, port free)
  * once the run ends.
  *
- * (A DevServer child via browser start_server is covered by unit tests instead: this VM has
- * no browser backend, so the browser tool does not load in scripted runs.)
+ * (A dev-server child is covered by unit tests instead.)
  */
 const serverScript = (name: string): string =>
   `const http = require('node:http');\n` +

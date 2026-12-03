@@ -15,7 +15,6 @@ function host(url: string): string {
 
 const clip = (t: string, n = 70): string => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
-const basename = (p: string): string => p.split('/').pop() ?? p;
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
@@ -99,36 +98,6 @@ export function narrateTool(name: string, input: Record<string, unknown>): strin
       return 'writing the plan';
     case 'write_intent':
       return 'working out what you want built';
-    case 'browser': {
-      const a = s(input.action);
-      if (a === 'open') return `browsing ${host(s(input.url))}`;
-      if (a === 'click') return `clicking on ${s(input.ref)}`;
-      if (a === 'type') return `typing into ${s(input.ref)}`;
-      if (a === 'press') return `pressing ${s(input.key)}`;
-      if (a === 'scroll') return `scrolling ${s(input.direction) || 'down'}`;
-      if (a === 'screenshot') return 'taking a screenshot to look at the page';
-      if (a === 'snapshot') return 'reading the page';
-      if (a === 'console') return 'checking the browser console for errors';
-      if (a === 'close') return 'closing the browser';
-      if (a === 'fill') return `filling in ${s(input.ref)}`;
-      if (a === 'hover') return `hovering over ${s(input.ref)}`;
-      if (a === 'select') return `choosing '${clip(s(input.value), 40)}' in ${s(input.ref)}`;
-      if (a === 'check') return `ticking ${s(input.ref)}`;
-      if (a === 'uncheck') return `unticking ${s(input.ref)}`;
-      if (a === 'upload') return `uploading ${basename(s(input.path))}`;
-      if (a === 'wait_for')
-        return `waiting for ${s(input.ref) || `"${clip(s(input.text), 50)}"`} to appear`;
-      if (a === 'get_text') return `reading the text of ${s(input.ref)}`;
-      if (a === 'get_url') return 'checking which page the browser is on';
-      if (a === 'eval') return 'running a script in the page';
-      if (a === 'network') return 'checking the network for failed requests';
-      if (a === 'tabs') return 'listing the open tabs';
-      if (a === 'switch_tab') return `switching to tab ${s(input.tab)}`;
-      if (a === 'new_tab') return `opening ${host(s(input.url))} in a new tab`;
-      if (a === 'close_tab')
-        return s(input.tab) ? `closing tab ${s(input.tab)}` : 'closing the tab';
-      return `using the browser (${a})`;
-    }
     default:
       return `using ${name}`;
   }

@@ -46,7 +46,6 @@ export function stageForAction(action: RouteAction): TaskStage {
     case 'docs':
     case 'summarize':
     case 'compact':
-    case 'browser-step':
     case 'commit-message':
       return 'exploration';
 
