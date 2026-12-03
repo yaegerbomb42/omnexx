@@ -138,6 +138,31 @@ describe('TaskCircuitBreaker — identical tool errors', () => {
     expect(breaker.currentTurn).toBe(0);
     expect(breaker.evaluateTurn(failing()).trip).toBeUndefined();
   });
+
+  it('beginTask recreates the AbortController so the breaker is reusable', () => {
+    const failing = (): TurnOutcome => ({
+      isReadOnly: false,
+      toolName: 'bash',
+      errorContent: IDENTICAL_STDERR,
+    });
+    const firstSignal = breaker.signal;
+    breaker.evaluateTurn(failing());
+    breaker.evaluateTurn(failing());
+    breaker.evaluateTurn(failing());
+    expect(breaker.isTripped).toBe(true);
+    expect(firstSignal.aborted).toBe(true);
+    breaker.beginTask();
+    // A fresh, un-aborted signal: the next task's work is not cancelled by
+    // the previous task's trip.
+    expect(breaker.signal).not.toBe(firstSignal);
+    expect(breaker.signal.aborted).toBe(false);
+    expect(breaker.evaluateTurn(okTurn()).trip).toBeUndefined();
+    // And an explicit abort does not poison the task after that either.
+    breaker.abort('watchdog stall');
+    expect(breaker.signal.aborted).toBe(true);
+    breaker.beginTask();
+    expect(breaker.signal.aborted).toBe(false);
+  });
 });
 
 describe('TaskCircuitBreaker — tree cycles, stalls, ceilings, leases', () => {
@@ -339,6 +364,28 @@ describe('WatchdogMonitor', () => {
     watchdog.start();
     watchdog.start();
     watchdog.stop();
+    watchdog.stop();
+  });
+
+  it('a throwing onStall still resets the stall latch', async () => {
+    let stalls = 0;
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      onStall: () => {
+        stalls++;
+        throw new Error('quarantine exploded');
+      },
+    });
+    watchdog.noteProgress('task-1');
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('quarantine exploded');
+    expect(stalls).toBe(1);
+    // The latch reset: after another stallMs of silence the watchdog fires
+    // again instead of staying wedged on `stalling = true` forever.
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('quarantine exploded');
+    expect(stalls).toBe(2);
     watchdog.stop();
   });
 });

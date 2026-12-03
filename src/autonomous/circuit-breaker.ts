@@ -91,7 +91,7 @@ export class TaskCircuitBreaker {
   private readonly now: () => number;
   private readonly onTrip: ((trip: CircuitTrip) => void | Promise<void>) | undefined;
 
-  private readonly abortController = new AbortController();
+  private abortController = new AbortController();
   private leaseTimer: ReturnType<typeof setTimeout> | undefined;
   private startedAtMs = 0;
   private turn = 0;
@@ -135,6 +135,10 @@ export class TaskCircuitBreaker {
 
   /** Start the wall-clock lease for a task; arms the AbortController deadline. */
   beginTask(): void {
+    // Fresh controller per task: a trip/abort on the previous task must not
+    // leave this task's signal permanently aborted (the breaker is reused
+    // across tasks and repair rounds).
+    this.abortController = new AbortController();
     this.startedAtMs = this.now();
     this.turn = 0;
     this.tripped = undefined;
@@ -351,9 +355,9 @@ export class TaskCircuitBreaker {
  * changes. The daemon persists tombstones via `store.tombstone()`, which
  * uses that ladder; this function mirrors it for in-memory reporting.
  */
-export function tombstoneCooldownMs(strikes: number): number {
+export function tombstoneCooldownMs(strikes: number, cooldownsMs?: readonly number[]): number {
   // cooldownUntilForStrike(strike, 0) returns the duration itself.
-  return cooldownUntilForStrike(Math.max(strikes, 1), 0);
+  return cooldownUntilForStrike(Math.max(strikes, 1), 0, cooldownsMs);
 }
 
 export interface Tombstone {
@@ -494,10 +498,15 @@ export class WatchdogMonitor {
     const stalledFor = nowMs - this.lastProgressMs;
     if (stalledFor < this.stallMs || this.stalling) return false;
     this.stalling = true;
-    if (this.currentPgid !== undefined) this.killProcessGroup(this.currentPgid);
-    await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
-    this.lastProgressMs = nowMs;
-    this.stalling = false;
+    try {
+      if (this.currentPgid !== undefined) this.killProcessGroup(this.currentPgid);
+      await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
+    } finally {
+      // The latch must reset even when onStall throws — otherwise the
+      // watchdog never fires again for the rest of the process lifetime.
+      this.lastProgressMs = nowMs;
+      this.stalling = false;
+    }
     return true;
   }
 }

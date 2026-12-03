@@ -28,6 +28,8 @@ const INSTEAD: Record<string, string> = {
   docker: "Use the repo's own scripts. Container control is refused.",
   podman: "Use the repo's own scripts. Container control is refused.",
   kubectl: "Use the repo's own scripts. Cluster control is refused.",
+  mkfifo: 'Use a regular file. FIFOs and devices can block readers forever.',
+  mknod: 'Use a regular file. FIFOs and devices can block readers forever.',
 };
 
 const ALWAYS_DENY: Record<string, string> = {
@@ -56,6 +58,8 @@ const ALWAYS_DENY: Record<string, string> = {
   pkill: 'killing processes the run did not start',
   killall: 'killing processes the run did not start',
   mkfs: 'disk formatting',
+  mkfifo: 'device/FIFO creation',
+  mknod: 'device/FIFO creation',
   eval: 'unanalyzable command',
   exec: 'unanalyzable command',
   source: 'unanalyzable command',

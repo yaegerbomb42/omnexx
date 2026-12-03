@@ -24,6 +24,9 @@ import {
 import type { QueuedTask } from '../../src/autonomous/state-store.js';
 import type { TaskExecutionPlan, ToolCallRecord } from '../../src/autonomous/daemon.js';
 import type { DaemonUsageReport } from '../../src/autonomous/budget-gate.js';
+import { BudgetRefusalError, createBudgetEnforcer } from '../../src/autonomous/budget-gate.js';
+import { DaemonBudgetGovernor, MemoryBudgetLedger } from '../../src/core/budgetGovernor.js';
+import type { ResolvedModel } from '../../src/providers/pricing.js';
 import {
   AgentTaskExecutor,
   authorizedTestFiles,
@@ -91,6 +94,39 @@ const toolReply = (calls: { id: string; name: string; input: unknown }[]): Compl
   stopReason: 'tool_use',
   usage: emptyUsage(),
   model: 'scripted',
+});
+
+/**
+ * A provider whose `hang-model` calls never resolve until the request
+ * signal aborts (a wedged upstream); other models answer immediately.
+ * Records whether the abort actually reached the in-flight request.
+ */
+class HangingProvider implements Provider {
+  readonly name = 'hanging';
+  readonly requests: CompletionRequest[] = [];
+  abortedInFlight = false;
+
+  complete(req: CompletionRequest): Promise<CompletionResponse> {
+    this.requests.push(req);
+    if (!req.model.startsWith('hang-model')) return Promise.resolve(textReply('done'));
+    return new Promise<CompletionResponse>((_resolve, reject) => {
+      req.signal?.addEventListener(
+        'abort',
+        () => {
+          this.abortedInFlight = true;
+          reject(new Error('request aborted'));
+        },
+        { once: true },
+      );
+    });
+  }
+}
+
+const pricedModel = (id: string, provider = 'mock'): ResolvedModel => ({
+  provider,
+  alias: id,
+  id,
+  price: { id, input: 1, output: 2, cache_write_5m: 1, cache_write_1h: 1, cache_read: 0.1 },
 });
 
 describe('AgentTaskExecutor', () => {
@@ -391,6 +427,152 @@ describe('AgentTaskExecutor', () => {
 
     const result = await built.executeTurn(task, plan, 1, signal, onToolCall);
     expect(result.done).toBe(true);
+  });
+
+  describe('turn timeout and budget enforcement', () => {
+    const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
+
+    it('aborts the provider request when the turn timeout fires', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('hang-model')],
+        config,
+        logger: silent,
+        turnTimeoutMs: 30,
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(provider.abortedInFlight).toBe(true);
+      expect(result.done).toBe(false);
+      expect(result.error?.message).toMatch(/timed out after 30ms/);
+    });
+
+    it('does not fail over or double-spend after a timeout', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('hang-model'), pricedModel('good-model')],
+        config,
+        logger: silent,
+        turnTimeoutMs: 30,
+        budget: createBudgetEnforcer(governor),
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(result.error?.message).toMatch(/timed out/);
+      // The second model was never called: no failover on a hung route.
+      expect(provider.requests).toHaveLength(1);
+      // Exactly one settlement: the abandoned attempt's estimate.
+      const entries = ledger.entries();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.tokens).toBeGreaterThan(0);
+      expect(entries[0]?.usd).toBeGreaterThan(0);
+    });
+
+    it('per-task hard cap blocks the call before the provider runs', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({
+        ledger,
+        priceCard: {},
+        caps: { taskHardTokens: 10 },
+      });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(governor),
+      });
+      await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+        BudgetRefusalError,
+      );
+      expect(provider.requests).toHaveLength(0);
+      expect(ledger.entries()).toHaveLength(0);
+    });
+
+    it('settles actuals and seeds preflight from the ledger', async () => {
+      const provider = new ScriptedProvider([
+        {
+          content: [{ type: 'text', text: 'done' }],
+          stopReason: 'end_turn',
+          usage: { ...emptyUsage(), uncached: 100, output: 50 },
+          model: 'good-model',
+        },
+      ]);
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(governor),
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(result.done).toBe(true);
+      const entries = ledger.entries();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.tokens).toBe(150);
+      expect(entries[0]?.taskId).toBe('task-1');
+    });
+
+    it('a corrupt ledger surfaces as a budget refusal, not a turn failure', async () => {
+      // The hardened ledger fails closed: record() throws
+      // BudgetLedgerCorruptError. Settling a successful call must convert
+      // that into a BudgetRefusalError (→ PAUSED_BUDGET freeze), never a
+      // read-stall turn error on the tombstone path.
+      class CorruptLedger extends MemoryBudgetLedger {
+        override record(): never {
+          const err = new Error('budget ledger is corrupt');
+          err.name = 'BudgetLedgerCorruptError';
+          throw err;
+        }
+      }
+      const provider = new ScriptedProvider([textReply('done')]);
+      const config = defaultConfig({});
+      const governor = new DaemonBudgetGovernor({ ledger: new CorruptLedger(), priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(governor),
+      });
+      await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toMatchObject({
+        name: 'BudgetRefusalError',
+        code: 'BUDGET_LEDGER_CORRUPT',
+      });
+    });
+
+    it('createTaskExecutor forwards turn_timeout_sec from config', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({
+        autonomous: { circuit_breakers: { turn_timeout_sec: 1 } },
+      });
+      // Route the worker chain at the hanging model (free-priced ref so
+      // resolveChain accepts it without a pricing table entry).
+      config.models.worker = ['anthropic:hang-model:free'];
+      const exec = createTaskExecutor({
+        provider,
+        config,
+        repoRoot: repo,
+        logger: silent,
+      });
+      const result = await exec.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(provider.abortedInFlight).toBe(true);
+      expect(result.error?.message).toMatch(/timed out after 1000ms/);
+    });
   });
 
   describe('test-file guard', () => {

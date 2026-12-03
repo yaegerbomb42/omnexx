@@ -22,7 +22,7 @@
  *   The store's ladder governs persistence.
  */
 import { mkdir, open, readFile, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { LockError } from '../errors.js';
@@ -49,6 +49,8 @@ import type { ShippingController } from './shipping.js';
 import { collectChangeStats, type ChangeCategory } from './shipping.js';
 import type { WorktreeManager } from './worktree-manager.js';
 import { TaskCircuitBreaker, WatchdogMonitor, type CircuitTrip } from './circuit-breaker.js';
+import { BudgetRefusalError } from './budget-gate.js';
+import { daemonContextPath, type DaemonBudgetGovernor } from '../core/budgetGovernor.js';
 
 export type DaemonState =
   | 'idle'
@@ -116,7 +118,7 @@ export function boundPlan(plan: TaskExecutionPlan): TaskExecutionPlan {
 
 /** Single-turn Architect prompt; injected (LLM-backed). */
 export interface ArchitectPlanner {
-  plan(task: QueuedTask): Promise<TaskExecutionPlan>;
+  plan(task: QueuedTask, signal?: AbortSignal): Promise<TaskExecutionPlan>;
 }
 
 export interface ToolCallRecord {
@@ -155,6 +157,14 @@ export interface TaskExecutor {
   ): Promise<TurnResult>;
   /** Destroy the task's agent context (LEARN). Optional. */
   disposeTaskContext?: (taskId: string) => void | Promise<void>;
+  /**
+   * Snapshot the task's conversation for a budget freeze (messages + step
+   * cursor). Optional; without it the freeze persists an empty conversation
+   * and the task re-plans its context on resume.
+   */
+  freezeContext?: (taskId: string) => { messages: unknown[]; stepCursor: number } | undefined;
+  /** Restore a thawed conversation after a budget freeze. Optional. */
+  restoreTaskContext?: (taskId: string, messages: unknown[]) => void;
 }
 
 /**
@@ -196,11 +206,26 @@ export interface AutonomousDaemonOptions {
   shipper?: ShippingController | undefined;
   worktrees?: WorktreeManager | undefined;
   budget?: BudgetGate | undefined;
+  /**
+   * The budget governor behind the gate: owns freeze/thaw persistence and
+   * SHIP markers. Optional — without it a budget refusal still parks the
+   * task at PAUSED_BUDGET, but no frozen conversation is persisted and no
+   * SHIP marker resets the unproductive-spend clock.
+   */
+  budgetGovernor?: DaemonBudgetGovernor | undefined;
   qualityRatchet?: QualityRatchet | undefined;
   logger?: DaemonLogger | undefined;
   onStateChange?: ((from: DaemonState, to: DaemonState, taskId?: string) => void) | undefined;
   /** Max IMPLEMENT turns per task. Default 50. */
   maxTurnsPerTask?: number | undefined;
+  /** Circuit breaker: wall-clock lease per task, seconds. Default 1800. */
+  maxWallClockPerTaskSec?: number | undefined;
+  /** Circuit breaker: identical consecutive tool errors before a trip. Default 3. */
+  maxIdenticalToolErrors?: number | undefined;
+  /** Circuit breaker: tree-hash cycle window size. Default 6. */
+  treeCycleWindowSize?: number | undefined;
+  /** Circuit breaker: consecutive read-only turns before a trip. Default 6. */
+  maxReadOnlyStreak?: number | undefined;
   /** Base IDLE sleep; doubled per empty streak up to max. Default 60_000 ms. */
   idleSleepBaseMs?: number | undefined;
   /** IDLE sleep ceiling. Default 3_600_000 ms (1h). */
@@ -374,10 +399,15 @@ export class AutonomousDaemon {
   private readonly shipper?: ShippingController | undefined;
   private readonly worktrees?: WorktreeManager | undefined;
   private readonly budget?: BudgetGate | undefined;
+  private readonly budgetGovernor?: DaemonBudgetGovernor | undefined;
   private readonly qualityRatchet?: QualityRatchet | undefined;
   private readonly logger: DaemonLogger;
   private readonly onStateChange?: AutonomousDaemonOptions['onStateChange'];
   private readonly maxTurnsPerTask: number;
+  private readonly maxWallClockPerTaskSec: number;
+  private readonly maxIdenticalToolErrors: number;
+  private readonly treeCycleWindowSize: number;
+  private readonly maxReadOnlyStreak: number;
   private readonly idleSleepBaseMs: number;
   private readonly idleSleepMaxMs: number;
   private readonly headPollMs: number;
@@ -422,10 +452,15 @@ export class AutonomousDaemon {
     this.shipper = options.shipper;
     this.worktrees = options.worktrees;
     this.budget = options.budget;
+    this.budgetGovernor = options.budgetGovernor;
     this.qualityRatchet = options.qualityRatchet;
     this.logger = options.logger ?? console;
     this.onStateChange = options.onStateChange;
     this.maxTurnsPerTask = options.maxTurnsPerTask ?? 50;
+    this.maxWallClockPerTaskSec = options.maxWallClockPerTaskSec ?? 1800;
+    this.maxIdenticalToolErrors = options.maxIdenticalToolErrors ?? 3;
+    this.treeCycleWindowSize = options.treeCycleWindowSize ?? 6;
+    this.maxReadOnlyStreak = options.maxReadOnlyStreak ?? 6;
     this.idleSleepBaseMs = options.idleSleepBaseMs ?? 60_000;
     this.idleSleepMaxMs = options.idleSleepMaxMs ?? 3_600_000;
     this.headPollMs = options.headPollMs ?? 10_000;
@@ -731,6 +766,10 @@ export class AutonomousDaemon {
       }
     }
 
+    // The gate is open: tasks frozen by an earlier budget refusal may
+    // resume (subject to their own resume time / hard-cap hold).
+    await this.resumeBudgetPausedTasks();
+
     const task = this.store.popNextTask() ?? (await this.discoverAndTriage());
     if (!task) {
       // Empty queue: back to IDLE, then adaptive backoff, waking early on HEAD.
@@ -865,6 +904,12 @@ export class AutonomousDaemon {
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof BudgetRefusalError) {
+        // Budget refusal: freeze to PAUSED_BUDGET (checkpoint, no tombstone
+        // strike, worktree preserved) instead of counting a task failure.
+        await this.freezeTaskForBudget(task, err);
+        return;
+      }
       this.logger.error(`[daemon] task ${task.taskId} failed: ${message}`);
       try {
         this.store.recordStep(task.taskId, {
@@ -898,7 +943,7 @@ export class AutonomousDaemon {
     if (!planner) {
       throw new Error('autonomous daemon: Architect planner is not configured');
     }
-    const raw = await planner.plan(task);
+    const raw = await planner.plan(task, this.abortController.signal);
     const plan = boundPlan(raw);
     if (!plan.verificationCommand.trim()) {
       throw new Error(`plan for ${task.taskId} has no verification command`);
@@ -926,9 +971,43 @@ export class AutonomousDaemon {
    */
   private async prepareWorktree(task: QueuedTask): Promise<string> {
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
+    // A task resumed from a budget freeze keeps its worktree (and the
+    // checkpoint ref inside it): `create` would destroy both and restart
+    // from base. Reuse the preserved worktree when a frozen context exists
+    // and the directory is still there; thaw the conversation into the
+    // executor so the task continues where it froze.
+    const frozen = this.budgetGovernor
+      ? await this.budgetGovernor.peekFrozenContext(
+          task.taskId,
+          daemonContextPath(this.repoRoot, task.taskId),
+        )
+      : undefined;
+    const reuseWorktree =
+      frozen !== undefined &&
+      this.worktrees !== undefined &&
+      task.worktreePath !== null &&
+      existsSync(task.worktreePath);
     const worktree = this.worktrees
-      ? (await this.worktrees.create(task.taskId, baseSha)).path
+      ? reuseWorktree
+        ? (task.worktreePath as string)
+        : (await this.worktrees.create(task.taskId, baseSha)).path
       : this.repoRoot;
+    if (frozen !== undefined && this.budgetGovernor) {
+      try {
+        const thawed = await this.budgetGovernor.thawTask(
+          task.taskId,
+          daemonContextPath(this.repoRoot, task.taskId),
+        );
+        this.executor?.restoreTaskContext?.(task.taskId, thawed.messages);
+        this.logger.log(
+          `[daemon] task ${task.taskId} resumed from budget freeze (checkpoint ${thawed.commit.slice(0, 12)})`,
+        );
+      } catch (err) {
+        this.logger.warn(
+          `[daemon] thaw failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     if (this.worktrees) {
       this.store.updateTaskStatus(task.taskId, 'IMPLEMENTING', { worktreePath: worktree });
       // The in-memory task is the snapshot popNextTask() returned: the DB row
@@ -973,6 +1052,11 @@ export class AutonomousDaemon {
     this.transition('implement', task.taskId);
     const breaker = new TaskCircuitBreaker({
       maxTurnsPerTask: this.maxTurnsPerTask,
+      maxWallClockSec: this.maxWallClockPerTaskSec,
+      maxConsecutiveIdenticalErrors: this.maxIdenticalToolErrors,
+      treeCycleWindow: this.treeCycleWindowSize,
+      readStallTurns: this.maxReadOnlyStreak,
+      readStallNudgeTurn: Math.max(1, this.maxReadOnlyStreak - 1),
       onTrip: (trip) => {
         this.logger.warn(`[daemon] circuit breaker tripped on ${task.taskId}: ${trip.reason}`);
       },
@@ -988,6 +1072,20 @@ export class AutonomousDaemon {
     try {
       for (let turn = 1; turn <= this.maxTurnsPerTask; turn++) {
         if (breaker.signal.aborted) break;
+        // Re-check the budget gate per turn, not only per cycle: a window
+        // can close (or the unproductive circuit open) mid-task, and the
+        // next turn's spend must not start until it reopens. The task
+        // freezes to PAUSED_BUDGET rather than failing.
+        if (this.budget) {
+          const check = await this.budget.check(this.clock.now());
+          if (!check.ok) {
+            await this.freezeTaskForBudget(task, {
+              code: 'BUDGET_GATE',
+              detail: check.reason ?? 'budget gate closed',
+            });
+            return false;
+          }
+        }
         const result = await executor.executeTurn(
           task,
           plan,
@@ -1240,8 +1338,11 @@ export class AutonomousDaemon {
     switch (result.outcome) {
       case 'merged':
       case 'pr_created':
+        // A SHIP resets the unproductive-spend clock: the work paid off.
+        this.recordShipSafe(task.taskId);
         return { shippedCommitSha, deliveryMode: 'auto', branch: result.branch };
       case 'branch_pushed_pr_failed':
+        this.recordShipSafe(task.taskId);
         // Branch is on the remote and the review queue already holds the
         // entry; only the PR is missing. Done-with-caveat, not VERIFYING.
         this.logger.warn(
@@ -1335,8 +1436,14 @@ export class AutonomousDaemon {
     if (this.quarantinedTaskIds.has(task.taskId)) return;
     this.quarantinedTaskIds.add(task.taskId);
     this.consecutiveTaskFailures++;
-    const treeHash = task.worktreePath ? await this.worktreeTreeHash(task.worktreePath) : undefined;
     try {
+      // The tree hash is best-effort diagnostics: a failure computing it
+      // must never skip the tombstone (it previously sat outside the try,
+      // so a git failure here left the task neither tombstoned nor
+      // released).
+      const treeHash = task.worktreePath
+        ? await this.worktreeTreeHash(task.worktreePath).catch(() => undefined)
+        : undefined;
       const failure: {
         failureStage: DaemonState;
         failureReason: string;
@@ -1374,6 +1481,104 @@ export class AutonomousDaemon {
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);
     this.logger.warn(`[daemon] task ${task.taskId} quarantined: ${reason}`);
+  }
+
+  /**
+   * Record a SHIP marker without ever failing the ship: the work already
+   * reached the remote, so a ledger write failure (e.g. a corrupt ledger
+   * failing closed) must not tombstone a shipped task. The budget gate
+   * parks subsequent cycles until the ledger is repaired.
+   */
+  private recordShipSafe(taskId: string): void {
+    try {
+      this.budgetGovernor?.recordShip(taskId);
+    } catch (err) {
+      this.logger.error(
+        `[daemon] recordShip failed for ${taskId} (ship already landed; budget gate will park): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * Budget refusal → freeze: checkpoint the worktree, persist the frozen
+   * conversation (when a governor is wired), and park the task at
+   * PAUSED_BUDGET. Deliberately NOT a quarantine: no tombstone strike, no
+   * failure-streak increment, the worktree and executor context survive,
+   * and the task resumes when the budget reopens.
+   */
+  private async freezeTaskForBudget(
+    task: QueuedTask,
+    refusal: { code: string; detail: string; resumeAt?: number | undefined },
+  ): Promise<void> {
+    const worktreePath = task.worktreePath;
+    if (this.budgetGovernor) {
+      try {
+        const snap = this.executor?.freezeContext?.(task.taskId);
+        await this.budgetGovernor.freezeTask(task.taskId, {
+          messages: snap?.messages ?? [],
+          stepCursor: this.store.getSteps(task.taskId).length,
+          contextPath: daemonContextPath(this.repoRoot, task.taskId),
+          checkpoint: async () => {
+            if (this.worktrees && worktreePath) {
+              return this.worktrees.checkpoint(task.taskId, `budget freeze ${refusal.code}`);
+            }
+            return task.baseCommitSha ?? 'HEAD';
+          },
+          budgetCode: refusal.code,
+          ...(refusal.resumeAt !== undefined ? { resumeAt: refusal.resumeAt } : {}),
+        });
+      } catch (err) {
+        this.logger.error(
+          `[daemon] budget freeze persistence failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    this.store.updateTaskStatus(task.taskId, 'PAUSED_BUDGET');
+    try {
+      this.store.recordStep(task.taskId, {
+        phase: 'budget_pause',
+        errorSignature: `budget pause [${refusal.code}]: ${refusal.detail}`.slice(0, 500),
+      });
+    } catch {
+      // Best effort: the status transition is the durable record.
+    }
+    this.transition('budget_pause', task.taskId);
+    this.transition('idle', task.taskId);
+    this.logger.warn(
+      `[daemon] task ${task.taskId} frozen to PAUSED_BUDGET [${refusal.code}]: ${refusal.detail}`,
+    );
+  }
+
+  /**
+   * Requeue tasks frozen by a budget refusal once the gate is open again.
+   * A per-task hard-cap freeze (`BUDGET_TASK_EXCEEDED`) stays parked: the
+   * task's own spend already crossed its cap, so resuming would just
+   * refuse again — a human must raise the cap or drop the task. Window and
+   * gate freezes resume once their resume time passes (the open gate is
+   * the master switch for circuit freezes).
+   */
+  private async resumeBudgetPausedTasks(): Promise<void> {
+    const now = this.clock.now();
+    for (const task of this.store.listTasks('PAUSED_BUDGET')) {
+      const frozen = this.budgetGovernor
+        ? await this.budgetGovernor.peekFrozenContext(
+            task.taskId,
+            daemonContextPath(this.repoRoot, task.taskId),
+          )
+        : undefined;
+      if (frozen?.budgetCode === 'BUDGET_TASK_EXCEEDED') continue;
+      if (frozen?.resumeAt !== undefined && frozen.resumeAt > now) continue;
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      try {
+        this.store.recordStep(task.taskId, {
+          phase: 'budget_pause',
+          errorSignature: 'budget pause lifted; requeued',
+        });
+      } catch {
+        // Best effort.
+      }
+      this.logger.log(`[daemon] task ${task.taskId} budget pause lifted; requeued`);
+    }
   }
 
   private async releaseWorktree(task: QueuedTask): Promise<void> {

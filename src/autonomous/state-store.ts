@@ -275,12 +275,31 @@ export function uuidv7(): string {
 }
 
 /** Cooldown (epoch ms, or -1 for permanent) for a given strike count. */
-export function cooldownUntilForStrike(strikeCount: number, nowMs: number): number {
+export function cooldownUntilForStrike(
+  strikeCount: number,
+  nowMs: number,
+  cooldownsMs: readonly number[] = TOMBSTONE_COOLDOWNS_MS,
+): number {
   if (strikeCount >= MAX_STRIKES_BEFORE_PERMANENT) return -1;
-  const last = TOMBSTONE_COOLDOWNS_MS[TOMBSTONE_COOLDOWNS_MS.length - 1] ?? 60 * 60 * 1000;
-  const duration =
-    TOMBSTONE_COOLDOWNS_MS[Math.min(strikeCount, TOMBSTONE_COOLDOWNS_MS.length) - 1] ?? last;
+  const last = cooldownsMs[cooldownsMs.length - 1] ?? 60 * 60 * 1000;
+  const duration = cooldownsMs[Math.min(strikeCount, cooldownsMs.length) - 1] ?? last;
   return nowMs + duration;
+}
+
+/**
+ * Build the tombstone cooldown ladder from the configured strike-1/strike-2
+ * hours (`[autonomous.circuit_breakers] tombstone_strike1/2_cooldown_hours`):
+ * the first two rungs come from config, strikes 3+ keep the built-in ladder.
+ */
+export function tombstoneCooldownsFromHours(
+  strike1Hours: number,
+  strike2Hours: number,
+): readonly number[] {
+  return [
+    strike1Hours * 3_600_000,
+    strike2Hours * 3_600_000,
+    ...TOMBSTONE_COOLDOWNS_MS.slice(2),
+  ];
 }
 
 type Row = Record<string, unknown>;
@@ -349,16 +368,29 @@ export interface AutonomousStateStoreOptions {
   repoRoot: string;
   /** Defaults to `<repoRoot>/.omnexx/autonomous.db`. Use ':memory:' for tests. */
   dbPath?: string;
+  /**
+   * Tombstone cooldown ladder (ms per strike, index = strike − 1). Defaults
+   * to {@link TOMBSTONE_COOLDOWNS_MS}; the daemon wiring builds it from
+   * `[autonomous.circuit_breakers] tombstone_strike1/2_cooldown_hours` via
+   * {@link tombstoneCooldownsFromHours} so the config is never silently
+   * ignored.
+   */
+  tombstoneCooldownsMs?: readonly number[];
 }
 
 export class AutonomousStateStore {
   private readonly repoRoot: string;
   private readonly dbPath: string;
+  private readonly tombstoneCooldownsMs: readonly number[];
   private db: DatabaseSync | null = null;
 
   constructor(opts: AutonomousStateStoreOptions) {
     this.repoRoot = opts.repoRoot;
     this.dbPath = opts.dbPath ?? join(opts.repoRoot, AUTONOMOUS_DB_REL_PATH);
+    this.tombstoneCooldownsMs =
+      opts.tombstoneCooldownsMs && opts.tombstoneCooldownsMs.length > 0
+        ? opts.tombstoneCooldownsMs
+        : TOMBSTONE_COOLDOWNS_MS;
   }
 
   get path(): string {
@@ -685,7 +717,7 @@ export class AutonomousStateStore {
         .prepare('SELECT * FROM tombstone_registry WHERE fingerprint = ?')
         .get(input.fingerprint) as Row | undefined;
       const strikeCount = existing === undefined ? 1 : num(existing, 'strike_count') + 1;
-      const cooldownUntilMs = cooldownUntilForStrike(strikeCount, now);
+      const cooldownUntilMs = cooldownUntilForStrike(strikeCount, now, this.tombstoneCooldownsMs);
       db.prepare(
         `INSERT INTO tombstone_registry
            (fingerprint, failure_stage, failure_reason, last_diff_hash,

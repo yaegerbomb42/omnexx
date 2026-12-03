@@ -86,6 +86,9 @@ describe('command policy: denied (plan §7.2 safety list and more)', () => {
     ['dd if=/dev/zero of=/dev/sda', 'write-outside'],
     ['sed -i s/a/b/ /etc/passwd', 'write-outside'],
     ['gh pr list', 'deny:gh'],
+    ['mkfifo pipe', 'deny:mkfifo'],
+    ['mknod dev c 1 3', 'deny:mknod'],
+    ['bash -c "mkfifo p && cat p"', 'deny:mkfifo'],
   ])('%s', (cmd, rule) => {
     const v = verdict(cmd);
     expect(v.allowed).toBe(false);

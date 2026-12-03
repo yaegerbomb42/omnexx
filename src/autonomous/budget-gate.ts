@@ -21,8 +21,10 @@ import {
   BudgetLedgerCorruptError,
   DaemonBudgetGovernor,
   JsonFileBudgetLedger,
+  type BudgetAction,
   type BudgetLedger,
   type DaemonBudgetCaps,
+  type UsageDecision,
 } from '../core/budgetGovernor.js';
 import type { BudgetGate } from './daemon.js';
 
@@ -131,6 +133,125 @@ export interface BuildDaemonBudgetGateOptions {
 }
 
 // ---------------------------------------------------------------------------
+// Budget enforcement (reserve → settle, planner/executor call path)
+// ---------------------------------------------------------------------------
+
+/**
+ * A budget refusal on the model-call path, as a typed error. The daemon
+ * catches this distinctly: the task freezes to PAUSED_BUDGET (checkpoint, no
+ * tombstone strike, worktree preserved) instead of counting as a task
+ * failure. Carries the governor's decision fields so the freeze can record
+ * why and when the task may resume.
+ */
+export class BudgetRefusalError extends Error {
+  readonly code: string;
+  readonly action: BudgetAction;
+  readonly resumeAt: number | undefined;
+  readonly detail: string;
+
+  constructor(decision: {
+    code?: string | undefined;
+    action?: BudgetAction | undefined;
+    resumeAt?: number | undefined;
+    detail?: string | undefined;
+  }) {
+    const detail = decision.detail ?? 'budget refused the call';
+    super(`budget refused the call: ${detail}`);
+    this.name = 'BudgetRefusalError';
+    this.code = decision.code ?? 'BUDGET_REFUSED';
+    this.action = decision.action ?? 'BUDGET_PAUSE';
+    this.resumeAt = decision.resumeAt;
+    this.detail = detail;
+  }
+}
+
+/**
+ * The reserve→settle surface the planner/executor call path enforces. Before
+ * a model call: `reserve` the worst-case estimate (a denial throws
+ * {@link BudgetRefusalError} and the call never runs). After: `settle` the
+ * actuals — including for a timed-out call the provider may still bill.
+ * `taskUsage`/`spentTodayUsd` seed the per-call preflight accounting from
+ * the ledger so a resumed task's spend is never forgotten.
+ */
+export interface DaemonBudgetEnforcer {
+  reserve(taskId: string, estimate: { tokens: number; usd: number }): UsageDecision;
+  settle(taskId: string, actual: { tokens: number; usd: number }): void;
+  taskUsage(taskId: string): { tokens: number; usd: number };
+  spentTodayUsd(nowMs: number): number;
+}
+
+/**
+ * Whether an error is the ledger's fail-closed corruption signal. The
+ * ledger (hardened on the sandbox/ledger branch) throws
+ * `BudgetLedgerCorruptError` from `record()` when the on-disk ledger is
+ * corrupt, and the gate is not-ok in that state. Duck-typed by name so
+ * this module works whether or not the class is importable in this tree;
+ * the merge can tighten it to an `instanceof` import.
+ */
+export function isBudgetLedgerCorruptError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === 'BudgetLedgerCorruptError' || err.constructor?.name === 'BudgetLedgerCorruptError';
+}
+
+const corruptRefusal = (): BudgetRefusalError =>
+  new BudgetRefusalError({
+    code: 'BUDGET_LEDGER_CORRUPT',
+    action: 'BUDGET_PAUSE',
+    detail: 'budget ledger is corrupt; refusing spend until a human repairs it',
+  });
+
+/**
+ * Adapt a governor to the call path's enforcer surface. Ledger corruption
+ * is converted to a budget refusal everywhere: `reserve` denies, and the
+ * recording/reading methods throw {@link BudgetRefusalError} — so a
+ * corrupt ledger freezes the task to PAUSED_BUDGET instead of bubbling up
+ * as a generic task failure (read-stall/tombstone).
+ */
+export function createBudgetEnforcer(governor: DaemonBudgetGovernor): DaemonBudgetEnforcer {
+  return {
+    reserve: (taskId, estimate) => {
+      try {
+        return governor.reserve(taskId, estimate);
+      } catch (err) {
+        if (isBudgetLedgerCorruptError(err)) {
+          return {
+            allowed: false,
+            code: 'BUDGET_LEDGER_CORRUPT',
+            action: 'BUDGET_PAUSE',
+            detail: 'budget ledger is corrupt; refusing spend until a human repairs it',
+          };
+        }
+        throw err;
+      }
+    },
+    settle: (taskId, actual) => {
+      try {
+        governor.settle(taskId, actual);
+      } catch (err) {
+        if (isBudgetLedgerCorruptError(err)) throw corruptRefusal();
+        throw err;
+      }
+    },
+    taskUsage: (taskId) => {
+      try {
+        return governor.taskUsage(taskId);
+      } catch (err) {
+        if (isBudgetLedgerCorruptError(err)) throw corruptRefusal();
+        throw err;
+      }
+    },
+    spentTodayUsd: (nowMs) => {
+      try {
+        return governor.windowUsage(nowMs).dayUsd;
+      } catch (err) {
+        if (isBudgetLedgerCorruptError(err)) throw corruptRefusal();
+        throw err;
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Usage recording (planner/executor → ledger)
 // ---------------------------------------------------------------------------
 
@@ -189,6 +310,7 @@ export function createUsageRecorder(
 export function buildDaemonBudgetGate(options: BuildDaemonBudgetGateOptions): {
   gate: BudgetGate;
   governor: DaemonBudgetGovernor;
+  enforcer: DaemonBudgetEnforcer;
   ledger: BudgetLedger;
   ledgerPath: string;
   caps: DaemonBudgetCaps;
@@ -215,5 +337,12 @@ export function buildDaemonBudgetGate(options: BuildDaemonBudgetGateOptions): {
     caps,
     ...(options.now ? { now: options.now } : {}),
   });
-  return { gate: createDaemonBudgetGate(governor, caps), governor, ledger, ledgerPath, caps };
+  return {
+    gate: createDaemonBudgetGate(governor, caps),
+    governor,
+    enforcer: createBudgetEnforcer(governor),
+    ledger,
+    ledgerPath,
+    caps,
+  };
 }
