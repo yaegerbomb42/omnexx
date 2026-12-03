@@ -125,7 +125,11 @@ describe('str_replace miss recovery', () => {
       { path: 'src/f.txt', old_str: longNeedle, new_str: 'nope' },
       ctx,
     );
-    expect(anchoredRows(capped.content).length).toBe(40);
+    // Region is capped at 40 lines; rendering shows head+tail (14 rows) with the
+    // middle elided, keeping the boundary anchors and the range hash for retry.
+    expect(anchoredRows(capped.content).length).toBe(14);
+    expect(capped.content).toMatch(/26 lines elided \(lines 11-36\)/);
+    expect(capped.content).toMatch(/replace_lines can use expected_hash [a-z2-9]{4}/);
   });
 
   it('does not format a miss, and still formats a successful edit', async () => {

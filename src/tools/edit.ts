@@ -6,7 +6,13 @@ import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
-import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import {
+  diagnoseInMemory,
+  preWriteSyntaxCheck,
+  renderAnchoredSnippet,
+  renderEditDigest,
+  type EditSpanInfo,
+} from './post-edit.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -21,7 +27,8 @@ function linesOf(text: string, needle: string): number[] {
 }
 
 export const WRITE_MAX_LINES = 250;
-export const ECHO_SNIPPET_LINES = 10;
+/** Snippet lines shown when the formatter or a fuzzy re-indent changed the landed text. */
+const DIGEST_SNIPPET_LINES = 5;
 
 const editSchema = z.strictObject({ old_str: z.string().min(1), new_str: z.string() });
 
@@ -37,15 +44,93 @@ type OneResult =
       /** Alternate text without automatic re-indentation when fuzzy matching triggered. */
       altText?: string;
       note?: string;
-      focusLine: number;
+      /** 1-based line where the replacement starts in the text it was applied to. */
+      spanStart: number;
+      oldCount: number;
+      newCount: number;
+      reindented?: boolean;
     }
   | { error: string; miss?: true };
 
-/** Compute the 1-based center line of a newly applied replacement snippet. */
-function computeFocusLine(beforeText: string, matchIndex: number, newStr: string): number {
-  const startLine = beforeText.slice(0, matchIndex).split('\n').length;
-  const newSpan = newStr.split('\n').length;
-  return startLine + Math.floor(newSpan / 2);
+/** A span being tracked across sequential edits, in current-text coordinates. */
+interface TrackedSpan extends EditSpanInfo {
+  firstLine: string;
+  reindented?: boolean;
+}
+
+function firstNonEmptyLine(text: string): string {
+  return text.split('\n').find((l) => l.trim() !== '') ?? '';
+}
+
+/**
+ * Record one applied edit into the span list: earlier spans below it shift by its
+ * line delta, spans it replaced are marked overwritten, and its own original-file
+ * span (`was*`) is derived from the deltas of edits that landed above it.
+ */
+function trackSpan(
+  spans: TrackedSpan[],
+  index: number,
+  r: Extract<OneResult, { text: string }>,
+  newStr: string,
+): void {
+  const delta = r.newCount - r.oldCount;
+  let wasStart = r.spanStart;
+  for (const s of spans) {
+    if (s.start + Math.max(s.added, 1) <= r.spanStart) wasStart -= s.added - s.removed;
+  }
+  for (const s of spans) {
+    if (s.overwrittenBy) continue;
+    if (s.start >= r.spanStart + r.oldCount) {
+      s.start += delta;
+      s.end += delta;
+    } else if (s.end >= r.spanStart) {
+      s.overwrittenBy = index;
+    }
+  }
+  spans.push({
+    start: r.spanStart,
+    end: r.spanStart + r.newCount - 1,
+    wasStart,
+    wasEnd: wasStart + r.oldCount - 1,
+    added: r.newCount,
+    removed: r.oldCount,
+    ...(r.note ? { note: r.note } : {}),
+    ...(r.reindented ? { reindented: true } : {}),
+    firstLine: firstNonEmptyLine(newStr),
+  });
+}
+
+/**
+ * After a formatter/autofix pass rewrote the file, re-anchor each span by locating
+ * its first new line near the expected position in the final text.
+ */
+function reanchorSpans(spans: TrackedSpan[], finalText: string): void {
+  const lines = finalText.split('\n');
+  for (const s of spans) {
+    if (s.overwrittenBy || s.added === 0 || s.firstLine.trim() === '') continue;
+    const target = s.firstLine.trim();
+    const lo = Math.max(1, s.start - 20);
+    const hi = Math.min(lines.length, s.start + 20);
+    for (let ln = lo; ln <= hi; ln++) {
+      if ((lines[ln - 1] ?? '').trim() === target) {
+        s.end += ln - s.start;
+        s.start = ln;
+        break;
+      }
+    }
+  }
+}
+
+/** Digest snippet: shown only when landed text differs from what the model sent. */
+function digestSnippet(
+  spans: readonly TrackedSpan[],
+  finalText: string,
+  appliedText: string,
+): string | undefined {
+  const changed = finalText !== appliedText || spans.some((s) => s.reindented);
+  if (!changed) return undefined;
+  const focus = spans.find((s) => !s.overwrittenBy)?.start ?? 1;
+  return renderAnchoredSnippet(finalText, focus, DIGEST_SNIPPET_LINES);
 }
 
 /** One edit: an exact unique match, else a unique whitespace-insensitive one, else an error. */
@@ -58,15 +143,18 @@ function applyOne(
   const n = countOccurrences(text, e.old_str);
   if (n === 1) {
     const matchIdx = text.indexOf(e.old_str);
-    const focusLine = computeFocusLine(text, matchIdx, e.new_str);
-    return { text: text.replace(e.old_str, () => e.new_str), focusLine };
+    return {
+      text: text.replace(e.old_str, () => e.new_str),
+      spanStart: text.slice(0, matchIdx).split('\n').length,
+      oldCount: e.old_str.split('\n').length,
+      newCount: e.new_str.split('\n').length,
+    };
   }
   if (n === 0) {
     const fuzzy = fuzzyReplace(text, e.old_str, e.new_str);
     if (fuzzy.found === 1) {
       const re = fuzzy.reindented ? ', new_str re-indented' : '';
       const note = `edit ${index} matched lines ${fuzzy.start}-${fuzzy.end} ignoring whitespace${re}`;
-      const focusLine = fuzzy.start + Math.floor(e.new_str.split('\n').length / 2);
 
       // Build a verbatim-indent fallback candidate in case auto-reindentation skewed block structure.
       let altText: string | undefined;
@@ -76,7 +164,15 @@ function applyOne(
         const afterLines = lines.slice(fuzzy.end);
         altText = [...beforeLines, e.new_str, ...afterLines].join('\n');
       }
-      return { text: fuzzy.text, ...(altText ? { altText } : {}), note, focusLine };
+      return {
+        text: fuzzy.text,
+        ...(altText ? { altText } : {}),
+        note,
+        spanStart: fuzzy.start,
+        oldCount: fuzzy.end - fuzzy.start + 1,
+        newCount: e.new_str.split('\n').length,
+        ...(fuzzy.reindented ? { reindented: true } : {}),
+      };
     }
     if (fuzzy.found === 0) return { error: missText(index, path, text, e.old_str), miss: true };
     return ambiguous(index, path, `${fuzzy.lines.length} times ignoring whitespace`, fuzzy.lines);
@@ -116,19 +212,17 @@ async function applyEdits(
   }
   const before = text;
   let altCandidate: string | null = null;
-  const notes: string[] = [];
-  let primaryFocusLine = 1;
+  const spans: TrackedSpan[] = [];
 
   for (const [i, e] of edits.entries()) {
     const r = applyOne(text, e, i + 1, path);
     if ('error' in r)
       return r.miss ? { content: r.error, isError: true, miss: true } : fail(r.error);
-    if (i === 0) primaryFocusLine = r.focusLine;
     if (r.altText !== undefined && edits.length === 1) {
       altCandidate = r.altText;
     }
+    trackSpan(spans, i + 1, r, e.new_str);
     text = r.text;
-    if (r.note) notes.push(r.note);
   }
 
   let syntaxCheck = await preWriteSyntaxCheck(ctx, abs, text);
@@ -139,7 +233,8 @@ async function applyEdits(
     if (altCheck.ok) {
       text = altCandidate;
       syntaxCheck = altCheck;
-      notes.push('selected verbatim-indent candidate via AST gate');
+      const span = spans[0];
+      if (span) span.note = `${span.note ? `${span.note}; ` : ''}selected verbatim-indent candidate via AST gate`;
     }
   }
 
@@ -147,7 +242,6 @@ async function applyEdits(
 
   await writeFile(abs, text);
   recordEdit(ctx, abs);
-  const how = notes.length ? `; ${notes.join('; ')}` : '';
   const preflightRes = await runPreflight({
     root: ctx.jail.root,
     file: abs,
@@ -158,12 +252,17 @@ async function applyEdits(
   });
   const tail = preflightRes.tailNote ?? '';
 
-  // Re-read post-formatter disk state so the 20-line anchored echo reflects formatted line numbers.
+  // Re-read post-formatter disk state so reported spans reflect formatted line numbers.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
-  const echo = renderAnchoredSnippet(finalDiskText, primaryFocusLine, ECHO_SNIPPET_LINES);
+  if (finalDiskText !== text) reanchorSpans(spans, finalDiskText);
 
   return ok(
-    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${echo}`,
+    renderEditDigest(
+      `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''})`,
+      spans,
+      tail,
+      digestSnippet(spans, finalDiskText, text),
+    ),
   );
 }
 
@@ -204,8 +303,7 @@ export async function runCandidateTournament(
   interface ScoredCandidate {
     id: string;
     text: string;
-    notes: string[];
-    focusLine: number;
+    spans: TrackedSpan[];
     fuzzyCount: number;
     newDiagCount: number;
     diffSize: number;
@@ -216,8 +314,7 @@ export async function runCandidateTournament(
 
   for (const cand of candidates) {
     let current = before;
-    const notes: string[] = [];
-    let focusLine = 1;
+    const spans: TrackedSpan[] = [];
     let fuzzyCount = 0;
     let failed = false;
 
@@ -228,12 +325,9 @@ export async function runCandidateTournament(
         failed = true;
         break;
       }
-      if (i === 0) focusLine = r.focusLine;
+      trackSpan(spans, i + 1, r, e.new_str);
       current = r.text;
-      if (r.note) {
-        notes.push(r.note);
-        fuzzyCount++;
-      }
+      if (r.note) fuzzyCount++;
     }
     if (failed) continue;
 
@@ -247,8 +341,7 @@ export async function runCandidateTournament(
     survivors.push({
       id: cand.id,
       text: current,
-      notes,
-      focusLine,
+      spans,
       fuzzyCount,
       newDiagCount: diags.length,
       diffSize: Math.abs(current.length - before.length),
@@ -256,10 +349,14 @@ export async function runCandidateTournament(
   }
 
   if (survivors.length === 0) {
+    const shown = errors.slice(0, 2);
+    const rest = errors.slice(2).map((e) => (e.split('\n')[0] ?? '').slice(0, 120));
     return {
       winnerId: 'none',
       output: fail(
-        `All ${candidates.length} edit candidates failed validation:\n${errors.join('\n---\n')}`,
+        `All ${candidates.length} edit candidates failed validation:\n${shown.join('\n---\n')}${
+          rest.length ? `\n… +${rest.length} more:\n${rest.join('\n')}` : ''
+        }`,
       ),
       evaluated: candidates.length,
     };
@@ -283,7 +380,6 @@ export async function runCandidateTournament(
   }
   await writeFile(abs, winner.text);
   recordEdit(ctx, abs);
-  const how = winner.notes.length ? `; ${winner.notes.join('; ')}` : '';
   const preflightRes = await runPreflight({
     root: ctx.jail.root,
     file: abs,
@@ -294,13 +390,18 @@ export async function runCandidateTournament(
   });
   const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
-  const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
+  if (finalDiskText !== winner.text) reanchorSpans(winner.spans, finalDiskText);
 
   return {
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${echo}`,
+      renderEditDigest(
+        `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate)`,
+        winner.spans,
+        tail,
+        digestSnippet(winner.spans, finalDiskText, winner.text),
+      ),
     ),
   };
 }
@@ -444,7 +545,9 @@ export const writeFileTool: Tool<typeof writeSchema> = {
       ctx,
     });
     const tail = preflightRes.tailNote ?? '';
-    return ok(`wrote ${input.path} (${input.content.split('\n').length} lines)${tail}`);
+    return ok(
+      `wrote ${input.path} (${input.content.split('\n').length} lines, ${Buffer.byteLength(input.content, 'utf8')} bytes)${tail}`,
+    );
   },
 };
 

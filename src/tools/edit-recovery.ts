@@ -4,6 +4,10 @@ import { MAX_LINE_CHARS } from './read.js';
 
 /** Shown region is about as long as old_str, never a whole large file. */
 const MAX_SNIPPET_LINES = 40;
+/** Rows actually rendered: head + tail keep the retry anchors; the middle elides. */
+const MAX_SHOWN_ROWS = 15;
+const HEAD_ROWS = 10;
+const TAIL_ROWS = 4;
 
 const normLine = (line: string): string => line.trim().replace(/\s+/g, ' ');
 
@@ -115,10 +119,21 @@ export function missText(index: number, path: string, text: string, oldStr: stri
   const lines = text.split('\n');
   const region = closestRegion(text, oldStr);
   const hash = rangeHash(lines, region.start, region.end);
-  const body = lines
+  const rows = lines
     .slice(region.start - 1, region.end)
-    .map((line, i) => anchoredRow(region.start + i, line))
-    .join('\n');
+    .map((line, i) => anchoredRow(region.start + i, line));
+  let body: string;
+  if (rows.length > MAX_SHOWN_ROWS) {
+    const elidedFrom = region.start + HEAD_ROWS;
+    const elidedTo = region.end - TAIL_ROWS;
+    body = [
+      ...rows.slice(0, HEAD_ROWS),
+      `… ${elidedTo - elidedFrom + 1} lines elided (lines ${elidedFrom}-${elidedTo}); read ${path} lines ${region.start}-${region.end} for the full region`,
+      ...rows.slice(rows.length - TAIL_ROWS),
+    ].join('\n');
+  } else {
+    body = rows.join('\n');
+  }
   return [
     'miss: true',
     `edit ${index}: old_str did not match in ${path}. No changes were written. Closest lines are ${region.start}-${region.end}; replace_lines can use expected_hash ${hash} (the tags shown).`,

@@ -235,7 +235,9 @@ describe('post-edit diagnostics', () => {
       { path: 'src/a.ts', old_str: "'x'", new_str: '2;\nexport const s: string = 3' },
       ctx,
     );
-    expect(r.content).toMatch(/^edited src\/a\.ts \(1 replacement\)\n⚠ line 2: TS2322/);
+    expect(r.content).toMatch(
+      /^edited src\/a\.ts \(1 replacement\): lines 1-2 \(was 1-1\), \+2\/-1\n⚠ line 2: TS2322/,
+    );
   }, 90_000);
 
   it('reports a new Python syntax error when python3 exists', async () => {
