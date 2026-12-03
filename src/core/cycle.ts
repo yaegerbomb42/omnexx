@@ -443,8 +443,8 @@ export async function stepAct(run: Run): Promise<void> {
   const route = await run.router.pick(cycleRoute(task));
   const trajCfg = trajectoryConfigFromEnv(run.deps.env);
   const hasExplicitTraj = Boolean(
-    run.deps.env.OMNEXX_TRAJECTORY_MODE ||
-      run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ||
+    run.deps.env.OMNEXX_TRAJECTORY_MODE ??
+      run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
       run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
   const trajState: TrajectoryState = {

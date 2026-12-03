@@ -78,15 +78,14 @@ export class SandboxSession {
 
     const bridge = spawnPty(bridgeOptions);
     const MAX_SANDBOX_STDOUT_CHARS = 2 * 1024 * 1024;
-    let stdout = '';
-    let truncated = false;
+    const capture = { stdout: '', truncated: false };
     bridge.onData((chunk) => {
-      if (stdout.length < MAX_SANDBOX_STDOUT_CHARS) {
-        const remaining = MAX_SANDBOX_STDOUT_CHARS - stdout.length;
-        stdout += chunk.slice(0, remaining);
-        if (chunk.length > remaining) truncated = true;
+      if (capture.stdout.length < MAX_SANDBOX_STDOUT_CHARS) {
+        const remaining = MAX_SANDBOX_STDOUT_CHARS - capture.stdout.length;
+        capture.stdout += chunk.slice(0, remaining);
+        if (chunk.length > remaining) capture.truncated = true;
       } else {
-        truncated = true;
+        capture.truncated = true;
       }
     });
 
@@ -94,12 +93,12 @@ export class SandboxSession {
     try {
       const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
       const timedOut = !bridge.exited || exitInfo.exitCode === 124;
-      if (truncated) {
-        stdout += '\n[sandbox stdout truncated at 2MB cap]';
+      if (capture.truncated) {
+        capture.stdout += '\n[sandbox stdout truncated at 2MB cap]';
       }
       return {
         exitCode: timedOut ? 124 : (exitInfo.exitCode ?? 0),
-        stdout,
+        stdout: capture.stdout,
         stderr: '',
         timedOut,
         durationMs: Date.now() - started,

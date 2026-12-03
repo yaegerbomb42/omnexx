@@ -8,9 +8,15 @@ export function portOpen(port: number, host = '127.0.0.1'): Promise<boolean> {
       resolve(ok);
     };
     socket.setTimeout(500);
-    socket.once('connect', () => done(true));
-    socket.once('timeout', () => done(false));
-    socket.once('error', () => done(false));
+    socket.once('connect', () => {
+      done(true);
+    });
+    socket.once('timeout', () => {
+      done(false);
+    });
+    socket.once('error', () => {
+      done(false);
+    });
   });
 }
 

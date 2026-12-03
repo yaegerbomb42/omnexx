@@ -176,6 +176,6 @@ export function trajectoryConfigFromEnv(
       DEFAULT_TRAJECTORY_TOGGLES.autonomy,
     ),
   };
-  const microModel = env.OMNEXX_TRAJECTORY_MICRO_MODEL?.trim() || undefined;
+  const microModel = env.OMNEXX_TRAJECTORY_MICRO_MODEL?.trim() ?? '';
   return { toggles, ...(microModel ? { microModel } : {}) };
 }

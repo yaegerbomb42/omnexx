@@ -143,6 +143,7 @@ export class JsonFileBudgetLedger implements BudgetLedger {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw new Error(
         `Fail-closed: unable to read budget ledger ${this.path}: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
       );
     }
     let parsed: unknown;
@@ -151,6 +152,7 @@ export class JsonFileBudgetLedger implements BudgetLedger {
     } catch (err) {
       throw new Error(
         `Fail-closed: budget ledger ${this.path} contains corrupt JSON: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
       );
     }
     if (!Array.isArray(parsed)) {

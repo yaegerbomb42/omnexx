@@ -542,11 +542,20 @@ function pruneReadCacheToSurviving(
   for (const m of messages) {
     for (const b of m.content) {
       if (b.type === 'tool_use' && b.name === 'read' && intactIds.has(b.id)) {
-        const inp = b.input as { path?: unknown; files?: readonly { path?: unknown }[] };
-        if (typeof inp?.path === 'string') survivingPaths.add(inp.path);
-        if (Array.isArray(inp?.files)) {
-          for (const f of inp.files) {
-            if (typeof f?.path === 'string') survivingPaths.add(f.path);
+        const inp =
+          typeof b.input === 'object' && b.input !== null
+            ? (b.input as Record<string, unknown>)
+            : undefined;
+        if (inp && typeof inp.path === 'string') survivingPaths.add(inp.path);
+        if (inp && Array.isArray(inp.files)) {
+          for (const item of inp.files) {
+            if (
+              typeof item === 'object' &&
+              item !== null &&
+              typeof (item as { path?: unknown }).path === 'string'
+            ) {
+              survivingPaths.add((item as { path: string }).path);
+            }
           }
         }
       }
@@ -1191,7 +1200,7 @@ export async function runAgentLoop(
     const branchState = { riskyToolFailed: false };
     const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
       // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
-      if (deps.loadedToolsState && deps.loadedToolsState.toolToGroup.has(call.name)) {
+      if (deps.loadedToolsState?.toolToGroup.has(call.name)) {
         const loadedGroup = autoLoadToolGroup(deps.loadedToolsState, call.name);
         if (loadedGroup) {
           deps.events.emit('tool.autoload', { tool: call.name, group: loadedGroup });
