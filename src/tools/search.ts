@@ -6,7 +6,10 @@ import { z } from 'zod';
 import { OmnexxError } from '../errors.js';
 import { globToRegExp } from '../security/glob.js';
 import { isSecretPath } from '../security/paths.js';
+import { collapseSignature } from '../core/repomap/signature.js';
 import { formatHits, LIST_MAX, matchCounts } from './search-format.js';
+import { packSearchResults, type PackedSymbol } from './search-pack.js';
+import { extractSymbols } from './outline.js';
 import { fail, ok, type Tool } from './types.js';
 
 export const MAX_HITS = 100;
@@ -28,6 +31,7 @@ const schema = z.strictObject({
     .describe('Regular expression (ripgrep syntax); empty lists the files instead'),
   glob: z.string().optional().describe('File glob, e.g. "src/**/*.ts"'),
   path: z.string().optional().describe('Directory to search'),
+  full: z.boolean().optional().describe('Legacy listing instead of symbol packing'),
 });
 
 /**
@@ -163,9 +167,46 @@ async function viaJs(
   return out;
 }
 
+/** Files larger than this are never symbol-extracted for packing. */
+const MAX_SYMBOL_BYTES = 1_000_000;
+/** Process-lifetime symbol cache cap; validated by mtime+size, FIFO eviction. */
+const SYMBOL_CACHE_MAX = 200;
+const symbolCache = new Map<
+  string,
+  { mtimeMs: number; size: number; symbols: PackedSymbol[] }
+>();
+
+/**
+ * Enclosing-symbol source for the packer: heuristic extraction (outline rules, ~5µs/line)
+ * with signatures pre-collapsed, cached per file. The packer bounds how many files it asks
+ * about, so a wide search never parses the whole tree.
+ */
+async function symbolsForFile(abs: string): Promise<PackedSymbol[] | undefined> {
+  const st = await stat(abs).catch(() => undefined);
+  if (!st?.isFile() || st.size > MAX_SYMBOL_BYTES) return undefined;
+  const hit = symbolCache.get(abs);
+  if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.symbols;
+  const text = await readFile(abs, 'utf8').catch(() => undefined);
+  if (text === undefined || text.includes('\0')) return undefined;
+  const lines = text.split('\n');
+  const symbols = extractSymbols(text).map((s) => ({
+    name: s.name,
+    kind: s.kind,
+    line: s.line,
+    ...(s.endLine !== undefined ? { endLine: s.endLine } : {}),
+    signature: collapseSignature(lines, s.line, 120),
+  }));
+  if (symbolCache.size >= SYMBOL_CACHE_MAX) {
+    const oldest = symbolCache.keys().next().value;
+    if (oldest !== undefined) symbolCache.delete(oldest);
+  }
+  symbolCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, symbols });
+  return symbols;
+}
+
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep) over file contents, grouped by file; over ${LIST_MAX} files gives counts. Scope it with path and glob.`,
+  description: `Regex search (ripgrep) over file contents, grouped by enclosing symbol; full:true for the legacy listing. Scope with path and glob.`,
   schema,
   readOnly: true,
   concurrent: true,
@@ -226,7 +267,17 @@ export const searchTool: Tool<typeof schema> = {
         capped.length && total <= LIST_MAX
           ? `\n(${capped.slice(0, 5).join(', ')} ${capped.length === 1 ? 'has' : 'have'} more than ${String(PER_FILE)} matches; search one with path set to it to see them all)`
           : '';
-      return ok(literalNote + ctx.redactor.text(formatHits(lines)) + perFile);
+      const formatted = input.full
+        ? formatHits(lines)
+        : await packSearchResults(lines, {
+            pattern,
+            symbolsFor: (file) => {
+              const abs = resolve(join(dir, file));
+              // rg ran under `dir`, so results cannot escape it; refuse anything that would.
+              return abs.startsWith(resolve(dir)) ? symbolsForFile(abs) : Promise.resolve(undefined);
+            },
+          });
+      return ok(literalNote + ctx.redactor.text(formatted) + perFile);
     } catch (err) {
       return fail(`search failed: ${(err as Error).message}`);
     }
