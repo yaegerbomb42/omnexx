@@ -12,6 +12,8 @@ import {
   renderFound,
   renderResult,
   renderSlice,
+  symbolRefFiles,
+  symbolShownTargets,
 } from '../../../src/tools/read-symbol.js';
 import type { SourceBlock, SymbolFound } from '../../../src/tools/symbol-types.js';
 import { searchTool } from '../../../src/tools/search.js';
@@ -486,5 +488,93 @@ describe('read_symbol batch (symbols)', () => {
     expect(batch.length).toBeLessThanOrEqual(MAX_CHARS);
     expect(batch).toContain('=== fn0 ===');
     expect(batch).toMatch(/omitted for budget|not shown/);
+  });
+});
+
+describe('symbolShownTargets / symbolRefFiles (prune coverage)', () => {
+  const found = (depth: 0 | 1): string =>
+    renderFound(
+      {
+        kind: 'found',
+        engine: 'heuristic',
+        def: {
+          file: 'src/price.ts',
+          start: 7,
+          end: 11,
+          lines: [
+            'export function orderTotal(order: Order): Total {',
+            '  let cents = 0;',
+            '  return { cents };',
+            '}',
+            '',
+          ],
+        },
+        types: [
+          {
+            file: 'src/types.ts',
+            start: 1,
+            end: 3,
+            lines: ['export interface Order {', '  id: string;', '}'],
+          },
+        ],
+        callers: [{ file: 'src/checkout.ts', line: 4, text: 'const t = orderTotal(order);' }],
+        callees: [{ file: 'src/price.ts', line: 3, text: 'lineCents(item)' }],
+        callerTotal: 1,
+        calleeTotal: 1,
+        calleeBodies: [],
+        callSites: [],
+        callSiteTotal: 0,
+        unresolved: [],
+        unresolvedTotal: 0,
+      },
+      depth,
+    );
+
+  it('registers the definition and type blocks with their shown ranges', () => {
+    expect(symbolShownTargets(found(0))).toEqual([
+      { path: 'src/price.ts', start: 7, end: 11 },
+      { path: 'src/types.ts', start: 1, end: 3 },
+    ]);
+    expect(symbolRefFiles(found(0))).toEqual([]);
+  });
+
+  it('registers caller/callee files as refs, not byte coverage', () => {
+    expect(symbolRefFiles(found(1)).sort()).toEqual(['src/checkout.ts', 'src/price.ts']);
+    expect(symbolShownTargets(found(1))).toEqual(symbolShownTargets(found(0)));
+  });
+
+  it('a capped block claims only the rows on display', () => {
+    const lines = Array.from({ length: 2_000 }, (_, i) => `  const v${String(i)} = ${String(i)};`);
+    const out = renderFound(
+      {
+        kind: 'found',
+        engine: 'heuristic',
+        def: { file: 'src/big.ts', start: 1, end: 2_000, lines },
+        types: [],
+        callers: [],
+        callees: [],
+        callerTotal: 0,
+        calleeTotal: 0,
+        calleeBodies: [],
+        callSites: [],
+        callSiteTotal: 0,
+        unresolved: [],
+        unresolvedTotal: 0,
+      },
+      0,
+    );
+    const [t] = symbolShownTargets(out);
+    expect(t?.path).toBe('src/big.ts');
+    expect(t?.start).toBe(1);
+    expect(t?.end).toBeLessThan(2_000);
+    // The claimed end is the last numbered row rendered.
+    expect(out).toContain(`${String(t?.end).padStart(5)} `);
+    expect(out).toContain(`… lines ${String((t?.end ?? 0) + 1)}-2000 not shown`);
+  });
+
+  it('ambiguous and missing results show no byte blocks', () => {
+    expect(symbolShownTargets('2 definitions named helper; call again with path set to one:\n  src/a.ts:3  function helper() {}')).toEqual([]);
+    expect(symbolShownTargets('no definition of nope.')).toEqual([]);
+    expect(symbolRefFiles('no definition of nope.')).toEqual([]);
   });
 });

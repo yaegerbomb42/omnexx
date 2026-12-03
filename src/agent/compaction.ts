@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import type { ContentBlock, Message } from '../providers/types.js';
 import { enforceBudget } from './budget-guard.js';
-import { pruneRules } from './prune-rules.js';
+import { EDIT_TOOLS, READ_TOOLS, SEARCH_TOOLS, pruneRules } from './prune-rules.js';
+import { readTargets, type ReadTarget } from '../tools/read.js';
+import { symbolRefFiles, symbolShownTargets } from '../tools/read-symbol.js';
 import {
   WORKING_STATE_HEADER,
   analysisIn,
@@ -229,21 +231,13 @@ interface CallInfo {
 }
 
 const field = (input: Record<string, unknown>, k: string): unknown => input[k];
-const lineOf = (input: Record<string, unknown>, k: string): number | undefined => {
-  const v = field(input, k);
-  return typeof v === 'number' ? v : undefined;
-};
 
-/** Does a later read cover an earlier one: same file, and the whole file or a wider range. */
-function covers(later: Record<string, unknown>, earlier: Record<string, unknown>): boolean {
-  if (field(later, 'path') !== field(earlier, 'path')) return false;
-  const ls = lineOf(later, 'start');
-  const le = lineOf(later, 'end');
-  if (ls === undefined && le === undefined) return true;
-  const es = lineOf(earlier, 'start');
-  const ee = lineOf(earlier, 'end');
-  if (es === undefined || ee === undefined) return false;
-  return (ls ?? 1) <= es && le !== undefined && le >= ee;
+/** Does a later read target cover an earlier one: same file, and the whole file or a wider range. */
+function targetCovers(later: ReadTarget, earlier: ReadTarget): boolean {
+  if (later.path !== earlier.path) return false;
+  if (later.start === undefined && later.end === undefined) return true;
+  if (earlier.start === undefined || earlier.end === undefined) return false;
+  return (later.start ?? 1) <= earlier.start && later.end !== undefined && later.end >= earlier.end;
 }
 
 /** Are two grep/glob inputs identical (every field, key order ignored)? */
@@ -258,27 +252,21 @@ function sameSearchInput(a: Record<string, unknown>, b: Record<string, unknown>)
 }
 
 /**
- * Does a later edit/write_file invalidate an earlier read, and is there a later read that
- * restores the file's contents? A read becomes stale when a later edit/write_file of the same
- * path is followed by a later read of that path (any range), but keep it if no later read exists.
+ * Does a later edit invalidate an earlier read of `path`, and is there a later read that
+ * restores the file's contents? A read becomes stale when a later edit of the same path is
+ * followed by a later read of that path (any range), but keep it if no later read exists.
+ * A later read_symbol counts only for the files its result actually shows.
  */
-const MUTATING_FILE_TOOLS = new Set([
-  'edit',
-  'str_replace',
-  'multi_edit',
-  'replace_lines',
-  'write_file',
-]);
-
-function readSupersededByEditThenRead(
-  path: unknown,
-  later: readonly { call: CallInfo }[],
-): boolean {
-  if (path === undefined) return false;
+function readSupersededByEditThenRead(path: string, later: readonly OrderEntry[]): boolean {
   let sawEdit = false;
-  for (const { call: c } of later) {
-    if (MUTATING_FILE_TOOLS.has(c.name) && field(c.input, 'path') === path) sawEdit = true;
-    else if (sawEdit && c.name === 'read' && field(c.input, 'path') === path) return true;
+  for (const l of later) {
+    if (EDIT_TOOLS.has(l.call.name) && field(l.call.input, 'path') === path) sawEdit = true;
+    else if (
+      sawEdit &&
+      READ_TOOLS.has(l.call.name) &&
+      l.shownTargets.some((t) => t.path === path)
+    )
+      return true;
   }
   return false;
 }
@@ -295,6 +283,14 @@ interface OrderEntry {
   isError: boolean;
   size: number;
   done: boolean;
+  /**
+   * Coverage this result claims: a plain read's input targets (unchanged semantics), or a
+   * read_symbol's shown blocks — its input names a symbol, so only the result says which
+   * ranges it covers. Empty for non-reads.
+   */
+  shownTargets: readonly ReadTarget[];
+  /** A read_symbol result carrying caller/callee refs; plain reads never replace those. */
+  hasRefs: boolean;
 }
 
 /**
@@ -331,6 +327,13 @@ function collectOrder(messages: readonly Message[], calls: Map<string, CallInfo>
         isError: b.isError === true,
         size: b.content.length,
         done: b.content.startsWith(SUPERSEDED_PREFIX) || b.content.startsWith(CLEARED_PREFIX),
+        shownTargets:
+          call.name === 'read'
+            ? readTargets(call.input)
+            : call.name === 'read_symbol'
+              ? symbolShownTargets(b.content)
+              : [],
+        hasRefs: call.name === 'read_symbol' && symbolRefFiles(b.content).length > 0,
       });
     });
   });
@@ -338,11 +341,29 @@ function collectOrder(messages: readonly Message[], calls: Map<string, CallInfo>
 }
 
 function readReason(r: OrderEntry, later: readonly OrderEntry[]): string | undefined {
-  if (later.some((l) => l.call.name === 'read' && covers(l.call.input, r.call.input)))
-    return `${String(field(r.call.input, 'path'))} was read again later`;
-  if (readSupersededByEditThenRead(field(r.call.input, 'path'), later))
-    return `${String(field(r.call.input, 'path'))} was edited and read again later`;
-  return undefined;
+  // A read_symbol with caller/callee refs is never superseded here: covering reads replace
+  // its bytes, not the cross-file caller information. Staleness (pruneRules) still applies
+  // once every file it shows or names was edited.
+  if (r.hasRefs) return undefined;
+  const targets = r.shownTargets;
+  if (!targets.length) return undefined;
+  const laterTargets = later.flatMap((l) =>
+    READ_TOOLS.has(l.call.name) ? l.shownTargets : [],
+  );
+  // A batched read is superseded only when every file it shows was read again later (covering
+  // range) or edited and read again; one uncovered file keeps the whole result.
+  const kinds = targets.map((t) =>
+    laterTargets.some((lt) => targetCovers(lt, t))
+      ? 'read'
+      : readSupersededByEditThenRead(t.path, later)
+        ? 'edited'
+        : undefined,
+  );
+  if (kinds.some((k) => k === undefined)) return undefined;
+  const paths = targets.map((t) => t.path).join(', ');
+  return kinds.every((k) => k === 'edited')
+    ? `${paths} was edited and read again later`
+    : `${paths} was read again later`;
 }
 
 function bashReason(r: OrderEntry, later: readonly OrderEntry[]): string | undefined {
@@ -366,10 +387,8 @@ function searchReason(r: OrderEntry, later: readonly OrderEntry[]): string | und
     : undefined;
 }
 
-const SEARCH_TOOLS = new Set(['search', 'outline', 'list', 'grep', 'glob']);
-
 function supersededReason(r: OrderEntry, later: readonly OrderEntry[]): string | undefined {
-  if (r.call.name === 'read') return readReason(r, later);
+  if (READ_TOOLS.has(r.call.name)) return readReason(r, later);
   if (r.call.name === 'bash') return bashReason(r, later);
   if (SEARCH_TOOLS.has(r.call.name)) return searchReason(r, later);
   return undefined;
