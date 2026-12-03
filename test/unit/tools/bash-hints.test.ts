@@ -57,8 +57,16 @@ describe('list', () => {
     await writeFile(join(root, 'node_modules/x/i.js'), '');
     await writeFile(join(root, '.env'), 'K=1');
     const out = await listTree(root, root, 3);
-    expect(out.split('\n')).toEqual(['src/', 'src/pages/', 'src/pages/home.tsx']);
-    expect(await listTree(root, root, 1)).toBe('src/');
+    expect(out).toContain('1 files in 2 dirs (depth 3)');
+    expect(out).toContain('src/ (1 files)');
+    expect(out).toContain('pages/ (1 files)');
+    expect(out).toContain('home.tsx 0L');
+    expect(out).toContain('node_modules/ (1 files, 0B) collapsed');
+    expect(out).not.toContain('.env');
+    expect(await listTree(root, root, 1)).toContain('src/ (1 entries, depth limit)');
+    const flat = await listTree(root, root, 3, { full: true });
+    expect(flat.split('\n')).toEqual(['src/', 'src/pages/', 'src/pages/home.tsx']);
+    expect(await listTree(root, root, 1, { full: true })).toBe('src/');
   });
 });
 
