@@ -1,7 +1,6 @@
 import type { KernelObserveSnapshot } from '../runtime/kernel/observe.js';
 import { join } from 'node:path';
 import { resolvePaths } from '../core/paths.js';
-import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { describeError } from '../errors.js';
 import type { Telemetry } from '../telemetry/aggregate.js';
@@ -80,30 +79,7 @@ export interface ChatState {
   waiting: { startedAt: number; estimateMs: number | null } | null;
   /** "est. ~3 min, ~40k tokens, ~$0.02" before work, "~2 min left" during it, or null. */
   estimate: string | null;
-  /** The latest browser frame's number and page; the image comes as a `browserFrame` message. */
-  browser: { seq: number; url: string; action: string; at: number } | null;
-  /** Latest frontend diagnostics counts; the full lists come as a `browserDiagnostics` message. */
-  browserDiagnostics: {
-    seq: number;
-    at: number;
-    summary: string;
-    errors: number;
-    warnings: number;
-    failedRequests: number;
-  } | null;
-  /** Latest visual comparison; the diff image comes as a `browserVisual` message. */
-  browserVisual: {
-    seq: number;
-    at: number;
-    name: string;
-    pass: boolean;
-    changedRatio: number;
-    dimensionsMatch: boolean;
-  } | null;
 }
-
-/** Frames larger than this are skipped rather than pushed through the pipe. */
-const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 const MODES = new Set<Mode>(['chat', 'plan', 'run']);
 /** Coalesce bursts of changes (a streaming reply fires one per token) into one state line. */
@@ -159,47 +135,6 @@ export async function serveChat(
   });
 
   let sentUpTo = -1;
-  let sentFrame = 0;
-  let sentDiagnostics = 0;
-  let sentVisual = 0;
-  /** Send the browser's latest screenshot once per new frame. */
-  const sendFrame = async (): Promise<void> => {
-    const f = session.browserFrame;
-    if (!f || f.seq === sentFrame) return;
-    sentFrame = f.seq;
-    const data = await readFile(f.path).catch(() => undefined);
-    if (!data || data.length > MAX_FRAME_BYTES) return;
-    write({
-      type: 'browserFrame',
-      seq: f.seq,
-      mime: f.mime,
-      url: f.url,
-      action: f.action,
-      data: data.toString('base64'),
-    });
-  };
-  /** Send the full console/network report once per new diagnostics event. */
-  const sendDiagnostics = (): void => {
-    const d = session.browserDiagnostics;
-    if (!d || d.seq === sentDiagnostics) return;
-    sentDiagnostics = d.seq;
-    write({ type: 'browserDiagnostics', ...d });
-  };
-  /** Send the visual comparison (diff image when there is one) once per result. */
-  const sendVisual = async (): Promise<void> => {
-    const v = session.browserVisual;
-    if (!v || v.seq === sentVisual) return;
-    sentVisual = v.seq;
-    const file = v.diff ?? v.current;
-    const data = await readFile(file).catch(() => undefined);
-    write({
-      type: 'browserVisual',
-      ...v,
-      ...(data && data.length <= MAX_FRAME_BYTES
-        ? { mime: 'image/png', data: data.toString('base64') }
-        : {}),
-    });
-  };
   /** The last entry before the latest new chat; a reloaded panel starts after it. */
   let clearedAt = -1;
   let timer: NodeJS.Timeout | undefined;
@@ -240,39 +175,8 @@ export async function serveChat(
       helpers: session.helpers,
       waiting: session.waiting,
       estimate: session.estimate,
-      browser: session.browserFrame
-        ? {
-            seq: session.browserFrame.seq,
-            url: session.browserFrame.url,
-            action: session.browserFrame.action,
-            at: session.browserFrame.at,
-          }
-        : null,
-      browserDiagnostics: session.browserDiagnostics
-        ? {
-            seq: session.browserDiagnostics.seq,
-            at: session.browserDiagnostics.at,
-            summary: session.browserDiagnostics.summary,
-            errors: session.browserDiagnostics.errors,
-            warnings: session.browserDiagnostics.warnings,
-            failedRequests: session.browserDiagnostics.failedRequests,
-          }
-        : null,
-      browserVisual: session.browserVisual
-        ? {
-            seq: session.browserVisual.seq,
-            at: session.browserVisual.at,
-            name: session.browserVisual.name,
-            pass: session.browserVisual.pass,
-            changedRatio: session.browserVisual.changedRatio,
-            dimensionsMatch: session.browserVisual.dimensionsMatch,
-          }
-        : null,
     };
     write(state);
-    void sendFrame().catch(() => undefined);
-    sendDiagnostics();
-    void sendVisual().catch(() => undefined);
   };
   const schedule = (): void => {
     timer ??= setTimeout(emit, EMIT_EVERY_MS);
@@ -292,10 +196,6 @@ export async function serveChat(
   const sendSettings = async (): Promise<void> => {
     const { providerSettings } = await import('./chat-settings.js');
     write({ type: 'settings', ...(await providerSettings(io)) });
-  };
-  const sendBrowser = async (): Promise<void> => {
-    const { browserSettings } = await import('./chat-settings.js');
-    write({ type: 'browser', ...(await browserSettings(io)) });
   };
   const sendContextFiles = async (): Promise<void> => {
     const { contextFiles } = await import('./chat-context.js');
@@ -516,17 +416,6 @@ export async function serveChat(
           }),
         );
         return;
-      case 'browser':
-        run(sendBrowser());
-        return;
-      case 'setBrowser':
-        run(
-          import('./chat-settings.js').then(async ({ setBrowserSettings }) => {
-            await setBrowserSettings(io, c);
-            await sendBrowser();
-          }),
-        );
-        return;
       case 'roles':
         run(sendRoles());
         return;
@@ -609,7 +498,6 @@ export async function serveChat(
       case 'sync':
         // A reloaded panel: start it over with the conversation since the last new chat.
         sentUpTo = clearedAt;
-        sentFrame = 0;
         write({ type: 'ready', version: opts.version });
         emit();
         return;

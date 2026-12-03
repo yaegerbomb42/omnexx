@@ -7,7 +7,6 @@ import {
   runPlanner,
 } from '../agent/planner.js';
 import { openPullRequest } from '../git/pr.js';
-import { closeSession } from '../tools/extra/browser.js';
 import { saveToRepoMemory } from './repo-memory.js';
 import { FactRecorder } from './fact-recorder.js';
 import { renderCodemap, withoutVendored, type Codemap } from '../agent/codemap.js';
@@ -1248,15 +1247,12 @@ export async function supervise(
         run.state.statusReason = (err as Error).message;
         await run.save();
         run.events.emit('run.error', { error: (err as Error).message });
-        await closeSession(runId).catch(() => undefined);
         await rememberForRepo(run, facts);
         await sandbox?.stop();
         await releaseLock(run.store.dir, pid);
         throw err;
       }
     }
-    // No browser outlives its run (a cycle that threw may have skipped its own cleanup).
-    await closeSession(runId).catch(() => undefined);
     // Nothing else a run spawned outlives it either: shells (and servers backgrounded
     // inside them), dev servers, background tasks and daemons.
     await shutdownRunChildren(deps.paths, runId);

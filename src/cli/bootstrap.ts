@@ -3,7 +3,6 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { PROJECT_CONFIG } from '../config/load.js';
 import { git } from '../git/git.js';
-import { detectBrowserBackend } from '../tools/extra/browser/detector.js';
 import { renderProjectToml, type DetectedGate, type Detection } from './detect.js';
 
 /** Files an empty folder may already hold without counting as a project. */
@@ -122,15 +121,12 @@ current; every chapter follows them.
 
 export async function bootstrapEmptyProject(
   dir: string,
-  opts: { browser?: boolean; writing?: boolean } = {},
+  opts: { writing?: boolean } = {},
 ): Promise<string[]> {
   if (opts.writing) return bootstrapWritingProject(dir);
   if (!(await isEmptyProject(dir)))
     throw new Error('Refusing to bootstrap a folder that already has files');
-  const browser = opts.browser ?? (await detectBrowserBackend()).backend !== null;
-  const detection = browser
-    ? { ...STARTER_DETECTION, gates: [...STARTER_DETECTION.gates, PAGE_GATE] }
-    : STARTER_DETECTION;
+  const detection = STARTER_DETECTION;
   const head = await git(dir, ['rev-parse', '--git-dir'], { allowFailure: true });
   if (head.exitCode !== 0) await git(dir, ['init', '-q']);
   const files: Record<string, string> = {

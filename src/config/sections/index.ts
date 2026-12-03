@@ -9,7 +9,6 @@ export { agent } from './agent.js';
 export { agents } from './agents.js';
 export { autonomous } from './autonomous.js';
 export { beyond } from './beyond.js';
-export { browser } from './browser.js';
 export { execution } from './execution.js';
 export { hooks } from './hooks.js';
 export { kernel } from './kernel.js';

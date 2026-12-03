@@ -64,7 +64,6 @@ import { getNode, planCounts, type PlanNode } from './plan.js';
 import { foldPrompt } from './fold-prompt.js';
 import { MemoryHarness } from './memory/index.js';
 import { RunningContext } from './running-context.js';
-import { closeSession } from '../tools/extra/browser.js';
 import { subagentRunner } from '../agent/subagent.js';
 import type { PendingVerdict } from './run-store.js';
 import type { Run } from './run.js';
@@ -678,8 +677,6 @@ export async function stepAct(run: Run): Promise<void> {
         runChecks: () => runChecks(run, task, `${run.state.cycle}-loop`),
       })
     : await runAgentLoop(ctx, deps(route.chain));
-  // The browser (and the page it holds) lives for one cycle; the next starts fresh.
-  await closeSession(run.state.runId).catch(() => undefined);
   if (result.end === 'max_usd') run.state.budgetExhausted = true;
   if (result.end === 'providers_unavailable')
     run.state.providersUnavailable = result.detail ?? 'no model could take a call';

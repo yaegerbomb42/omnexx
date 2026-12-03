@@ -20,8 +20,6 @@ export const TOOL_GROUPS: Record<string, string[]> = {
   shell: ['bash', 'read_log'],
   /** Web tools */
   web: ['web_fetch', 'web_search'],
-  /** Browser tools */
-  browser: ['browser'],
   /** Memory/notes tools */
   memory: ['remember', 'recall', 'context', 'running_context', 'query_artifact', 'repl_projection'],
   /** Task/agent tools */
@@ -35,7 +33,6 @@ export const GROUP_PURPOSES: Record<string, string> = {
   fs: 'read and edit files',
   shell: 'run commands, read logs',
   web: 'fetch pages, web search',
-  browser: 'drive a headless browser',
   memory: 'notes, recall, artifacts',
   task: 'subtasks and todo list',
 };
@@ -90,7 +87,7 @@ export function groupIndexLine(group: string, allTools: readonly Tool[]): string
  * Build the compact tool index for lazy mode.
  */
 export function buildToolIndex(allTools: readonly Tool[]): string {
-  const coreGroups = ['fs', 'shell', 'web', 'browser', 'memory', 'task'];
+  const coreGroups = ['fs', 'shell', 'web', 'memory', 'task'];
   const lines: string[] = [];
   for (const group of coreGroups) {
     const line = groupIndexLine(group, allTools);
