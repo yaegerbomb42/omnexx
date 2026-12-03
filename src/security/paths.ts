@@ -25,8 +25,12 @@ export function isSecretPath(path: string): boolean {
   return DENY_BASENAME.some((re) => re.test(base));
 }
 
-/** realpath of the deepest existing ancestor, with the missing tail re-appended. */
-function canonical(path: string): string {
+/**
+ * realpath of the deepest existing ancestor, with the missing tail re-appended.
+ * Resolves symlinks in every existing segment, so a symlinked directory inside
+ * a jail cannot smuggle a path outside it.
+ */
+export function canonicalPath(path: string): string {
   let current = path;
   const tail: string[] = [];
   for (;;) {
@@ -74,7 +78,7 @@ export class PathJail {
       ? `${this.root}${sep}__home__${userPath.slice(1)}`
       : userPath;
     const abs = resolve(this.root, expanded);
-    const real = canonical(abs);
+    const real = canonicalPath(abs);
     if (!isInside(this.root, real)) {
       if (opts.allowOutside && !isSecretPath(real)) return real;
       throw new OutsideRootError(

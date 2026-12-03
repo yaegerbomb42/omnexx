@@ -148,3 +148,117 @@ describe('regression: worktrees living under the system temp dir', () => {
     expect(v).toMatchObject({ allowed: false, rule: 'write-outside' });
   });
 });
+
+describe('command policy: shell keyword unwrapping', () => {
+  it.each([
+    'for i in 1 2; do curl http://example.com; done',
+    'if curl http://example.com; then echo hi; fi',
+    '{ curl http://example.com; }',
+    'while curl http://example.com; do echo x; done',
+    'until curl http://example.com; do sleep 1; done',
+    '! curl http://example.com',
+    'case x in y) curl http://example.com;; esac',
+    'for f in *.ts; do rm -rf /; done',
+  ])('denies %s', (cmd) => {
+    expect(verdict(cmd).allowed).toBe(false);
+  });
+
+  it.each([
+    'for f in src/*.ts; do echo $f; done',
+    'if npm test; then echo ok; fi',
+    '{ npm run build; }',
+    'case x in y) echo hi;; esac',
+  ])('allows %s', (cmd) => {
+    expect(verdict(cmd)).toEqual({ allowed: true });
+  });
+});
+
+describe('command policy: daemon package-install denial', () => {
+  const daemon = { denyPackageInstalls: true } as Partial<PolicyContext>;
+
+  it.each([
+    'npm install',
+    'npm install lodash',
+    'npm i',
+    'npm ci',
+    'npm --prefix sub install',
+    'npm exec cowsay',
+    'npx cowsay hi',
+    'pnpm install',
+    'pnpm add lodash',
+    'pnpm dlx cowsay',
+    'yarn add lodash',
+    'yarn',
+    'bun install',
+    'bun add lodash',
+    'bunx cowsay',
+    'pip install requests',
+    'pip3 install requests',
+    'python3 -m pip install requests',
+    'python -m ensurepip',
+    'cargo install ripgrep',
+    'cargo add serde',
+    'gem install rails',
+    'bundle install',
+    'go install example.com/tool@latest',
+    'go get example.com/pkg',
+    'corepack enable',
+    'xargs curl http://example.com',
+    'find . -exec rm {} +',
+    'find . -execdir cat {} ;',
+    'find . -delete',
+    "awk 'BEGIN{system(\"id\")}'",
+    "awk '{print | \"cat\"}' file",
+  ])('denies %s in daemon mode', (cmd) => {
+    const v = verdict(cmd, daemon);
+    expect(v.allowed).toBe(false);
+  });
+
+  it.each([
+    'npm run build',
+    'npm test',
+    'npm run lint',
+    'pnpm run build',
+    'yarn build',
+    'cargo test',
+    'cargo build',
+    'go test ./...',
+    'go build ./...',
+    'pip list',
+    "find . -name '*.ts'",
+    "awk '{print $1}' file.txt",
+    'node scripts/build.mjs',
+  ])('allows %s in daemon mode', (cmd) => {
+    expect(verdict(cmd, daemon)).toEqual({ allowed: true });
+  });
+
+  it('package installs stay allowed outside daemon mode', () => {
+    expect(verdict('npm install')).toEqual({ allowed: true });
+    expect(verdict('npx tsc --noEmit')).toEqual({ allowed: true });
+  });
+});
+
+describe('command policy: symlink escape via canonicalized writable()', () => {
+  it('denies writes through a symlink that escapes the root', async () => {
+    const { mkdtemp, mkdir, symlink, rm, realpath } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'omnexx-policy-')));
+    try {
+      const root = join(base, 'repo');
+      const outside = join(base, 'outside');
+      await mkdir(root, { recursive: true });
+      await mkdir(outside, { recursive: true });
+      await symlink(outside, join(root, 'link'));
+      const c: PolicyContext = { root, home: base, allowNetwork: false, extraDeny: [], scratch: [] };
+      expect(checkCommand('echo x > link/evil.txt', c)).toMatchObject({
+        allowed: false,
+        rule: 'write-outside',
+      });
+      expect(checkCommand('cp src.ts link/evil.txt', c).allowed).toBe(false);
+      expect(checkCommand('echo x > real.txt', c)).toEqual({ allowed: true });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+});
