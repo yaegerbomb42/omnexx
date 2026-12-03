@@ -68,11 +68,35 @@ const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_KERNEL_REGISTRY', ['kernel', 'registry'], 'boolean'],
   ['OMNEXX_KERNEL_LOCAL_DISCOVERY', ['kernel', 'local_discovery'], 'boolean'],
   ['OMNEXX_KERNEL_PUBLIC_SKILLS', ['kernel', 'public_skills'], 'boolean'],
-  ['OMNEXX_SYSTEM_ONE', ['system_one', 'enabled'], 'boolean'],
-  ['OMNEXX_SYSTEM_ONE_BACKEND', ['system_one', 'backend'], 'string'],
-  ['OMNEXX_SYSTEM_ONE_MODEL', ['system_one', 'model'], 'string'],
-  ['OMNEXX_SYSTEM_ONE_BASE_URL', ['system_one', 'base_url'], 'string'],
 ];
+
+/** Top-level config sections removed in P0/P1 prunes; silently ignored so existing configs keep loading. */
+const REMOVED_LEGACY_SECTIONS: ReadonlySet<string> = new Set([
+  'judge',
+  'browser',
+  'system_one',
+  'darwin',
+  'notify',
+  'trigger',
+  'workers',
+  'swarm',
+  'ogts',
+  'fsm',
+  'email',
+]);
+
+function stripLegacySections(merged: Plain): Plain {
+  let changed = false;
+  const out: Plain = {};
+  for (const [key, value] of Object.entries(merged)) {
+    if (REMOVED_LEGACY_SECTIONS.has(key)) {
+      changed = true;
+      continue;
+    }
+    out[key] = value;
+  }
+  return changed ? out : merged;
+}
 
 export const ENV_VARS = ENV_MAP.map(([name]) => name);
 
@@ -296,7 +320,7 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
     all = [...all, { source: `execution mode preset (${mode})`, data: applyExecutionMode(mode) }];
   }
 
-  const merged = mergeLayers(all);
+  const merged = stripLegacySections(mergeLayers(all));
   const parsed = configSchema.safeParse(merged);
   if (!parsed.success) {
     const first = parsed.error.issues[0];

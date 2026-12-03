@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isSecretPath } from '../security/paths.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { distance, walk } from './did-you-mean.js';
 import { extractSymbols, type Symbol } from './outline.js';
 import { SKIP_DIRS } from './search.js';
@@ -225,7 +226,7 @@ function suggestions(files: readonly IndexedFile[], name: string): string[] {
       return { n, d: near };
     })
     .filter(({ d }) => d <= limit)
-    .sort((a, b) => a.d - b.d || a.n.localeCompare(b.n))
+    .sort((a, b) => a.d - b.d || compareCodeUnits(a.n, b.n))
     .slice(0, MAX_SUGGESTIONS)
     .map(({ n }) => n);
 }
