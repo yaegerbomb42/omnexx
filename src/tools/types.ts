@@ -22,6 +22,10 @@ export interface ToolContext {
   exec?: Executor;
   /** Isolated sandbox execution session (Step 8.6). */
   sandbox?: SandboxSession;
+  /** Called at bash spawn with the child's pid/pgid (daemon watchdog tracking). */
+  onChildSpawn?: (info: { pid: number; pgid: number }) => void;
+  /** Called when a bash command finishes; the pgid must be dropped, never signaled again. */
+  onChildExit?: (info: { pid: number; pgid: number }) => void;
   jail: PathJail;
   env: Record<string, string>;
   store: RunStore;

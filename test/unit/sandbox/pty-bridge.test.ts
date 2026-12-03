@@ -42,6 +42,10 @@ class FakeBackend implements PtyBackend {
     this.written.push(data);
   }
 
+  endInput(): void {
+    // No stdin pipe on the fake; EOF is a no-op.
+  }
+
   resize(cols: number, rows: number): void {
     this.resizes.push({ cols, rows });
   }
@@ -228,14 +232,22 @@ describe('PtyBridge registration with the process registry', () => {
     unbindRun();
   });
 
-  it('registers a spawned child and removes it on dispose', async () => {
-    const bridge = spawnPty({ ...runNode('process.exit(0)'), kind: 'shell' });
-    await bridge.waitForExit(5_000);
+  it('registers a spawned child while it runs and removes it on dispose', async () => {
+    const bridge = spawnPty({ ...runNode('setInterval(() => {}, 1000)'), kind: 'shell' });
     const entries = readChildren(paths, runId);
     expect(entries.some((entry) => entry.pid === bridge.pid && entry.kind === 'shell')).toBe(true);
 
     await bridge.dispose();
     const after = readChildren(paths, runId);
     expect(after.some((entry) => entry.pid === bridge.pid)).toBe(false);
+  });
+
+  it('unregisters a naturally-exited child at once (a dead pid must never be signaled)', async () => {
+    const bridge = spawnPty({ ...runNode('process.exit(0)'), kind: 'shell' });
+    await bridge.waitForExit(5_000);
+    // The pid may already be recycled; the registry must not keep it.
+    const entries = readChildren(paths, runId);
+    expect(entries.some((entry) => entry.pid === bridge.pid)).toBe(false);
+    await bridge.dispose();
   });
 });

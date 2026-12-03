@@ -22,12 +22,13 @@
  *   The store's ladder governs persistence.
  */
 import { mkdir, open, readFile, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { LockError } from '../errors.js';
 import { readBootId } from '../daemon/boot-id.js';
 import { git } from '../git/git.js';
+import { workingTreeHash } from '../git/repo.js';
 import { clearStaleGitLocks } from '../git/locks.js';
 import { blobsChanged } from './fingerprint.js';
 import { realClock, type Clock } from '../core/clock.js';
@@ -39,12 +40,23 @@ import { type RawFinding as DiscoveryRawFinding } from './discovery/index.js';
 import type { TriageEngine } from './triage.js';
 import { type FindingKind, type RawFinding as TriageRawFinding } from './triage.js';
 import type { QualityRatchet } from './quality-ratchet.js';
+import type { RepoHealthVector } from './quality-ratchet.js';
 import type { VerificationPipeline } from './verification-pipeline.js';
 import {
   MAX_REPAIR_ROUNDS,
+  type CriticFn,
   type VerificationOutcome,
+  type VerificationResult,
   type VerificationTaskKind,
 } from './verification-pipeline.js';
+import {
+  BudgetRefusalError,
+  budgetContextPath,
+  freezeBudgetContext,
+  peekFrozenBudgetContext,
+  thawBudgetContext,
+} from './budget-gate.js';
+import type { DaemonBudgetGovernor } from '../core/budgetGovernor.js';
 import type { ShippingController } from './shipping.js';
 import { collectChangeStats, type ChangeCategory } from './shipping.js';
 import type { WorktreeManager } from './worktree-manager.js';
@@ -116,7 +128,7 @@ export function boundPlan(plan: TaskExecutionPlan): TaskExecutionPlan {
 
 /** Single-turn Architect prompt; injected (LLM-backed). */
 export interface ArchitectPlanner {
-  plan(task: QueuedTask): Promise<TaskExecutionPlan>;
+  plan(task: QueuedTask, signal?: AbortSignal, onProgress?: () => void): Promise<TaskExecutionPlan>;
 }
 
 export interface ToolCallRecord {
@@ -144,6 +156,17 @@ export interface TurnResult {
   error?: { message: string; toolName?: string; inputSummary?: string } | undefined;
 }
 
+/**
+ * Live child-process hooks for one turn: the executor reports each bash
+ * spawn/exit as it happens so the watchdog holds the CURRENT child's pgid
+ * (registering `TurnResult.childPgid` post-turn would track a finished
+ * process group — and risk signaling a recycled pgid).
+ */
+export interface TurnHooks {
+  onChildSpawn?: (info: { pid: number; pgid: number }) => void;
+  onChildExit?: (info: { pid: number; pgid: number }) => void;
+}
+
 export interface TaskExecutor {
   executeTurn(
     task: QueuedTask,
@@ -152,9 +175,14 @@ export interface TaskExecutor {
     signal: AbortSignal,
     onToolCall: (call: ToolCallRecord) => void | Promise<void>,
     nudge?: string,
+    hooks?: TurnHooks,
   ): Promise<TurnResult>;
   /** Destroy the task's agent context (LEARN). Optional. */
   disposeTaskContext?: (taskId: string) => void | Promise<void>;
+  /** Snapshot the task's conversation for a budget freeze. Optional. */
+  freezeContext?: (taskId: string) => { messages: unknown[]; stepCursor: number } | undefined;
+  /** Restore a thawed conversation into the task's context. Optional. */
+  restoreTaskContext?: (taskId: string, messages: unknown[]) => void;
 }
 
 /**
@@ -181,9 +209,11 @@ export interface AutonomousDaemonOptions {
   daemonDir?: string | undefined;
   /**
    * Path to `.omnexx/daemon-control.json` (written by `daemon pause|resume|stop`).
-   * When set, the daemon polls it at IDLE sleep boundaries and while paused, so
-   * a pause/resume/stop takes effect even when the SIGSTOP/SIGCONT/SIGTERM
-   * never reaches the process. Unset: no polling (the signal path only).
+   * When set, the daemon polls it between tasks, at turn/phase boundaries
+   * inside a task, at IDLE sleep boundaries, and while paused — so a
+   * pause/resume/stop takes effect within one turn even when the
+   * SIGSTOP/SIGCONT/SIGTERM path never reaches the process. Unset: no
+   * polling (the signal path only).
    */
   controlPath?: string | undefined;
   store: AutonomousStateStore;
@@ -196,6 +226,18 @@ export interface AutonomousDaemonOptions {
   shipper?: ShippingController | undefined;
   worktrees?: WorktreeManager | undefined;
   budget?: BudgetGate | undefined;
+  /**
+   * The budget governor behind the gate: records SHIPs (resetting the
+   * unproductive-spend circuit) and persists budget freezes. Optional —
+   * without it, budget refusals still park tasks at PAUSED_BUDGET, but no
+   * frozen conversation is persisted and SHIPs are not recorded.
+   */
+  budgetGovernor?: DaemonBudgetGovernor | undefined;
+  /**
+   * Stage 4 adversarial critic for verification. Optional — without it the
+   * pipeline reports the critic stage as skipped.
+   */
+  criticFn?: CriticFn | undefined;
   qualityRatchet?: QualityRatchet | undefined;
   logger?: DaemonLogger | undefined;
   onStateChange?: ((from: DaemonState, to: DaemonState, taskId?: string) => void) | undefined;
@@ -374,6 +416,8 @@ export class AutonomousDaemon {
   private readonly shipper?: ShippingController | undefined;
   private readonly worktrees?: WorktreeManager | undefined;
   private readonly budget?: BudgetGate | undefined;
+  private readonly budgetGovernor?: DaemonBudgetGovernor | undefined;
+  private readonly criticFn?: CriticFn | undefined;
   private readonly qualityRatchet?: QualityRatchet | undefined;
   private readonly logger: DaemonLogger;
   private readonly onStateChange?: AutonomousDaemonOptions['onStateChange'];
@@ -391,6 +435,10 @@ export class AutonomousDaemon {
 
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
+  /** Baseline health captured for the current task's worktree (VERIFY ratchet input). */
+  private currentBaselineHealth: RepoHealthVector | undefined;
+  /** Per-process flake observations: test id → pass/fail counts across verifications. */
+  private readonly flakeObservations = new Map<string, { passes: number; fails: number }>();
   private currentBreaker: TaskCircuitBreaker | undefined;
   /** Tasks already quarantined in this process — guards the watchdog/loop race. */
   private readonly quarantinedTaskIds = new Set<string>();
@@ -422,6 +470,8 @@ export class AutonomousDaemon {
     this.shipper = options.shipper;
     this.worktrees = options.worktrees;
     this.budget = options.budget;
+    this.budgetGovernor = options.budgetGovernor;
+    this.criticFn = options.criticFn;
     this.qualityRatchet = options.qualityRatchet;
     this.logger = options.logger ?? console;
     this.onStateChange = options.onStateChange;
@@ -489,14 +539,15 @@ export class AutonomousDaemon {
     this.releaseLock = (await acquireDaemonLock(this.daemonDir, bootId, this.clock.now())).release;
     await this.store.open();
 
-    const now = this.clock.now();
-
-    // 2. Reclaim stale leases (see reclaimStaleLeases for why this runs
-    //    here and at the top of every cycle, not just at boot).
-    this.reclaimStaleLeases(now);
-
-    // 3. Verify each active task's worktree tree-hash against its step journal:
-    //    resume if clean, reset to the last checkpoint if corrupt.
+    // 2. Reconcile every active task's worktree against its step journal.
+    //    A diverged worktree is reset to its journaled checkpoint tree, and
+    //    a task boot reset (or whose worktree is gone) is requeued at once:
+    //    boot has taken ownership of its state, and leaving it in an ACTIVE
+    //    status wedges it — popNextTask only picks up QUEUED work, so a
+    //    reset task would sit until lease expiry. A clean worktree is left
+    //    for lease reclaim (step 3 / cycle boundaries): a fresh lease means
+    //    the previous owner may have died moments ago with its journal
+    //    intact, and the lease is the agreed handover clock.
     for (const status of ACTIVE_STATUSES) {
       for (const task of this.store.listTasks(status)) {
         if (!task.worktreePath) continue;
@@ -521,6 +572,12 @@ export class AutonomousDaemon {
             gitTreeHash: last.gitTreeHash,
             errorSignature: 'worktree reset to last checkpoint tree',
           });
+          // Reset alone is not recovery: requeue so the cycle resumes it.
+          this.store.updateTaskStatus(task.taskId, 'QUEUED');
+          this.store.recordStep(task.taskId, {
+            phase: 'idle',
+            errorSignature: 'reset task requeued on boot',
+          });
         } else {
           // No checkpoint tree to trust: requeue from scratch.
           this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
@@ -531,6 +588,10 @@ export class AutonomousDaemon {
         }
       }
     }
+
+    // 3. Reclaim stale leases among whatever is still ACTIVE (see
+    //    reclaimStaleLeases for why this also runs at every cycle top).
+    this.reclaimStaleLeases(this.clock.now(), 'boot');
 
     // 4. Prune done_set: drop entries whose target blobs have changed since
     //    the task shipped (the recorded work is stale; a similar finding may
@@ -554,13 +615,14 @@ export class AutonomousDaemon {
    * Stale-lease reclaim: tasks stuck in PLANNING / IMPLEMENTING / VERIFYING
    * with no update for longer than the lease go back to QUEUED.
    *
-   * Why this runs at the top of every cycle as well as at boot: reclaim used
-   * to be boot-only, so a task orphaned while the daemon stayed alive — the
+   * Why this runs at boot and at the top of every cycle: reclaim used to
+   * be boot-only, so a task orphaned while the daemon stayed alive — the
    * ship-failure case, where the daemon moved on to the next task and left
    * the previous one in VERIFYING — was never reclaimed until the next
-   * restart, however long the daemon ran. At a cycle boundary no task is in
-   * flight (`processTask` is awaited inside `runCycle`), so any ACTIVE task
-   * seen here is necessarily orphaned.
+   * restart, however long the daemon ran. At a cycle boundary no task is
+   * in flight (`processTask` is awaited inside `runCycle`), so any ACTIVE
+   * task seen there is necessarily orphaned. (Boot additionally requeues
+   * tasks whose worktrees it reset, lease or not — see boot step 2.)
    *
    * Staleness is judged by `updatedAtMs`, which the store stamps only on a
    * status transition — step-journal writes do NOT bump it, so a task goes
@@ -612,7 +674,7 @@ export class AutonomousDaemon {
             // takes effect here even if SIGCONT/SIGTERM never arrived.
             const action = this.readControlAction();
             if (action === 'resume') {
-              this.resume();
+              await this.resume();
             } else if (action === 'stop') {
               this.abortController.abort(new Error('daemon stop requested via control file'));
             } else {
@@ -648,7 +710,7 @@ export class AutonomousDaemon {
     if (this.running || this.releaseLock) await this.shutdown();
   }
 
-  /** Pause at the next cycle boundary, checkpointing the current task. */
+  /** Pause at the next turn/phase boundary, freezing the current task. */
   pause(): void {
     this.paused = true;
     if (this.currentTask) {
@@ -664,9 +726,49 @@ export class AutonomousDaemon {
     this.logger.log('[daemon] paused');
   }
 
-  resume(): void {
+  async resume(): Promise<void> {
     this.paused = false;
     this.logger.log('[daemon] resumed');
+    await this.resumeOperatorPausedTasks();
+  }
+
+  /**
+   * Requeue tasks frozen by an operator pause. Budget-frozen tasks resume
+   * on their own when the gate opens; operator-paused tasks resume only
+   * here, on the operator's explicit resume.
+   */
+  private async resumeOperatorPausedTasks(): Promise<void> {
+    if (!this.budgetGovernor) return;
+    for (const task of this.store.listTasks('PAUSED_BUDGET')) {
+      const frozen = await peekFrozenBudgetContext(
+        task.taskId,
+        budgetContextPath(this.repoRoot, task.taskId),
+      );
+      if (frozen?.budgetCode !== 'OPERATOR_PAUSE') continue;
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      this.store.recordStep(task.taskId, {
+        phase: 'budget_pause',
+        errorSignature: 'operator pause lifted; requeued',
+      });
+      this.logger.log(`[daemon] task ${task.taskId} operator pause lifted; requeued`);
+    }
+  }
+
+  /**
+   * Turn/phase-boundary operator pause: when the control file says `pause`,
+   * freeze the current task (OPERATOR_PAUSE → PAUSED_BUDGET, checkpointed,
+   * no tombstone) by throwing the typed refusal processTask already
+   * handles. Polled at turn tops and before VERIFY/SHIP so a pause lands
+   * within one turn instead of after the whole task.
+   */
+  private throwIfOperatorPauseRequested(): void {
+    if (this.readControlAction() !== 'pause') return;
+    this.pause();
+    throw new BudgetRefusalError({
+      code: 'OPERATOR_PAUSE',
+      action: 'BUDGET_PAUSE',
+      detail: 'paused by operator via control file',
+    });
   }
 
   private async shutdown(): Promise<void> {
@@ -711,6 +813,19 @@ export class AutonomousDaemon {
   async runCycle(): Promise<void> {
     this.transition('idle');
 
+    // Operator control, polled between tasks: a `pause` written while the
+    // previous task ran must stop the NEXT task from starting (polling only
+    // at idle boundaries let task 2 run to completion under a pause). A
+    // `stop` aborts the loop; a `resume` lifts an operator pause.
+    const control = this.readControlAction();
+    if (control === 'stop') {
+      this.abortController.abort(new Error('daemon stop requested via control file'));
+      return;
+    }
+    if (control === 'pause') this.pause();
+    else if (control === 'resume' && this.paused) await this.resume();
+    if (this.paused) return;
+
     // Reclaim orphans left by an earlier cycle (e.g. a crash between cycles
     // or a task the daemon abandoned) before picking up new work. Skipped
     // while a task is in flight — runCycle is only re-entered between tasks,
@@ -720,7 +835,19 @@ export class AutonomousDaemon {
 
     // Budget windows gate everything: outside a window we park in BUDGET_PAUSE.
     if (this.budget) {
-      const check = await this.budget.check(this.clock.now());
+      let check: { ok: boolean; reason?: string };
+      try {
+        check = await this.budget.check(this.clock.now());
+      } catch (err) {
+        // A throwing gate (corrupt ledger) is a refusal, not a crash: park
+        // in budget_pause and spend nothing until a human repairs the
+        // ledger. Letting the throw escape killed the cycle and shut the
+        // daemon down instead of parking it.
+        check = {
+          ok: false,
+          reason: `budget gate failed closed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
       if (!check.ok) {
         this.transition('budget_pause');
         this.logger.log(`[daemon] budget pause: ${check.reason ?? 'outside budget window'}`);
@@ -730,6 +857,10 @@ export class AutonomousDaemon {
         return;
       }
     }
+
+    // The gate is open: tasks frozen by an earlier budget refusal whose
+    // resume time has passed go back to QUEUED.
+    await this.resumeBudgetPausedTasks();
 
     const task = this.store.popNextTask() ?? (await this.discoverAndTriage());
     if (!task) {
@@ -839,6 +970,8 @@ export class AutonomousDaemon {
       for (;;) {
         const implemented = await this.implementTask(task, plan, worktree, repairNudge);
         if (!implemented) return; // tripped / quarantined inside IMPLEMENT.
+        // Phase-boundary operator pause: freeze before VERIFY spends.
+        this.throwIfOperatorPauseRequested();
         const verification = await this.withWatchdogHeartbeat(task.taskId, () =>
           this.verifyTask(task, worktree, repairRound),
         );
@@ -856,6 +989,8 @@ export class AutonomousDaemon {
           `Verification failed (repair round ${repairRound} of ${MAX_REPAIR_ROUNDS}): ` +
           verification.diagnostics.join('; ');
       }
+      // Phase-boundary operator pause: freeze before SHIP pushes anything.
+      this.throwIfOperatorPauseRequested();
       const shipResult = await this.withWatchdogHeartbeat(task.taskId, () =>
         this.shipTask(task, plan, worktree, revertProof),
       );
@@ -864,6 +999,12 @@ export class AutonomousDaemon {
         this.learnTask(task, plan, worktree, shipResult),
       );
     } catch (err) {
+      if (err instanceof BudgetRefusalError) {
+        // Budget refusal: freeze to PAUSED_BUDGET (checkpoint, no tombstone
+        // strike, worktree preserved) instead of counting a task failure.
+        await this.freezeTaskForBudget(task, err);
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`[daemon] task ${task.taskId} failed: ${message}`);
       try {
@@ -885,7 +1026,15 @@ export class AutonomousDaemon {
         await this.quarantineTask(task, 'task_error');
       }
     } finally {
+      // Context disposal is a safety net here — quarantine/learn already
+      // disposed — so a task context (sandbox session, scratch dir) never
+      // leaks on odd paths. A budget freeze persists the conversation to
+      // disk first, so disposal loses nothing.
+      await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+        () => undefined,
+      );
       this.currentTask = undefined;
+      this.currentBaselineHealth = undefined;
       this.quarantinedTaskIds.delete(task.taskId);
       this.watchdog.clearTask();
     }
@@ -898,7 +1047,9 @@ export class AutonomousDaemon {
     if (!planner) {
       throw new Error('autonomous daemon: Architect planner is not configured');
     }
-    const raw = await planner.plan(task);
+    const raw = await planner.plan(task, this.abortController.signal, () => {
+      this.watchdog.noteProgress(task.taskId);
+    });
     const plan = boundPlan(raw);
     if (!plan.verificationCommand.trim()) {
       throw new Error(`plan for ${task.taskId} has no verification command`);
@@ -926,9 +1077,40 @@ export class AutonomousDaemon {
    */
   private async prepareWorktree(task: QueuedTask): Promise<string> {
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
-    const worktree = this.worktrees
-      ? (await this.worktrees.create(task.taskId, baseSha)).path
-      : this.repoRoot;
+    // A task resumed from a budget freeze keeps its worktree (and the
+    // checkpoint ref inside it): `create` would destroy both and restart
+    // from base. Reuse the preserved worktree when a frozen context exists
+    // and the directory is still there; thaw the conversation into the
+    // executor so the task continues where it froze.
+    const frozen = this.budgetGovernor
+      ? await peekFrozenBudgetContext(task.taskId, budgetContextPath(this.repoRoot, task.taskId))
+      : undefined;
+    const reuseWorktree =
+      frozen !== undefined &&
+      this.worktrees !== undefined &&
+      task.worktreePath !== null &&
+      existsSync(task.worktreePath);
+    const worktree = reuseWorktree
+      ? (task.worktreePath as string)
+      : this.worktrees
+        ? (await this.worktrees.create(task.taskId, baseSha)).path
+        : this.repoRoot;
+    if (frozen !== undefined && this.budgetGovernor) {
+      try {
+        const thawed = await thawBudgetContext(
+          task.taskId,
+          budgetContextPath(this.repoRoot, task.taskId),
+        );
+        this.executor?.restoreTaskContext?.(task.taskId, thawed.messages);
+        this.logger.log(
+          `[daemon] task ${task.taskId} resumed from budget freeze (checkpoint ${thawed.commit.slice(0, 12)})`,
+        );
+      } catch (err) {
+        this.logger.warn(
+          `[daemon] thaw failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     if (this.worktrees) {
       this.store.updateTaskStatus(task.taskId, 'IMPLEMENTING', { worktreePath: worktree });
       // The in-memory task is the snapshot popNextTask() returned: the DB row
@@ -945,6 +1127,10 @@ export class AutonomousDaemon {
         return undefined;
       });
       if (baseline) {
+        // Keep the baseline for VERIFY: the pipeline's ratchet gate compares
+        // the post-change health vector against it. (It used to be captured
+        // and discarded, so the ratchet gate never ran.)
+        this.currentBaselineHealth = baseline;
         this.store.recordStep(task.taskId, {
           phase: 'plan',
           errorSignature:
@@ -987,6 +1173,8 @@ export class AutonomousDaemon {
     let done = false;
     try {
       for (let turn = 1; turn <= this.maxTurnsPerTask; turn++) {
+        // Turn-boundary operator pause: freeze before spending another turn.
+        this.throwIfOperatorPauseRequested();
         if (breaker.signal.aborted) break;
         const result = await executor.executeTurn(
           task,
@@ -1007,10 +1195,19 @@ export class AutonomousDaemon {
             this.watchdog.noteProgress(task.taskId);
           },
           pendingNudge,
+          {
+            // Live child tracking: register each bash spawn with the
+            // watchdog as it happens (so a hung command can be group-killed
+            // mid-turn), and drop the pgid on exit so it is never signaled
+            // after the process group is gone.
+            onChildSpawn: (info) => {
+              this.watchdog.registerChildProcessGroup(info.pgid, task.taskId);
+            },
+            onChildExit: (info) => {
+              this.watchdog.clearChildProcessGroup(info.pgid);
+            },
+          },
         );
-        if (result.childPgid !== undefined) {
-          this.watchdog.registerChildProcessGroup(result.childPgid, task.taskId);
-        }
         // Checkpoint the turn's tree state (also the boot-reconciliation anchor).
         const treeHash =
           result.treeHash ??
@@ -1093,7 +1290,16 @@ export class AutonomousDaemon {
     if (typeof task.findingPayload === 'string') {
       verificationTask.finding = task.findingPayload;
     }
-    const result = await this.verifier.verify(verificationTask, worktree, { repairRound });
+    const result = await this.verifier.verify(verificationTask, worktree, {
+      repairRound,
+      // The pipeline's ratchet/coverage gates compare against the baseline
+      // captured in prepareWorktree; without it they silently skip.
+      ...(this.currentBaselineHealth ? { baselineHealth: this.currentBaselineHealth } : {}),
+      quarantinedFlakes: this.quarantinedFlakeIds(),
+      ...(this.criticFn ? { criticFn: this.criticFn } : {}),
+      recentBlobHistory: this.recentBlobHistory(),
+    });
+    this.observeFlakes(result);
     this.store.recordStep(task.taskId, {
       phase: 'verify',
       errorSignature:
@@ -1240,10 +1446,12 @@ export class AutonomousDaemon {
     switch (result.outcome) {
       case 'merged':
       case 'pr_created':
+        this.recordShipSafe(task.taskId);
         return { shippedCommitSha, deliveryMode: 'auto', branch: result.branch };
       case 'branch_pushed_pr_failed':
         // Branch is on the remote and the review queue already holds the
         // entry; only the PR is missing. Done-with-caveat, not VERIFYING.
+        this.recordShipSafe(task.taskId);
         this.logger.warn(
           `[daemon] task ${task.taskId} shipped branch ${result.branch} but no PR was opened` +
             (result.prBodyPath ? `; PR body at ${result.prBodyPath}` : '') +
@@ -1370,10 +1578,166 @@ export class AutonomousDaemon {
     } catch {
       // The tombstone already deleted the task row; the step may fail. Best effort.
     }
+    // Dispose the task context (sandbox session cleanup, awaited) BEFORE
+    // the worktree is destroyed, so no sandboxed process holds it.
+    await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+      () => undefined,
+    );
     await this.releaseWorktree(task).catch(() => undefined);
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);
     this.logger.warn(`[daemon] task ${task.taskId} quarantined: ${reason}`);
+  }
+
+  /**
+   * Record a SHIP in the budget ledger (resets the unproductive-spend
+   * clock). Never throws: the ship already reached the remote, so a ledger
+   * write failure (e.g. a corrupt ledger failing closed) must not tombstone
+   * a shipped task. The budget gate parks subsequent cycles until the
+   * ledger is repaired.
+   */
+  private recordShipSafe(taskId: string): void {
+    try {
+      this.budgetGovernor?.recordShip(taskId);
+    } catch (err) {
+      this.logger.error(
+        `[daemon] recordShip failed for ${taskId} (ship already landed; budget gate will park): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * Budget refusal → freeze: checkpoint the worktree, persist the frozen
+   * conversation (when a governor is wired), and park the task at
+   * PAUSED_BUDGET. Deliberately NOT a quarantine: no tombstone strike, no
+   * failure-streak increment, the worktree and executor context survive,
+   * and the task resumes when the budget reopens.
+   */
+  private async freezeTaskForBudget(
+    task: QueuedTask,
+    refusal: { code: string; detail: string; resumeAt?: number | undefined },
+  ): Promise<void> {
+    const worktreePath = task.worktreePath;
+    if (this.budgetGovernor) {
+      try {
+        const snap = this.executor?.freezeContext?.(task.taskId);
+        await freezeBudgetContext({
+          taskId: task.taskId,
+          messages: snap?.messages ?? [],
+          stepCursor: this.store.getSteps(task.taskId).length,
+          contextPath: budgetContextPath(this.repoRoot, task.taskId),
+          checkpoint: async () => {
+            if (this.worktrees && worktreePath) {
+              return this.worktrees.checkpoint(task.taskId, `budget freeze ${refusal.code}`);
+            }
+            return task.baseCommitSha ?? 'HEAD';
+          },
+          budgetCode: refusal.code,
+          ...(refusal.resumeAt !== undefined ? { resumeAt: refusal.resumeAt } : {}),
+          now: () => this.clock.now(),
+        });
+      } catch (err) {
+        this.logger.error(
+          `[daemon] budget freeze persistence failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    this.store.updateTaskStatus(task.taskId, 'PAUSED_BUDGET');
+    try {
+      this.store.recordStep(task.taskId, {
+        phase: 'budget_pause',
+        errorSignature: `budget pause [${refusal.code}]: ${refusal.detail}`.slice(0, 500),
+      });
+    } catch {
+      // Best effort: the status transition is the durable record.
+    }
+    this.transition('budget_pause', task.taskId);
+    this.transition('idle', task.taskId);
+    this.logger.warn(
+      `[daemon] task ${task.taskId} frozen to PAUSED_BUDGET [${refusal.code}]: ${refusal.detail}`,
+    );
+  }
+
+  /**
+   * Requeue tasks frozen by a budget refusal once the gate is open again.
+   * A per-task hard-cap freeze (`BUDGET_TASK_EXCEEDED`) stays parked: the
+   * task's own spend already crossed its cap, so resuming would just
+   * refuse again — a human must raise the cap or drop the task. An
+   * operator pause (`OPERATOR_PAUSE`) also stays parked here: it resumes
+   * only on the operator's explicit resume. Window and gate freezes resume
+   * once their resume time passes (the open gate is the master switch for
+   * circuit freezes).
+   */
+  private async resumeBudgetPausedTasks(): Promise<void> {
+    const now = this.clock.now();
+    for (const task of this.store.listTasks('PAUSED_BUDGET')) {
+      const frozen = this.budgetGovernor
+        ? await peekFrozenBudgetContext(task.taskId, budgetContextPath(this.repoRoot, task.taskId))
+        : undefined;
+      if (frozen?.budgetCode === 'BUDGET_TASK_EXCEEDED') continue;
+      if (frozen?.budgetCode === 'OPERATOR_PAUSE') continue;
+      if (frozen?.resumeAt !== undefined && frozen.resumeAt > now) continue;
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      try {
+        this.store.recordStep(task.taskId, {
+          phase: 'budget_pause',
+          errorSignature: 'budget pause lifted; requeued',
+        });
+      } catch {
+        // Best effort.
+      }
+      this.logger.log(`[daemon] task ${task.taskId} budget pause lifted; requeued`);
+    }
+  }
+
+  /** Test ids the store has quarantined as flakes (excluded from Stage 2's gate). */
+  private quarantinedFlakeIds(): Set<string> {
+    return new Set(
+      this.store
+        .getFlakyTests()
+        .filter((f) => f.quarantinedAtMs !== null)
+        .map((f) => f.testId),
+    );
+  }
+
+  /**
+   * Blob SHAs recorded by recent completed tasks (their shipped
+   * targetBlobHashes). Restoring one is cross-task oscillation; Stage 0
+   * flags it. Newest 20 done entries, capped at 200 blobs.
+   */
+  private recentBlobHistory(): string[] {
+    const done = this.store.listDone().slice(-20);
+    const blobs = new Set<string>();
+    for (const entry of done) {
+      for (const sha of Object.values(entry.targetBlobHashes)) blobs.add(sha);
+    }
+    return [...blobs].slice(-200);
+  }
+
+  /**
+   * Feed Stage 2 outcomes into the store's flake tracking: a test that
+   * fails in one verification and passes in another (≥3 observations, both
+   * outcomes seen) gets a flake rate recorded; the store quarantines at
+   * ≥30%. Observations are per-process; the store record is durable.
+   */
+  private observeFlakes(result: VerificationResult): void {
+    const failedNow = new Set(result.failedTestIds);
+    for (const id of failedNow) {
+      const obs = this.flakeObservations.get(id) ?? { passes: 0, fails: 0 };
+      obs.fails++;
+      this.flakeObservations.set(id, obs);
+    }
+    if (result.outcome === 'PASS') {
+      for (const [id, obs] of this.flakeObservations) {
+        if (!failedNow.has(id)) obs.passes++;
+      }
+    }
+    for (const [id, obs] of this.flakeObservations) {
+      const total = obs.passes + obs.fails;
+      if (total >= 3 && obs.passes > 0 && obs.fails > 0) {
+        this.store.recordFlakyTest(id, obs.fails / total);
+      }
+    }
   }
 
   private async releaseWorktree(task: QueuedTask): Promise<void> {
@@ -1394,11 +1758,19 @@ export class AutonomousDaemon {
     return hashes;
   }
 
-  /** `git write-tree` hash of a worktree; undefined when it is not a git tree. */
+  /**
+   * Tree hash of a worktree's full working-tree state (staged through a
+   * throwaway index, so unstaged executor writes count); undefined when
+   * the worktree is not a readable git tree. A bare `git write-tree` here
+   * hashed only the index — crash half-writes the executor never staged
+   * read as "clean" and survived boot reconciliation.
+   */
   private async worktreeTreeHash(worktree: string): Promise<string | undefined> {
-    const result = await git(worktree, ['write-tree'], { allowFailure: true });
-    if (result.exitCode !== 0) return undefined;
-    return result.stdout.trim() || undefined;
+    try {
+      return await workingTreeHash(worktree, 'HEAD');
+    } catch {
+      return undefined;
+    }
   }
 
   private async currentHead(cwd: string = this.repoRoot): Promise<string | undefined> {

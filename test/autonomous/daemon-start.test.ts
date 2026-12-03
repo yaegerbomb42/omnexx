@@ -87,6 +87,7 @@ describe('daemon budget gate', () => {
       hourUsd: 3,
       dayTokens: 10_000_000,
       dayUsd: 25,
+      unproductiveUsd: 10_000,
     });
     await expect(gate.check(Date.now())).resolves.toEqual({ ok: true });
   });
@@ -110,6 +111,7 @@ describe('daemon budget gate', () => {
       hourUsd: 3,
       dayTokens: 10_000_000,
       dayUsd: 25,
+      unproductiveUsd: 10_000,
     });
     const result = await gate.check(now);
     expect(result.ok).toBe(false);
@@ -126,19 +128,20 @@ describe('daemon budget gate', () => {
       hourUsd: 3,
       dayTokens: 10_000_000,
       dayUsd: 25,
+      unproductiveUsd: 10_000,
     });
     const result = await gate.check(now);
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/hourly token cap reached/);
   });
 
-  it('reports not-ok when the circuit breaker is open, even with no spend', async () => {
+  it('reports not-ok when unproductive spend reaches the circuit cap', async () => {
     const gate = createDaemonBudgetGate(
       {
         windowUsage: () => ({ hourTokens: 0, hourUsd: 0, dayTokens: 0, dayUsd: 0 }),
-        isCircuitOpen: () => true,
+        unproductiveSpend: () => 2.5,
       },
-      { hourTokens: 1_000_000, hourUsd: 3, dayTokens: 10_000_000, dayUsd: 25 },
+      { hourTokens: 1_000_000, hourUsd: 3, dayTokens: 10_000_000, dayUsd: 25, unproductiveUsd: 2.5 },
     );
     const result = await gate.check(Date.now());
     expect(result.ok).toBe(false);
