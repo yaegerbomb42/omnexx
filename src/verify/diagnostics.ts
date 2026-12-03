@@ -121,39 +121,3 @@ export function normalizeTscDiagnostic(file: string, raw: RawTscDiagnostic): Dia
 export function fingerprintDiagnostic(d: Diagnostic): string {
   return `${d.file}:${d.code}:${String(d.line)}:${String(d.column)}:${d.message}`;
 }
-
-/**
- * Formats a list of diagnostics compactly for tool output feedback into the LLM conversation.
- * Caps at maxErrors and maxChars to prevent context flooding.
- */
-export function formatDiagnosticsForContext(
-  diagnostics: readonly Diagnostic[],
-  maxErrors = 5,
-  maxChars = 1_200,
-): string {
-  if (diagnostics.length === 0) return '';
-
-  const errors = diagnostics.filter((d) => d.severity === 'error');
-  const warnings = diagnostics.filter((d) => d.severity === 'warning');
-  const targetList = errors.length > 0 ? errors : warnings;
-
-  const shown = targetList.slice(0, maxErrors);
-  const remaining = targetList.length - shown.length;
-
-  const lines = shown.map((d) => {
-    const sev = d.severity.toUpperCase();
-    const fix = d.fixable ? ' (auto-fixable)' : '';
-    const cleanMsg = d.message.length > 180 ? `${d.message.slice(0, 180)}…` : d.message;
-    return `[${sev}] ${d.file}:${String(d.line)}:${String(d.column)} ${d.code} (${d.source}): ${cleanMsg}${fix}`;
-  });
-
-  if (remaining > 0) {
-    lines.push(`[… ${String(remaining)} more diagnostics omitted]`);
-  }
-
-  const result = `PREFLIGHT ISSUES:\n${lines.join('\n')}`;
-  if (result.length > maxChars) {
-    return `${result.slice(0, maxChars - 20)}… [truncated]`;
-  }
-  return result;
-}

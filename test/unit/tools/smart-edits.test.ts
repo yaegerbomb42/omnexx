@@ -216,6 +216,16 @@ describe('post-edit diagnostics', () => {
     expect(text).toContain('(+2 more)');
     expect(Math.max(...text.split('\n').map((l) => l.length))).toBeLessThanOrEqual(160);
     expect(renderDiags([])).toBe('');
+    // A 50-diagnostic failure stays a ~500-char payload, not a context flood.
+    const fifty = Array.from({ length: 50 }, (_, i) => ({
+      file: `src/module-${String(i)}/file.ts`,
+      line: 100 + i,
+      code: 'TS2345',
+      message: "Argument of type 'string' is not assignable to parameter of type 'number'. ".repeat(6),
+    }));
+    const payload = renderDiags(fifty);
+    expect(payload.length).toBeLessThanOrEqual(600);
+    expect(payload).toContain('(+47 more)');
   });
 
   it('reports a new TypeScript error from the repo’s own compiler, warm across edits', async () => {

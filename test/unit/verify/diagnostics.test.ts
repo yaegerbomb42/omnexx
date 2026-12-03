@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   editorToLspCoordinate,
   fingerprintDiagnostic,
-  formatDiagnosticsForContext,
   lspToEditorCoordinate,
   normalizeEslintMessage,
   normalizeLspDiagnostic,
@@ -108,34 +107,4 @@ describe('diagnostics normalization and preflight types', () => {
     expect(fingerprintDiagnostic(d1)).toBe("src/main.ts:TS2304:5:2:Cannot find name 'foo'.");
   });
 
-  it('formats diagnostics compactly for context feedback', () => {
-    const diags: Diagnostic[] = [
-      {
-        file: 'src/calc.ts',
-        line: 12,
-        column: 5,
-        code: 'TS2322',
-        severity: 'error',
-        message: "Type 'null' is not assignable to type 'number'.",
-        source: 'tsc',
-        fixable: false,
-      },
-      {
-        file: 'src/calc.ts',
-        line: 18,
-        column: 1,
-        code: 'semi',
-        severity: 'warning',
-        message: 'Missing semicolon.',
-        source: 'eslint',
-        fixable: true,
-      },
-    ];
-
-    const formatted = formatDiagnosticsForContext(diags);
-    expect(formatted).toContain('PREFLIGHT ISSUES:');
-    expect(formatted).toContain(
-      "[ERROR] src/calc.ts:12:5 TS2322 (tsc): Type 'null' is not assignable to type 'number'.",
-    );
-  });
 });

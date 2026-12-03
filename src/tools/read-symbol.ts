@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { OmnexxError } from '../errors.js';
+import { FingerprintCache } from '../guard/file-replay.js';
 import { onHost } from './post-edit.js';
-import { readSymbolsHeuristic } from './symbol-heuristic.js';
+import { readSymbolsHeuristic, symbolTreeSignature } from './symbol-heuristic.js';
 import { readSymbolTs } from './symbol-ts.js';
 import type {
   CallSite,
@@ -300,6 +301,25 @@ export async function lookupSymbol(
   return r ?? { kind: 'missing', suggestions: [] };
 }
 
+/**
+ * Rendered answers replay while the repo signature holds: a repeat lookup
+ * costs a walk + stats instead of a language-service query or a full
+ * re-index. Stored pre-redaction (redaction is per-context); `missing`
+ * answers are failures and never stored.
+ */
+const replay = new FingerprintCache<string>(64, 256_000, (s) => s.length);
+let executions = 0;
+
+export const _internal = {
+  /** Lookups actually executed (replays excluded). */
+  executions: (): number => executions,
+  replayStats: () => replay.stats(),
+  resetReplay: (): void => {
+    replay.clear();
+    executions = 0;
+  },
+};
+
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
   description:
@@ -327,17 +347,27 @@ export const readSymbolTool: Tool<typeof schema> = {
       depth,
       ...(path ? { path } : {}),
     });
+    const root = ctx.jail.resolve('.', 'read');
+    const signature = await symbolTreeSignature(root);
+    const key = `${root}\0${names.join('\0')}\0${path ?? ''}\0${String(depth)}`;
+    const hit = replay.get(key, signature);
+    if (hit !== undefined) return ok(ctx.redactor.text(`${hit}\n[cached: repo unchanged]`));
+    executions++;
     if (single) {
       const q = query(single);
       const r = await lookupSymbol(ctx, q);
-      const text = ctx.redactor.text(renderResult(q, r));
+      const rendered = renderResult(q, r);
+      if (r.kind !== 'missing') replay.set(key, signature, rendered);
+      const text = ctx.redactor.text(rendered);
       return r.kind === 'missing' ? fail(text) : ok(text);
     }
     const qs = names.map(query);
     const results = await lookupSymbols(ctx, qs);
-    const text = ctx.redactor.text(
-      renderBatch(qs.map((q, i) => ({ q, r: results[i] ?? { kind: 'missing', suggestions: [] } }))),
+    const rendered = renderBatch(
+      qs.map((q, i) => ({ q, r: results[i] ?? { kind: 'missing', suggestions: [] } })),
     );
+    if (results.some((r) => r.kind !== 'missing')) replay.set(key, signature, rendered);
+    const text = ctx.redactor.text(rendered);
     return results.some((r) => r.kind !== 'missing') ? ok(text) : fail(text);
   },
 };
