@@ -6,9 +6,11 @@ import { distance, walk } from './did-you-mean.js';
 import { extractSymbols, type Symbol } from './outline.js';
 import { SKIP_DIRS } from './search.js';
 import {
+  MAX_CALL_SITES,
   MAX_REFS,
   MAX_TYPES,
   REF_CHARS,
+  type CallSite,
   type SourceBlock,
   type SymbolQuery,
   type SymbolRef,
@@ -201,17 +203,51 @@ function callers(files: readonly IndexedFile[], def: SourceBlock, name: string):
   return [...out.values()];
 }
 
-function callees(files: readonly IndexedFile[], def: SourceBlock, name: string): SymbolRef[] {
-  const out = new Map<string, SymbolRef>();
+/** Callees in the order the definition first calls them, with their bodies. */
+function calleeHits(
+  files: readonly IndexedFile[],
+  def: SourceBlock,
+  name: string,
+): { ref: SymbolRef; block: SourceBlock }[] {
+  const out = new Map<string, { ref: SymbolRef; block: SourceBlock }>();
   for (const l of def.lines.slice(1)) {
     for (const m of code(l).matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
       const callee = m[1] ?? '';
       if (callee === name || NOT_CALLS.has(callee) || out.has(callee)) continue;
       const hit = definitions(files, callee)[0];
-      if (hit) out.set(callee, refOf(hit.f, hit.s.line));
+      if (hit) out.set(callee, { ref: refOf(hit.f, hit.s.line), block: blockAt(hit.f, hit.s.line) });
     }
   }
   return [...out.values()];
+}
+
+/** Lines of context kept on each side of a call site. */
+const SITE_CONTEXT = 2;
+
+/** Every direct call of `name` outside its own definition, with surrounding lines. */
+function callSiteHits(
+  files: readonly IndexedFile[],
+  def: SourceBlock,
+  name: string,
+): { sites: CallSite[]; total: number } {
+  const call = new RegExp(`\\b${escapeRe(name)}\\s*\\(`);
+  const sites: CallSite[] = [];
+  for (const f of files) {
+    const defLines = new Set(f.symbols.map((s) => s.line));
+    f.lines.forEach((l, i) => {
+      const n = i + 1;
+      if (!call.test(l) || defLines.has(n)) return;
+      if (f.file === def.file && n >= def.start && n <= def.end) return;
+      const from = Math.max(1, n - SITE_CONTEXT);
+      const to = Math.min(f.lines.length, n + SITE_CONTEXT);
+      sites.push({
+        line: n,
+        context: { file: f.file, start: from, end: to, lines: f.lines.slice(from - 1, to) },
+      });
+    });
+  }
+  sites.sort((a, b) => compareCodeUnits(a.context.file, b.context.file) || a.line - b.line);
+  return { sites: sites.slice(0, MAX_CALL_SITES), total: sites.length };
 }
 
 /** Up to five symbol names in the repo close to `name`. */
@@ -231,8 +267,7 @@ function suggestions(files: readonly IndexedFile[], name: string): string[] {
     .map(({ n }) => n);
 }
 
-export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
-  const files = await indexRepo(root);
+function findSymbol(files: readonly IndexedFile[], q: SymbolQuery): SymbolResult {
   const found = definitions(files, q.symbol).filter(({ f }) => inPath(f.file, q.path));
   if (!found.length) return { kind: 'missing', suggestions: suggestions(files, q.symbol) };
   const first = found[0];
@@ -241,7 +276,9 @@ export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise
   }
   const def = blockAt(first.f, first.s.line);
   const up = q.depth ? callers(files, def, q.symbol) : [];
-  const down = q.depth ? callees(files, def, q.symbol) : [];
+  const hits = q.depth ? calleeHits(files, def, q.symbol) : [];
+  const down = hits.map((h) => h.ref);
+  const sites = q.depth === 2 ? callSiteHits(files, def, q.symbol) : { sites: [], total: 0 };
   return {
     kind: 'found',
     engine: 'heuristic',
@@ -251,5 +288,21 @@ export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise
     callees: down.slice(0, MAX_REFS),
     callerTotal: up.length,
     calleeTotal: down.length,
+    calleeBodies: q.depth === 2 ? hits.slice(0, MAX_REFS).map((h) => h.block) : [],
+    callSites: sites.sites,
+    callSiteTotal: sites.total,
   };
+}
+
+export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
+  return findSymbol(await indexRepo(root), q);
+}
+
+/** Several lookups over one repo index, in query order. */
+export async function readSymbolsHeuristic(
+  root: string,
+  qs: readonly SymbolQuery[],
+): Promise<SymbolResult[]> {
+  const files = await indexRepo(root);
+  return qs.map((q) => findSymbol(files, q));
 }

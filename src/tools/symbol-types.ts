@@ -23,6 +23,20 @@ export interface SymbolFound {
   /** How many callers/callees there were before the cap. */
   callerTotal: number;
   calleeTotal: number;
+  /** Depth 2 only: callee definition bodies in call order (empty below depth 2). */
+  calleeBodies: SourceBlock[];
+  /** Depth 2 only: direct call sites with surrounding lines (empty below depth 2). */
+  callSites: CallSite[];
+  /** How many call sites there were before the cap. */
+  callSiteTotal: number;
+}
+
+/** One direct call of the symbol, with the lines around it. */
+export interface CallSite {
+  /** The line the call is on (1-based). */
+  line: number;
+  /** Lines around the call; `context.start <= line <= context.end`. */
+  context: SourceBlock;
 }
 
 export type SymbolResult =
@@ -34,11 +48,14 @@ export interface SymbolQuery {
   symbol: string;
   /** File or folder, relative to the repo root, the definition must be in. */
   path?: string;
-  depth: 0 | 1;
+  /** 0: definition + signature types. 1: + caller/callee signature lines. 2: packed 1-hop slice. */
+  depth: 0 | 1 | 2;
 }
 
 /** Callers and callees kept at depth 1. */
 export const MAX_REFS = 10;
+/** Call sites kept at depth 2. */
+export const MAX_CALL_SITES = 10;
 /** Signature types expanded. */
 export const MAX_TYPES = 6;
 /** A ref line is cut to this many characters. */
