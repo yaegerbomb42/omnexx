@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 const inputSchema = z.object({
-  path: z.string().describe('File path of the artifact to query (relative or absolute).'),
+  path: z.string().describe('Artifact file path'),
   format: z
     .enum(['json', 'lines', 'sqlite'])
     .default('json')
-    .describe('Format: "json", "lines", or "sqlite".'),
-  query: z.string().describe('SQL SELECT query against the artifact table.'),
-  limit: z.number().int().min(1).max(500).default(50).describe('Max rows to return.'),
+    .describe('"json", "lines", or "sqlite"'),
+  query: z.string().describe('SQL SELECT against the artifact table'),
+  limit: z.number().int().min(1).max(500).default(50).describe('Max rows returned'),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -20,7 +20,7 @@ type Input = z.infer<typeof inputSchema>;
 export const queryArtifactTool: Tool<typeof inputSchema> = {
   name: 'query_artifact',
   description:
-    'Query structured logs, JSON dumps, or SQLite tables in-place using SQLite in-memory tables without inflating prompt context.',
+    'Query logs/JSON/SQLite in place via in-memory SQLite; keeps context small.',
   readOnly: true,
   schema: inputSchema,
   async run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

@@ -396,14 +396,14 @@ const strReplaceSchema = z.strictObject({
   old_str: z
     .string()
     .min(1)
-    .describe('Text to replace; must occur once (whitespace/indent drift is tolerated)'),
+    .describe('Text to replace; must occur once (indent drift tolerated)'),
   new_str: z.string(),
   alternatives: z
     .array(z.string())
     .max(3)
     .optional()
     .describe(
-      'Alternative new_str values for the same old_str, tried after new_str: the first candidate that passes syntax + type checks is written; candidates introducing type errors are rejected before touching disk. Offer these when several fixes are plausible.',
+      'Alternative new_str values, tried after new_str; first passing syntax + type checks is written, type-error candidates never touch disk.',
     ),
 });
 
@@ -428,7 +428,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet in a file. Prefer this over rewriting files. An edit that introduces type errors in the file is rejected before writing, with the diagnostic and fix direction returned — repair and re-issue it in the same turn. When several replacements are plausible, pass alternatives: the first that type-checks is written.',
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix direction — repair in the same turn. alternatives races plausible replacements; first type-clean wins.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -479,7 +479,7 @@ const multiSchema = z.strictObject({
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply several str_replace edits to one file atomically (all or nothing), in order. Same pre-write type guard as str_replace: a set introducing type errors in the file is rejected before writing with diagnostics and fix directions. Pass candidates (alternative edit sets) to race several fixes — first passing set wins.',
+    'Apply several str_replace edits to one file atomically, in order. Same pre-write type guard as str_replace. candidates races alternative edit sets — first passing set wins.',
   schema: multiSchema,
   readOnly: false,
   // Models often repeat `path` inside each edit instead of once at the top: hoist it.
@@ -531,7 +531,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit.`,
+  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {

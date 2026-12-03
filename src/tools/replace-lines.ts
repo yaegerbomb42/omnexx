@@ -19,7 +19,7 @@ const schema = z.strictObject({
     )
     .optional()
     .describe(
-      'Start then end line tag from read with anchors: true (e.g. "k3pq"); refuses if those lines changed',
+      'Start+end line tags from read anchors: true (e.g. "k3pq"); refuses if lines changed',
     ),
   new_text: z.string().describe('Replacement lines; empty deletes the range'),
 });
