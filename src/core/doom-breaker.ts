@@ -151,24 +151,281 @@ export interface StrategyChange {
 const fingerprintOf = (a: ActionFingerprint): string => `${a.tool}\u0000${a.args}\u0000${a.result}`;
 
 /**
+ * One structured dead end: a tool call that already failed with these exact arguments.
+ * Entries key on (toolName, argsHash, targetPath); the normalized error signature is
+ * what the model sees in block messages and the pinned trajectory header.
+ */
+export interface DeadEndEntry {
+  toolName: string;
+  /** Repo-relative target path extracted from the call args ('' when none). */
+  targetPath: string;
+  /** Normalized error signature (see {@link normalizeErrorSig}). */
+  errorSig: string;
+  /** Stable hash of the call arguments; identical args hash identically. */
+  argsHash: string;
+  /** Real failures plus short-circuits recorded against this entry. */
+  count: number;
+  /** Short-circuits since the last real execution (escape hatch counter). */
+  shortCircuits: number;
+  /** Loop turn of the last real failure. */
+  lastTurn: number;
+}
+
+/** Structured-entry capacity; oldest entries (by lastTurn) evict beyond this. */
+export const DEAD_END_CAP = 32;
+/** Short-circuits per entry before one real execution is allowed again. */
+export const DEAD_END_SHORT_CIRCUIT_LIMIT = 3;
+/** Failures matching this are recorded but never short-circuited (transient causes). */
+const TRANSIENT_ERROR_RE = /timeout|timed out|econn|rate.?limit/;
+
+/**
+ * Normalize an error message into a stable signature: first lines only, lowercased,
+ * absolute paths reduced to basenames, `:line:col` stripped, standalone numbers folded
+ * to `#`, whitespace collapsed, capped at 120 chars. The same failure at a different
+ * line or with a different count produces the same signature.
+ */
+export function normalizeErrorSig(raw: string): string {
+  const head = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' ')
+    .toLowerCase();
+  const basenamed = head.replace(/(?:[a-z]:)?(?:\/[^\s:'"()[\]]+)+/g, (m) => {
+    const segments = m.split('/').filter(Boolean);
+    return segments.at(-1) ?? m;
+  });
+  return basenamed
+    .replace(/:\d+:\d+/g, '')
+    .replace(/:\d+\b/g, '')
+    .replace(/\b\d+(?:\.\d+)?\b/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+/** JSON with recursively sorted object keys (mirrors providers' stableJsonStringify). */
+function stableStringify(val: unknown): string {
+  if (val === null || typeof val !== 'object') {
+    // JSON.stringify yields undefined only for these inputs.
+    if (val === undefined || typeof val === 'function' || typeof val === 'symbol') {
+      return 'undefined';
+    }
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) return `[${val.map(stableStringify).join(',')}]`;
+  const rec = val as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`).join(',')}}`;
+}
+
+/** Short stable hash of a tool call's arguments (the `args` half of a fingerprint). */
+export function deadEndArgsHash(input: unknown): string {
+  let h = 0x811c9dc5;
+  const text = stableStringify(input);
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+const PATH_FIELDS = [
+  'path',
+  'file',
+  'file_path',
+  'filepath',
+  'filePath',
+  'target',
+  'filename',
+] as const;
+
+const normalizeRelPath = (p: string): string =>
+  p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
+
+/**
+ * The repo-relative path a tool call targets, or '' when none is extractable. Reads the
+ * usual path fields (and the first entry of a batched `files` list); for shell tools,
+ * takes the first path-like token of the command, resolved against `cwd` when given.
+ */
+export function extractTargetPath(toolName: string, input: unknown, cwd?: string): string {
+  if (typeof input !== 'object' || input === null) return '';
+  const rec = input as Record<string, unknown>;
+  for (const field of PATH_FIELDS) {
+    const v = rec[field];
+    if (typeof v === 'string' && v.trim()) return normalizeRelPath(v.trim());
+  }
+  if (Array.isArray(rec.files)) {
+    for (const f of rec.files) {
+      if (typeof f === 'string' && f.trim()) return normalizeRelPath(f.trim());
+      if (typeof f === 'object' && f !== null) {
+        const p = (f as Record<string, unknown>).path;
+        if (typeof p === 'string' && p.trim()) return normalizeRelPath(p.trim());
+      }
+    }
+  }
+  if (toolName === 'bash' || toolName === 'shell' || toolName === 'run') {
+    const cmd = rec.command;
+    if (typeof cmd !== 'string') return '';
+    for (const raw of cmd.split(/\s+/)) {
+      const token = raw.replace(/^['"(`]+|['"`) ,;]+$/g, '');
+      if (!token || token.startsWith('-') || token.includes('://')) continue;
+      if (!token.includes('/') && !/\.[a-z]{1,5}$/i.test(token)) continue;
+      if (/^[a-z_][a-z0-9_]*=/i.test(token)) continue; // env assignment, not a path
+      const norm = token.replace(/\\/g, '/');
+      if (norm.startsWith('/')) {
+        if (!cwd) return '';
+        const root = cwd.replace(/\\/g, '/').replace(/\/$/, '');
+        return norm.startsWith(`${root}/`) ? norm.slice(root.length + 1) : '';
+      }
+      return normalizeRelPath(norm);
+    }
+  }
+  return '';
+}
+
+/** Extra wording appended to a block message once an entry passes the trip threshold. */
+const STRATEGY_SUFFIX: Partial<Record<TripStrategy, string>> = {
+  'wider-read': ' Read the target and its neighbors before retrying.',
+  subagent: ' Consider delegating this to a subagent (task tool).',
+};
+
+/**
  * Ledger of failing-action fingerprints. Detects the identical (tool, args, result) failure
  * repeating and forces a strategy change on the third occurrence, so the loop stops hammering a
  * dead end. The fingerprint is O(1) per record, so it never adds meaningful latency or context.
+ *
+ * Extended with structured dead-end entries (the negative-constraint ledger): `check`
+ * short-circuits a repeat of an already-failed call before it executes, keyed on
+ * (tool, argsHash, targetPath) with a normalized error signature. Callers pass
+ * `args = deadEndArgsHash(input)` and `result = normalizeErrorSig(error)` so fingerprints
+ * stay stable across line numbers and counts. Entries persist across cycles (constructor
+ * seeding + {@link DoomLedger.toJSON}) and render into the pinned trajectory header.
  */
 export class DoomLedger {
   private readonly counts = new Map<string, number>();
   private readonly deadEnd = new Set<string>();
+  private list: DeadEndEntry[] = [];
 
-  /** Record a failed action. Returns a strategy change once it has repeated three times. */
-  record(action: ActionFingerprint): StrategyChange | undefined {
+  constructor(entries: readonly DeadEndEntry[] = []) {
+    for (const e of entries) {
+      this.list.push({ ...e });
+      const fp = fingerprintOf({ tool: e.toolName, args: e.argsHash, result: e.errorSig });
+      this.counts.set(fp, e.count);
+      if (e.count >= REPEAT_TRIP) this.deadEnd.add(fp);
+    }
+  }
+
+  /**
+   * Record a failed action. Returns a strategy change once it has repeated three times.
+   * With `meta`, also upserts the structured entry the short-circuit matches on.
+   */
+  record(
+    action: ActionFingerprint,
+    meta?: { targetPath?: string; turn?: number },
+  ): StrategyChange | undefined {
     const fingerprint = fingerprintOf(action);
     const n = (this.counts.get(fingerprint) ?? 0) + 1;
     this.counts.set(fingerprint, n);
     if (n === REPEAT_TRIP) this.deadEnd.add(fingerprint);
+    if (meta) {
+      const targetPath = meta.targetPath ?? '';
+      const existing = this.find(action.tool, action.args, targetPath);
+      if (existing) {
+        existing.errorSig = normalizeErrorSig(action.result);
+        existing.count += 1;
+        existing.shortCircuits = 0;
+        if (meta.turn !== undefined) existing.lastTurn = meta.turn;
+      } else {
+        this.list.push({
+          toolName: action.tool,
+          targetPath,
+          errorSig: normalizeErrorSig(action.result),
+          argsHash: action.args,
+          count: 1,
+          shortCircuits: 0,
+          lastTurn: meta.turn ?? 0,
+        });
+        if (this.list.length > DEAD_END_CAP) {
+          let oldest = 0;
+          for (let i = 1; i < this.list.length; i += 1) {
+            if ((this.list[i]?.lastTurn ?? 0) < (this.list[oldest]?.lastTurn ?? 0)) oldest = i;
+          }
+          this.list.splice(oldest, 1);
+        }
+      }
+    }
     if (n < REPEAT_TRIP) return undefined;
     const strategy =
       TRIP_STRATEGIES[(n - REPEAT_TRIP) % TRIP_STRATEGIES.length] ?? 'different-approach';
     return { fingerprint, repeats: n, strategy };
+  }
+
+  /** The structured entry for a call identity, if one is recorded. */
+  find(tool: string, argsHash: string, targetPath: string): DeadEndEntry | undefined {
+    return this.list.find(
+      (e) => e.toolName === tool && e.argsHash === argsHash && e.targetPath === targetPath,
+    );
+  }
+
+  /**
+   * Pre-execution check: the block message when this exact call already failed, else
+   * undefined (execute normally). Blocking increments the entry; after
+   * {@link DEAD_END_SHORT_CIRCUIT_LIMIT} blocks one real execution is allowed (state may
+   * have changed) and the block counter resets. Transient failures never block.
+   */
+  check(tool: string, argsHash: string, targetPath: string): string | undefined {
+    const entry = this.find(tool, argsHash, targetPath);
+    if (!entry) return undefined;
+    if (TRANSIENT_ERROR_RE.test(entry.errorSig)) return undefined;
+    if (entry.shortCircuits >= DEAD_END_SHORT_CIRCUIT_LIMIT) {
+      entry.shortCircuits = 0;
+      return undefined;
+    }
+    entry.shortCircuits += 1;
+    entry.count += 1;
+    const suffix =
+      entry.count >= REPEAT_TRIP
+        ? (STRATEGY_SUFFIX[
+            TRIP_STRATEGIES[(entry.count - REPEAT_TRIP) % TRIP_STRATEGIES.length] ??
+              'different-approach'
+          ] ?? '')
+        : '';
+    return (
+      `dead-end recorded: ${tool} on ${targetPath || '(no path)'} already failed ` +
+      `(${entry.errorSig}) ×${String(entry.count)} — change approach: different arguments, ` +
+      `a different tool, or read the target first${suffix}`
+    );
+  }
+
+  /** A success with this call identity clears its dead end (and its fingerprints). */
+  resolve(tool: string, argsHash: string, targetPath: string): void {
+    this.list = this.list.filter(
+      (e) => !(e.toolName === tool && e.argsHash === argsHash && e.targetPath === targetPath),
+    );
+    const prefix = `${tool}\u0000${argsHash}\u0000`;
+    for (const fp of [...this.counts.keys()]) {
+      if (fp.startsWith(prefix)) this.counts.delete(fp);
+    }
+    for (const fp of [...this.deadEnd]) {
+      if (fp.startsWith(prefix)) this.deadEnd.delete(fp);
+    }
+  }
+
+  /** Structured entries, most recent first. */
+  get entries(): readonly DeadEndEntry[] {
+    return [...this.list].sort((a, b) => b.lastTurn - a.lastTurn);
+  }
+
+  /** The `n` most recent entries (pinned-header rendering). */
+  recent(n = 8): DeadEndEntry[] {
+    return this.entries.slice(0, n).map((e) => ({ ...e }));
+  }
+
+  /** Serializable entries for run-state persistence. */
+  toJSON(): DeadEndEntry[] {
+    return this.list.map((e) => ({ ...e }));
   }
 
   /** How many times this exact failure has been recorded. */

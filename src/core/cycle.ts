@@ -27,6 +27,7 @@ import {
 } from './repomap-slot.js';
 import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
 import { resolveChain, type ResolvedModel } from '../providers/pricing.js';
+import { DoomLedger } from './doom-breaker.js';
 import {
   formatPinnedTrajectoryState,
   MICRO_TOKEN_CEILING,
@@ -482,6 +483,9 @@ export async function stepAct(run: Run): Promise<void> {
     },
   };
   const trajDecision = routeTrajectoryTurn(trajState, inferredToggles);
+  // Negative-constraint ledger: persisted in run state so dead ends survive cycles.
+  const deadEnds = new DoomLedger(run.state.deadEnds);
+  trajState.deadEnds = deadEnds.recent(8);
   const customMicroChain: ResolvedModel[] = (() => {
     if (!trajCfg.microModel) return [];
     try {
@@ -655,6 +659,7 @@ export async function stepAct(run: Run): Promise<void> {
       },
       tools,
       toolCtx,
+      deadEnds,
       loadedToolsState: run.loadedToolsState,
       budget: run.config.budget,
       maxTokens: run.config.providers.anthropic.max_tokens,
@@ -770,6 +775,7 @@ export async function stepAct(run: Run): Promise<void> {
       })
     : await runAgentLoop(loopCtx, deps(effectiveChain));
   if (result.end === 'max_usd') run.state.budgetExhausted = true;
+  run.state.deadEnds = deadEnds.toJSON();
   if (result.end === 'providers_unavailable')
     run.state.providersUnavailable = result.detail ?? 'no model could take a call';
   if (result.end === 'max_usd_per_day') run.state.dailyCapHit = true;

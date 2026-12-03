@@ -27,6 +27,7 @@ import { parseDuration } from '../config/duration.js';
 import { EventLog, type OmnexxEvent } from '../core/events.js';
 import { RunStore } from '../core/run-store.js';
 import { RunningContext } from '../core/running-context.js';
+import { DoomLedger } from '../core/doom-breaker.js';
 import { readTextOr, writeJsonAtomic } from '../core/atomic.js';
 import { runsDir, usageFile } from '../core/paths.js';
 import { QuotaLedger } from '../providers/quota-ledger.js';
@@ -319,6 +320,8 @@ export class CodeChat {
   }
   /** Every successful edit, repeat edits to one file included (the no-edits watch counts these). */
   private editOps = 0;
+  /** Dead-end calls this chat session already paid for; identical repeats short-circuit. */
+  private readonly deadEnds = new DoomLedger();
   /** Estimated tokens the next request starts with (system + tools + conversation). */
   contextUsed = 0;
 
@@ -839,6 +842,7 @@ export class CodeChat {
             })()
           : {}),
         tools,
+        deadEnds: this.deadEnds,
         // The turn's signal reaches running commands too, so stop/pause/steer kill them at once.
         toolCtx: { ...this.ctx, signal: abort.signal },
         budget: { ...this.config.budget, max_turns_per_cycle: 200 },

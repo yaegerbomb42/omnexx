@@ -80,6 +80,7 @@ export async function createRun(o: CreateRunOptions): Promise<RunStore> {
     spendLedger: [],
     dailyCapHit: false,
     cycleTokens: [],
+    deadEnds: [],
   };
   await store.writeState(state);
   // Start from what earlier runs and chats learned about this repo.

@@ -5,6 +5,8 @@
  *  - Mode B (`micro`): Stateless, <8k-token/turn executor for scoped edits, test runs, and repairs.
  */
 
+import type { DeadEndEntry } from './doom-breaker.js';
+
 export type TrajectoryModeToggle = 'auto' | 'planner' | 'micro';
 export type TrajectoryPriorityToggle = 'fast' | 'deep';
 export type TrajectoryContextToggle = 'tight' | 'balanced' | 'full';
@@ -47,6 +49,8 @@ export interface TrajectoryState {
   verifyStatus: 'pending' | 'passed' | 'failed';
   consecutiveMicroFailures: number;
   activePacket?: MicroTaskPacket;
+  /** Recent dead ends (most recent first), rendered into the pinned header. */
+  deadEnds?: DeadEndEntry[];
 }
 
 export interface RouteDecision {
@@ -134,6 +138,11 @@ export function formatPinnedTrajectoryState(state: TrajectoryState): string {
   if (state.activePacket) {
     lines.push(
       `micro_task: ${state.activePacket.intent} (targets: ${state.activePacket.targetFiles.join(', ')})`,
+    );
+  }
+  for (const e of (state.deadEnds ?? []).slice(0, 8)) {
+    lines.push(
+      `dead-end: ${e.toolName} ${e.targetPath || '(no path)'} — ${e.errorSig.slice(0, 60)} ×${String(e.count)}`,
     );
   }
   return lines.join('\n');

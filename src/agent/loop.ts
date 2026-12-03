@@ -16,6 +16,12 @@ import {
   type TokenRatios,
 } from '../core/token-calibration.js';
 import { applyTokenRatio, estimateTokens } from '../core/tokens.js';
+import {
+  deadEndArgsHash,
+  extractTargetPath,
+  normalizeErrorSig,
+  type DoomLedger,
+} from '../core/doom-breaker.js';
 import { preflight, type BudgetStop } from '../guard/budget.js';
 import type { TaskGovernor } from '../guard/task-governor.js';
 import { costUsd, type ResolvedModel } from '../providers/pricing.js';
@@ -265,6 +271,11 @@ export interface LoopDeps {
   strategy?: Strategy;
   tools: readonly Tool[];
   toolCtx: ToolContext;
+  /**
+   * Negative-constraint ledger: recorded dead-end calls are answered locally instead of
+   * re-executed. Owned by the caller (run state / chat session) so it survives cycles.
+   */
+  deadEnds?: DoomLedger;
   /** Lazy tool discovery state (persists across context compaction). */
   loadedToolsState?: LoadedToolsState | null;
   budget: OmnexxConfig['budget'];
@@ -1533,6 +1544,21 @@ export async function runAgentLoop(
           : '';
       const isReadOnlyVerifyShell = verifyNormCmd.length > 0;
       const mutationTool = tool?.readOnly !== true && !isReadOnlyVerifyShell;
+      // Negative-constraint ledger identity for this call: checked before execution,
+      // recorded/resolved after. The resolved tool name keys the entry (aliases collapse).
+      // (Verification-cache invalidation lives post-execution below, keyed on mutationTool.)
+      const deadEnd = deps.deadEnds
+        ? {
+            target: extractTargetPath(
+              tool?.name ?? call.name,
+              call.input,
+              deps.toolCtx.jail.resolve('.', 'read'),
+            ),
+            hash: deadEndArgsHash(call.input),
+          }
+        : undefined;
+      let deadEndBlocked = false;
+      let ledgerSkip = false;
       const toolStart = deps.clock.now();
       deps.events.emit('tool.start', {
         tool: call.name,
@@ -1545,7 +1571,18 @@ export async function runAgentLoop(
         ),
       });
       if (!tool) {
-        content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        // An invented name repeated verbatim is a dead end like any other.
+        const block =
+          deps.deadEnds && deadEnd
+            ? deps.deadEnds.check(call.name, deadEnd.hash, deadEnd.target)
+            : undefined;
+        if (block) {
+          deadEndBlocked = true;
+          deps.events.emit('tool.dead_end', { tool: call.name, path: deadEnd?.target, turn: turns });
+          content = block;
+        } else {
+          content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        }
         isError = true;
       } else {
         const prepare = (v: unknown) => (tool.normalize ? tool.normalize(v) : v);
@@ -1602,8 +1639,24 @@ export async function runAgentLoop(
           if (refused) {
             content = `refused: ${hint}`;
             isError = true;
+            // A deadline refusal is transient state, not a dead end: never recorded.
+            ledgerSkip = true;
           } else {
             // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
+            // Negative-constraint ledger: an identical call already failed; answer from
+            // the record instead of paying another round trip for the same failure.
+            let deadEndBlock: string | undefined;
+            if (deps.deadEnds && deadEnd) {
+              deadEndBlock = deps.deadEnds.check(tool.name, deadEnd.hash, deadEnd.target);
+              if (deadEndBlock) {
+                deadEndBlocked = true;
+                deps.events.emit('tool.dead_end', {
+                  tool: tool.name,
+                  path: deadEnd.target,
+                  turn: turns,
+                });
+              }
+            }
             let shortCircuit: string | undefined;
             let shortCircuitError = false;
             const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
@@ -1648,7 +1701,11 @@ export async function runAgentLoop(
                 }
               }
             }
-            if (shortCircuit) {
+            if (deadEndBlock) {
+              content = deadEndBlock;
+              isError = true;
+              miss = false;
+            } else if (shortCircuit) {
               content = shortCircuit;
               isError = shortCircuitError;
               miss = false;
@@ -1808,6 +1865,22 @@ export async function runAgentLoop(
           kernelConstraints.push(rolled.constraint);
         }
       }
+      // Ledger bookkeeping: a real failure becomes a dead end; a success clears one.
+      // Short-circuited calls already counted their block in check(); refusals skip.
+      if (deps.deadEnds && deadEnd && !deadEndBlocked && !ledgerSkip) {
+        if (isError) {
+          deps.deadEnds.record(
+            {
+              tool: tool?.name ?? call.name,
+              args: deadEnd.hash,
+              result: normalizeErrorSig(content),
+            },
+            { targetPath: deadEnd.target, turn: turns },
+          );
+        } else {
+          deps.deadEnds.resolve(tool?.name ?? call.name, deadEnd.hash, deadEnd.target);
+        }
+      }
       return {
         type: 'tool_result',
         toolUseId: call.id,
@@ -1829,6 +1902,24 @@ export async function runAgentLoop(
       } catch (err) {
         if (err instanceof StopRequested) throw err;
         const message = err instanceof Error ? err.message : String(err);
+        // A throw is a failure too: record it so an identical retry short-circuits.
+        if (deps.deadEnds) {
+          deps.deadEnds.record(
+            {
+              tool: call.name,
+              args: deadEndArgsHash(call.input),
+              result: normalizeErrorSig(message),
+            },
+            {
+              targetPath: extractTargetPath(
+                call.name,
+                call.input,
+                deps.toolCtx.jail.resolve('.', 'read'),
+              ),
+              turn: turns,
+            },
+          );
+        }
         return {
           type: 'tool_result',
           toolUseId: call.id,

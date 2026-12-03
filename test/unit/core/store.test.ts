@@ -54,6 +54,7 @@ export function sampleState(over: Partial<RunState> = {}): RunState {
     warned: [],
     recordedCycle: 0,
     checkpoints: [],
+    deadEnds: [],
     disabledWorkers: [],
     noChecks: false,
     writing: false,
