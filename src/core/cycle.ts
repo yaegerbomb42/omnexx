@@ -688,6 +688,7 @@ export async function stepAct(run: Run): Promise<void> {
             },
           }
         : {}),
+      contextWindow: maxWindow,
       compaction: {
         settings: {
           clearAt: run.config.context.clear_tool_results_at,

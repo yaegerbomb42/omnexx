@@ -25,6 +25,7 @@ import { narrateTool } from '../telemetry/narrate.js';
 import { shouldFailover } from '../providers/router.js';
 import { isQuotaError } from '../providers/sticky.js';
 import { ProviderError } from '../errors.js';
+import { stableJsonStringify } from '../providers/cache-pinning.js';
 import {
   budgetTokens,
   totalInput,
@@ -392,6 +393,8 @@ export interface LoopDeps {
     microModels?: readonly ResolvedModel[];
     plannerModels?: readonly ResolvedModel[];
   };
+  /** Maximum context window for the primary model (clamps compaction thresholds and triggers overflow recovery). */
+  contextWindow?: number;
 }
 
 /** Uncalibrated size of the prompt the provider will see, and that size scaled by the model's ratio. */
@@ -621,6 +624,18 @@ export async function runAgentLoop(
   let cycleTokens = 0;
   let consecutiveStalls = 0;
   const loopStartedAt = deps.clock.now();
+  // Counterfactual negative-constraint cache: exact failing read/edit calls never re-run until a mutation succeeds.
+  const failedDeterministicCalls = new Map<string, string>();
+  const DETERMINISTIC_FAIL_CACHE_TOOLS = new Set([
+    'read',
+    'str_replace',
+    'multi_edit',
+    'replace_lines',
+    'outline',
+    'read_symbol',
+  ]);
+  const OVERFLOW_400_RE =
+    /context.?length|maximum context|too many tokens|prompt is too long|exceeds.*limit|input.*too long/i;
   let finalText = '';
   let todos: readonly TodoItem[] = [];
   let todoNudged = false;
@@ -797,7 +812,15 @@ export async function runAgentLoop(
     }
 
     if (deps.compaction && turns > 0) {
-      const settings = missAwareSettings(deps.compaction.settings, cacheMisses, turns - 1);
+      const baseSettings = missAwareSettings(deps.compaction.settings, cacheMisses, turns - 1);
+      const settings =
+        deps.contextWindow !== undefined && deps.contextWindow > 0
+          ? {
+              ...baseSettings,
+              clearAt: Math.min(baseSettings.clearAt, Math.floor(deps.contextWindow * 0.45)),
+              compactAt: Math.min(baseSettings.compactAt, Math.floor(deps.contextWindow * 0.72)),
+            }
+          : baseSettings;
       // When the user set a per-turn budget, enforce it as the history ceiling (target cap).
       const effective = budgetPlan
         ? { ...settings, budget: budgetPlan.compactionTarget }
@@ -828,6 +851,7 @@ export async function runAgentLoop(
     // Attempts in a row where some provider answered 5xx, and the last one that did.
     let serverFailures = 0;
     let badRequests = 0;
+    let overflowFolded = false;
     let lastServerFailure: ResolvedModel | undefined;
     let attempted: { provider: string; id: string } | undefined;
     try {
@@ -1052,6 +1076,46 @@ export async function runAgentLoop(
               });
               return r;
             } catch (err) {
+              // Context overflow 400: emergency fold old turns once instead of retrying the identical oversized prompt.
+              if (
+                err instanceof ProviderError &&
+                err.status === 400 &&
+                OVERFLOW_400_RE.test(err.message) &&
+                !overflowFolded &&
+                messages.length > 3
+              ) {
+                overflowFolded = true;
+                const beforeTokens = contextTokens(messages);
+                const fallbackSettings: CompactionSettings = {
+                  clearAt: 1,
+                  keepToolResults: 2,
+                  compactAt: 1,
+                  keepTurns: 2,
+                };
+                const folded = deps.compaction
+                  ? await manageContext(
+                      messages,
+                      ctx.anchor ?? ctx.first,
+                      ctx.pinned ? { ...fallbackSettings, pinned: ctx.pinned } : fallbackSettings,
+                      deps.compaction.summarize,
+                      ({ kind, ...rest }) => {
+                        deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
+                      },
+                    )
+                  : messages[0]
+                    ? [messages[0], ...messages.slice(-2)]
+                    : messages.slice(-2);
+                messages = folded;
+                pendingFold = true;
+                pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+                deps.events.emit('context.overflow_recovered', {
+                  turn: turns,
+                  beforeTokens,
+                  afterTokens: contextTokens(messages),
+                  provider: m.provider,
+                });
+                throw new ProviderError(err.message, { retryable: true, status: 400 });
+              }
               // A 400 is usually our own mistake, but behind a model pool the next try can land on
               // a different model: give it two more chances before failing the call.
               if (
@@ -1374,11 +1438,26 @@ export async function runAgentLoop(
           } else {
             // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
             let shortCircuit: string | undefined;
+            let shortCircuitError = false;
+            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
+              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
+              : undefined;
+            if (callSig !== undefined) {
+              const priorErr = failedDeterministicCalls.get(callSig);
+              if (priorErr !== undefined) {
+                shortCircuit = `[blocked: identical ${tool.name} call already failed (${priorErr}); try a different path, line range, or snippet]`;
+                shortCircuitError = true;
+                deps.events.emit('tool.short_circuit_repeat_error', {
+                  tool: tool.name,
+                  turn: turns,
+                });
+              }
+            }
             // Unchanged re-reads are handled by the read tool's own guard, which reports the
             // tokens saved so the usage ledger records them as repeat_read savings.
             // Redundant verification: the exact same read-only checker ran back-to-back with zero
             // mutating tools since, so the tree is unchanged — short-circuit to "already green".
-            {
+            if (!shortCircuit) {
               const cmd = (parsed.data as { command?: unknown }).command;
               const isShell = tool.name === 'bash' || tool.name === 'shell' || tool.name === 'run';
               if (
@@ -1394,7 +1473,7 @@ export async function runAgentLoop(
             }
             if (shortCircuit) {
               content = shortCircuit;
-              isError = false;
+              isError = shortCircuitError;
               miss = false;
             } else {
               const deadlineMs = deps.deadlineMs;
@@ -1422,6 +1501,11 @@ export async function runAgentLoop(
               isError = out.isError === true;
               miss = out.miss === true;
               savedTokens = out.savedTokens ?? 0;
+              if (!isError && !tool.readOnly) {
+                failedDeterministicCalls.clear();
+              } else if (isError && callSig !== undefined) {
+                failedDeterministicCalls.set(callSig, content.slice(0, 160));
+              }
               if (out.final && !isError) finished.now = true;
               if (isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
                 branchState.riskyToolFailed = true;
