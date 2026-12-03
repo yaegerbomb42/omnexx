@@ -37,6 +37,14 @@ export interface EvalTaskResult {
   turns: number;
   tool_calls: number;
   calls_per_turn: number;
+  /** File slices read (batched reads count per slice). */
+  reads: number;
+  /** Reads repeating an already-read slice with no intervening mutation of that path. */
+  rereads: number;
+  /** rereads / reads; the trajectory A/B gate requires this not to worsen. */
+  reread_rate: number;
+  /** Tokens the redundant-read guard saved by short-circuiting unchanged re-reads. */
+  guard_saved_tokens: number;
   wall_ms: number;
   usd: number;
   error?: string;
@@ -54,6 +62,11 @@ export interface EvalSummary {
   total_cached: number;
   total_turns: number;
   avg_turns: number;
+  total_reads: number;
+  total_rereads: number;
+  /** total_rereads / total_reads across tasks; 0 when nothing was read. */
+  reread_rate: number;
+  total_guard_saved_tokens: number;
   total_wall_ms: number;
   avg_wall_ms: number;
   total_usd: number;

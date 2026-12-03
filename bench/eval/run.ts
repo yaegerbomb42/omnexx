@@ -2,7 +2,7 @@ import { program } from 'commander';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { efficiency } from '../efficiency.ts';
+import { efficiency, readRunEvents, rereadStats, type RereadStats } from '../efficiency.ts';
 import { OmnexxRunner } from '../runners/omnexx.ts';
 import { EVAL_TASKS } from './tasks.ts';
 import type { EvalSummary, EvalTask, EvalTaskResult } from './types.ts';
@@ -30,6 +30,7 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
     let turns = 0;
     let tool_calls = 0;
     let calls_per_turn = 0;
+    let rereads: RereadStats = { reads: 0, rereads: 0, reread_rate: 0, guard_saved_tokens: 0 };
     let verifyDir = workDir;
 
     if (opts.mode === 'sim') {
@@ -41,6 +42,7 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       tokens_out = sim.tokens_out;
       cached = sim.cached;
       usd = sim.usd;
+      rereads = rereadStats(sim.events);
       const eff = efficiency(sim.events, { start, end: Date.now() });
       if (eff) {
         turns = eff.turns;
@@ -72,6 +74,9 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       if (out.resultDir) {
         verifyDir = out.resultDir;
       }
+      // The runner saves the run's events next to the work dir; the re-read rate the
+      // trajectory gate compares comes from those tool.call events.
+      rereads = rereadStats(await readRunEvents(`${workDir}.run`));
     }
 
     const wall_ms = Date.now() - start;
@@ -87,6 +92,10 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       turns,
       tool_calls,
       calls_per_turn,
+      reads: rereads.reads,
+      rereads: rereads.rereads,
+      reread_rate: rereads.reread_rate,
+      guard_saved_tokens: rereads.guard_saved_tokens,
       wall_ms,
       usd,
     };
@@ -106,6 +115,10 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       turns: 0,
       tool_calls: 0,
       calls_per_turn: 0,
+      reads: 0,
+      rereads: 0,
+      reread_rate: 0,
+      guard_saved_tokens: 0,
       wall_ms,
       usd: 0,
       error: err instanceof Error ? err.message : String(err),
@@ -123,6 +136,9 @@ function summarize(mode: 'sim' | 'omnexx', results: EvalTaskResult[]): EvalSumma
   const total_cached = results.reduce((s, r) => s + r.cached, 0);
   const total_tokens = total_tokens_in + total_tokens_out + total_cached;
   const total_turns = results.reduce((s, r) => s + r.turns, 0);
+  const total_reads = results.reduce((s, r) => s + r.reads, 0);
+  const total_rereads = results.reduce((s, r) => s + r.rereads, 0);
+  const total_guard_saved_tokens = results.reduce((s, r) => s + r.guard_saved_tokens, 0);
   const total_wall_ms = results.reduce((s, r) => s + r.wall_ms, 0);
   const total_usd = results.reduce((s, r) => s + r.usd, 0);
 
@@ -137,6 +153,10 @@ function summarize(mode: 'sim' | 'omnexx', results: EvalTaskResult[]): EvalSumma
     total_cached,
     total_turns,
     avg_turns: total > 0 ? total_turns / total : 0,
+    total_reads,
+    total_rereads,
+    reread_rate: total_reads ? Number((total_rereads / total_reads).toFixed(3)) : 0,
+    total_guard_saved_tokens,
     total_wall_ms,
     avg_wall_ms: total > 0 ? total_wall_ms / total : 0,
     total_usd,
@@ -151,12 +171,12 @@ function printSummary(summary: EvalSummary): void {
     const status = r.passed ? 'PASS' : 'FAIL';
     const detail = r.error ?? r.reason ?? '';
     console.log(
-      `[${status}] ${r.taskId.padEnd(20)} | tokens=${String(r.total_tokens).padStart(6)} | turns=${String(r.turns).padStart(2)} | calls=${String(r.tool_calls).padStart(2)} | wall=${r.wall_ms}ms${detail ? ` | ${detail}` : ''}`,
+      `[${status}] ${r.taskId.padEnd(20)} | tokens=${String(r.total_tokens).padStart(6)} | turns=${String(r.turns).padStart(2)} | calls=${String(r.tool_calls).padStart(2)} | rereads=${r.rereads}/${r.reads} | wall=${r.wall_ms}ms${detail ? ` | ${detail}` : ''}`,
     );
   }
   console.log('------------------------------------------------------------');
   console.log(
-    `Pass rate: ${pct}% (${summary.passed}/${summary.total}) | Total tokens: ${summary.total_tokens} (in=${summary.total_tokens_in}, out=${summary.total_tokens_out}, cached=${summary.total_cached}) | Turns: ${summary.total_turns} (avg ${summary.avg_turns.toFixed(1)}) | Wall-clock: ${summary.total_wall_ms}ms`,
+    `Pass rate: ${pct}% (${summary.passed}/${summary.total}) | Total tokens: ${summary.total_tokens} (in=${summary.total_tokens_in}, out=${summary.total_tokens_out}, cached=${summary.total_cached}) | Turns: ${summary.total_turns} (avg ${summary.avg_turns.toFixed(1)}) | Re-read rate: ${summary.reread_rate} (${summary.total_rereads}/${summary.total_reads}, guard saved ${summary.total_guard_saved_tokens} tok) | Wall-clock: ${summary.total_wall_ms}ms`,
   );
 }
 
