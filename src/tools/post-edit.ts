@@ -472,6 +472,100 @@ export async function diagnoseInMemory(
 }
 
 /**
+ * Module-resolution diagnostics: normal mid-task (the imported module may not exist yet), so
+ * they warn post-write but never block a write.
+ */
+const NON_BLOCKING_CODES: ReadonlySet<string> = new Set(['TS2307', 'TS7016', 'TS2792']);
+
+/** Short repair direction for the type errors a write most often introduces. */
+const FIX_HINTS: Readonly<Record<string, string>> = {
+  TS2322: 'make the value match the declared type, or change the annotation',
+  TS2345: 'make the argument match the parameter type',
+  TS2339: 'the property does not exist on that type — check the name or extend the type',
+  TS2304: 'define or import this name before use',
+  TS2551: 'check the spelling — the message suggests a close name',
+  TS2554: 'match the number of arguments the callee expects',
+  TS7006: 'add a type annotation (implicit any)',
+  TS18048: 'guard against undefined before use',
+  TS18047: 'guard against null before use',
+  TS2349: 'this value is not callable — check what it holds',
+  TS2352: 'the conversion is not allowed — convert through a compatible type',
+  TS2367: 'the compared types never overlap — check the comparison',
+  TS2741: 'add the missing required property',
+  TS2739: 'add the missing required properties',
+  TS2740: 'add the missing required properties',
+  TS2559: 'the object has no properties in common with the target type',
+  TS2344: 'make the type argument satisfy its constraint',
+  TS7053: 'indexing needs an index signature or a narrower key type',
+};
+
+/**
+ * A diagnostic blocks a write only when it is a net-new type error in the written file itself:
+ * breakage in importing files and module-resolution errors stay warnings (normal mid-task).
+ */
+export function isBlockingDiag(d: Diag): boolean {
+  return d.file === undefined && !NON_BLOCKING_CODES.has(d.code);
+}
+
+/** Total chars one guard rejection may return, snippet included. */
+export const MAX_GUARD_CHARS = 2_000;
+const GUARD_SNIPPET_LINES = 11;
+const GUARD_LINE_CHARS = 200;
+
+function renderGuardRejection(
+  label: string,
+  after: string,
+  blocking: readonly Diag[],
+  warnings: number,
+): string {
+  const n = blocking.length;
+  const rows = blocking.slice(0, MAX_DIAGS).map((d) => {
+    const hint = FIX_HINTS[d.code] ?? 'fix this type error';
+    const row = `✗ line ${String(d.line)}: ${d.code} ${d.message} — fix: ${hint}`;
+    return row.length > GUARD_LINE_CHARS ? `${row.slice(0, GUARD_LINE_CHARS - 1)}…` : row;
+  });
+  const more = n > MAX_DIAGS ? `\n(+${String(n - MAX_DIAGS)} more)` : '';
+  const warnNote = warnings
+    ? `\n(${String(warnings)} further warning(s) — unresolved imports or importer breakage — do not block.)`
+    : '';
+  const first = blocking[0];
+  const snippet = first
+    ? `\n\n${renderAnchoredSnippet(after, Math.max(1, first.line), GUARD_SNIPPET_LINES, {
+        message: `${first.code} ${first.message}`,
+      })
+        .split('\n')
+        .map((l) => (l.length > GUARD_LINE_CHARS ? `${l.slice(0, GUARD_LINE_CHARS - 1)}…` : l))
+        .join('\n')}`
+    : '';
+  const text =
+    `write rejected: the proposed content for ${label} introduces ${String(n)} type error${n === 1 ? '' : 's'} ` +
+    `the current file does not have. Nothing was written — the file on disk is unchanged. ` +
+    `Fix and retry write_file:\n${rows.join('\n')}${more}${warnNote}${snippet}`;
+  return text.length > MAX_GUARD_CHARS ? `${text.slice(0, MAX_GUARD_CHARS - 1)}…` : text;
+}
+
+/**
+ * Pre-write diagnostic guard for whole-file writes: the net-new type errors `after` would
+ * introduce in this file block the write before disk is touched, with the diagnostic and a
+ * fix direction in the same result so the repair lands next turn. The baseline is `before`
+ * ('' for a new file), so pre-existing errors never block. Fails open when no checker can
+ * run or it exceeds `timeoutMs` — a slow checker must not stall writes.
+ */
+export async function guardPreWriteDiagnostics(
+  ctx: ToolContext,
+  abs: string,
+  before: string,
+  after: string,
+  label: string,
+  timeoutMs = DIAG_TIMEOUT_MS,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const diags = await diagnoseInMemory(ctx, abs, before, after, timeoutMs);
+  const blocking = diags.filter(isBlockingDiag);
+  if (!blocking.length) return { ok: true };
+  return { ok: false, error: renderGuardRejection(label, after, blocking, diags.length - blocking.length) };
+}
+
+/**
  * After a successful write: format the file with the project's formatter (if configured and
  * fast) and check it. Returns text to append to the edit result: "" when there is nothing to say.
  * Never throws; a missing formatter or checker just means no note.

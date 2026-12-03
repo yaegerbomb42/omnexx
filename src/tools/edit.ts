@@ -6,7 +6,12 @@ import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
-import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import {
+  diagnoseInMemory,
+  guardPreWriteDiagnostics,
+  preWriteSyntaxCheck,
+  renderAnchoredSnippet,
+} from './post-edit.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -390,7 +395,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit.`,
+  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit. Writes introducing type errors are rejected pre-write with diagnostics.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {
@@ -432,6 +437,10 @@ export const writeFileTool: Tool<typeof writeSchema> = {
     }
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, input.content);
     if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    // Whole-file writes are the highest-blast-radius mutation: net-new type errors reject
+    // pre-disk (pre-existing errors never block; unresolved imports stay warnings).
+    const diagGuard = await guardPreWriteDiagnostics(ctx, abs, before, input.content, input.path);
+    if (!diagGuard.ok) return fail(diagGuard.error);
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, input.content);
     recordEdit(ctx, abs);
