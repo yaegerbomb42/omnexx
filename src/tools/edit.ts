@@ -12,6 +12,7 @@ import {
   renderBlockingDiags,
   renderEditConfirmation,
   renderGuardRejection,
+  renderWriteGuardRejection,
 } from './post-edit.js';
 import type { Diag } from './ts-check.js';
 import { outlineDelta } from './outline.js';
@@ -455,7 +456,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix direction — repair in the same turn. alternatives races replacements; first type-clean wins.',
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix — repair in the same turn. alternatives races replacements; first type-clean wins.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -506,7 +507,7 @@ const multiSchema = z.strictObject({
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply several str_replace edits to one file atomically, in order. Same pre-write type guard as str_replace. candidates races edit sets — first passing wins.',
+    'Apply several str_replace edits to one file atomically, in order. Same pre-write type guard. candidates races edit sets — first passing wins.',
   schema: multiSchema,
   readOnly: false,
   // Models often repeat `path` inside each edit instead of once at the top: hoist it.
@@ -558,7 +559,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit.`,
+  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit. Type-error writes are rejected pre-write.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {
@@ -600,6 +601,18 @@ export const writeFileTool: Tool<typeof writeSchema> = {
     }
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, input.content);
     if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    // Whole-file writes are the highest-blast-radius mutation: net-new type errors reject
+    // pre-disk (pre-existing errors never block; unresolved imports stay warnings).
+    const diagGuard = await guardPreWriteDiagnostics(ctx, abs, before, input.content);
+    if (diagGuard.blocking.length)
+      return fail(
+        renderWriteGuardRejection(
+          input.path,
+          input.content,
+          diagGuard.blocking,
+          diagGuard.warnings.length,
+        ),
+      );
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, input.content);
     recordEdit(ctx, abs);

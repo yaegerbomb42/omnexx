@@ -473,7 +473,7 @@ function renderLogMatches(
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
   description:
-    'Page a command/gate log (400 lines); match filters lines.',
+    'Page a command/gate log (400 lines); match filters.',
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,

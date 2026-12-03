@@ -686,11 +686,17 @@ export async function guardPreWriteDiagnostics(
   timeoutMs = DIAG_TIMEOUT_MS,
 ): Promise<PreWriteGuard> {
   const diags = await diagnoseInMemory(ctx, abs, before, after, timeoutMs);
-  const blocking = diags.filter(
-    (d) => d.file === undefined && !NON_BLOCKING_DIAG_CODES.has(d.code),
-  );
+  const blocking = diags.filter(isBlockingDiag);
   const warnings = diags.filter((d) => !blocking.includes(d));
   return { blocking, warnings };
+}
+
+/**
+ * A diagnostic blocks a write only when it is a net-new type error in the written file itself:
+ * breakage in importing files and module-resolution errors stay warnings (normal mid-task).
+ */
+export function isBlockingDiag(d: Diag): boolean {
+  return d.file === undefined && !NON_BLOCKING_DIAG_CODES.has(d.code);
 }
 
 /** One blocking diagnostic as `line L: TSxxxx message — fix direction`. */
@@ -726,6 +732,71 @@ export function renderGuardRejection(
     `edit rejected before writing: it introduces ${String(blocking.length)} new type error${blocking.length > 1 ? 's' : ''} in ${path}. ` +
     `The file on disk is unchanged. Fix the edit and re-issue it:\n${renderBlockingDiags(blocking)}\n\n${snippet}`
   );
+}
+
+/** Total chars one write-guard rejection may return, snippet included. */
+export const MAX_GUARD_CHARS = 2_000;
+const WRITE_GUARD_SNIPPET_LINES = 11;
+const WRITE_GUARD_LINE_CHARS = 200;
+const WRITE_GUARD_MAX_DIAGS = 3;
+
+/** Short repair direction for the type errors a write most often introduces. */
+const WRITE_FIX_HINTS: Readonly<Record<string, string>> = {
+  TS2322: 'make the value match the declared type, or change the annotation',
+  TS2345: 'make the argument match the parameter type',
+  TS2339: 'the property does not exist on that type — check the name or extend the type',
+  TS2304: 'define or import this name before use',
+  TS2551: 'check the spelling — the message suggests a close name',
+  TS2554: 'match the number of arguments the callee expects',
+  TS7006: 'add a type annotation (implicit any)',
+  TS18048: 'guard against undefined before use',
+  TS18047: 'guard against null before use',
+  TS2349: 'this value is not callable — check what it holds',
+  TS2352: 'the conversion is not allowed — convert through a compatible type',
+  TS2367: 'the compared types never overlap — check the comparison',
+  TS2741: 'add the missing required property',
+  TS2739: 'add the missing required properties',
+  TS2740: 'add the missing required properties',
+  TS2559: 'the object has no properties in common with the target type',
+  TS2344: 'make the type argument satisfy its constraint',
+  TS7053: 'indexing needs an index signature or a narrower key type',
+};
+
+/**
+ * The rejection write_file returns instead of writing: the whole-file overwrite never lands, so
+ * the header says nothing was written and the rows carry fix directions plus an anchored snippet
+ * at the first error. Hard-capped at MAX_GUARD_CHARS.
+ */
+export function renderWriteGuardRejection(
+  label: string,
+  after: string,
+  blocking: readonly Diag[],
+  warnings: number,
+): string {
+  const n = blocking.length;
+  const rows = blocking.slice(0, WRITE_GUARD_MAX_DIAGS).map((d) => {
+    const hint = WRITE_FIX_HINTS[d.code] ?? 'fix this type error';
+    const row = `✗ line ${String(d.line)}: ${d.code} ${d.message} — fix: ${hint}`;
+    return row.length > WRITE_GUARD_LINE_CHARS ? `${row.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : row;
+  });
+  const more = n > WRITE_GUARD_MAX_DIAGS ? `\n(+${String(n - WRITE_GUARD_MAX_DIAGS)} more)` : '';
+  const warnNote = warnings
+    ? `\n(${String(warnings)} further warning(s) — unresolved imports or importer breakage — do not block.)`
+    : '';
+  const first = blocking[0];
+  const snippet = first
+    ? `\n\n${renderAnchoredSnippet(after, Math.max(1, first.line), WRITE_GUARD_SNIPPET_LINES, {
+        message: `${first.code} ${first.message}`,
+      })
+        .split('\n')
+        .map((l) => (l.length > WRITE_GUARD_LINE_CHARS ? `${l.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : l))
+        .join('\n')}`
+    : '';
+  const text =
+    `write rejected: the proposed content for ${label} introduces ${String(n)} type error${n === 1 ? '' : 's'} ` +
+    `the current file does not have. Nothing was written — the file on disk is unchanged. ` +
+    `Fix and retry write_file:\n${rows.join('\n')}${more}${warnNote}${snippet}`;
+  return text.length > MAX_GUARD_CHARS ? `${text.slice(0, MAX_GUARD_CHARS - 1)}…` : text;
 }
 
 /**

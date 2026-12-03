@@ -29,7 +29,7 @@ const schema = z.strictObject({
 export const replaceLinesTool: Tool<typeof schema> = {
   name: 'replace_lines',
   description:
-    'Replace a line range without repeating the old text; read it with anchors: true first.',
+    'Replace a line range without repeating old text; read with anchors: true first.',
   schema,
   readOnly: false,
   normalize: (input) => {

@@ -232,7 +232,7 @@ async function readMany(
 
 export const readTool: Tool<typeof schema> = {
   name: 'read',
-  description: `Read files with line numbers; a long file needs a range.`,
+  description: `Read files with line numbers; long files need a range.`,
   schema,
   readOnly: true,
   concurrent: true,
