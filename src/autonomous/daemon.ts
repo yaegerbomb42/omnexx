@@ -130,11 +130,7 @@ export function boundPlan(plan: TaskExecutionPlan): TaskExecutionPlan {
 
 /** Single-turn Architect prompt; injected (LLM-backed). */
 export interface ArchitectPlanner {
-  plan(
-    task: QueuedTask,
-    signal?: AbortSignal,
-    onProgress?: () => void,
-  ): Promise<TaskExecutionPlan>;
+  plan(task: QueuedTask, signal?: AbortSignal, onProgress?: () => void): Promise<TaskExecutionPlan>;
 }
 
 export interface ToolCallRecord {

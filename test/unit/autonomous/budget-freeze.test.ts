@@ -23,7 +23,11 @@ import {
   type TaskExecutor,
   type TurnResult,
 } from '../../../src/autonomous/daemon.js';
-import { BudgetRefusalError, createBudgetEnforcer, createDaemonBudgetGate } from '../../../src/autonomous/budget-gate.js';
+import {
+  BudgetRefusalError,
+  createBudgetEnforcer,
+  createDaemonBudgetGate,
+} from '../../../src/autonomous/budget-gate.js';
 import { AutonomousStateStore, type QueuedTask } from '../../../src/autonomous/state-store.js';
 import type { ShippingController } from '../../../src/autonomous/shipping.js';
 import type { VerificationPipeline } from '../../../src/autonomous/verification-pipeline.js';
@@ -66,7 +70,10 @@ interface Rig {
   task: QueuedTask;
 }
 
-async function rig(executor: TaskExecutor, extra: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]> = {}): Promise<Rig> {
+async function rig(
+  executor: TaskExecutor,
+  extra: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]> = {},
+): Promise<Rig> {
   const { repo, head } = await seededRepo();
   const store = new AutonomousStateStore({ repoRoot: repo, dbPath: ':memory:' });
   await store.open();
@@ -242,7 +249,12 @@ describe('ship resets unproductive spend', () => {
     };
     const verifier = {
       verify: () =>
-        Promise.resolve({ outcome: 'PASS', diagnostics: [], stages: [], bloatNeedsHumanReview: false }),
+        Promise.resolve({
+          outcome: 'PASS',
+          diagnostics: [],
+          stages: [],
+          bloatNeedsHumanReview: false,
+        }),
     } as unknown as VerificationPipeline;
     const shipper = {
       ship: () =>
@@ -282,7 +294,12 @@ describe('corrupt budget ledger', () => {
     };
     const verifier = {
       verify: () =>
-        Promise.resolve({ outcome: 'PASS', diagnostics: [], stages: [], bloatNeedsHumanReview: false }),
+        Promise.resolve({
+          outcome: 'PASS',
+          diagnostics: [],
+          stages: [],
+          bloatNeedsHumanReview: false,
+        }),
     } as unknown as VerificationPipeline;
     const shipper = {
       ship: () =>
@@ -330,7 +347,10 @@ describe('corrupt budget ledger', () => {
         throw err;
       }
     }
-    const governor = new DaemonBudgetGovernor({ ledger: new CorruptEntriesLedger(), priceCard: {} });
+    const governor = new DaemonBudgetGovernor({
+      ledger: new CorruptEntriesLedger(),
+      priceCard: {},
+    });
     const enforcer = createBudgetEnforcer(governor);
     const decision = enforcer.reserve('task-1', { tokens: 1, usd: 0.01 });
     expect(decision.allowed).toBe(false);

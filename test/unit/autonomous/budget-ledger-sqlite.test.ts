@@ -59,7 +59,9 @@ describe('SqliteBudgetLedger', () => {
     const ledger = new SqliteBudgetLedger(store);
     ledger.record(entry());
     ledger.record(entry({ at: 1_700_000_001_000, usd: 0, tokens: 0, shipped: true }));
-    ledger.record(entry({ at: 1_700_000_002_000, usd: 0, tokens: 0, taskId: '', circuitReset: true }));
+    ledger.record(
+      entry({ at: 1_700_000_002_000, usd: 0, tokens: 0, taskId: '', circuitReset: true }),
+    );
     const entries = ledger.entries();
     expect(entries).toHaveLength(3);
     expect(entries[1]?.shipped).toBe(true);

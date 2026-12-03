@@ -17,10 +17,7 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { git } from '../git/git.js';
 import { blobsChanged } from './fingerprint.js';
-import {
-  BudgetLedgerCorruptError,
-  type LedgerEntry,
-} from '../core/budgetGovernor.js';
+import { BudgetLedgerCorruptError, type LedgerEntry } from '../core/budgetGovernor.js';
 
 export const AUTONOMOUS_DB_REL_PATH = '.omnexx/autonomous.db';
 export const GIT_NOTES_REF = 'refs/notes/omnexx-auto';
@@ -319,11 +316,7 @@ export function tombstoneCooldownsFromHours(
   strike1Hours: number,
   strike2Hours: number,
 ): readonly number[] {
-  return [
-    strike1Hours * 3_600_000,
-    strike2Hours * 3_600_000,
-    ...TOMBSTONE_COOLDOWNS_MS.slice(2),
-  ];
+  return [strike1Hours * 3_600_000, strike2Hours * 3_600_000, ...TOMBSTONE_COOLDOWNS_MS.slice(2)];
 }
 
 type Row = Record<string, unknown>;

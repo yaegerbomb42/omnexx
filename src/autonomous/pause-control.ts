@@ -69,7 +69,9 @@ export function writeDaemonControlAck(controlPath: string, ack: DaemonControlAck
 /** CLI side: the daemon's latest ack, or null when none/unreadable. */
 export function readDaemonControlAck(controlPath: string): DaemonControlAck | null {
   try {
-    const parsed = JSON.parse(readFileSync(daemonControlAckPath(controlPath), 'utf8')) as Partial<DaemonControlAck>;
+    const parsed = JSON.parse(
+      readFileSync(daemonControlAckPath(controlPath), 'utf8'),
+    ) as Partial<DaemonControlAck>;
     if (
       (parsed.action === 'pause' || parsed.action === 'resume') &&
       (parsed.state === 'parked' || parsed.state === 'resumed') &&
@@ -297,7 +299,8 @@ export async function requestDaemonStop(
     return {
       signaled: false,
       running: true,
-      detail: 'lock does not verify (host/boot mismatch); stop recorded in the control file, no signal sent',
+      detail:
+        'lock does not verify (host/boot mismatch); stop recorded in the control file, no signal sent',
     };
   }
   try {

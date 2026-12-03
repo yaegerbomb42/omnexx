@@ -16,10 +16,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import pc from 'picocolors';
 import { buildDaemonBudgetGate } from '../../autonomous/budget-gate.js';
-import type {
-  DaemonBudgetEnforcer,
-  DaemonUsageRecorder,
-} from '../../autonomous/budget-gate.js';
+import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from '../../autonomous/budget-gate.js';
 import type {
   ArchitectPlanner,
   BudgetGate,

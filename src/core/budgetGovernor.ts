@@ -517,10 +517,7 @@ export class DaemonBudgetGovernor {
     }
   }
 
-  private reserveChecked(
-    taskId: string,
-    estimate: { tokens: number; usd: number },
-  ): UsageDecision {
+  private reserveChecked(taskId: string, estimate: { tokens: number; usd: number }): UsageDecision {
     // Surface ledger corruption to reserve()'s fail-closed handler before
     // isCircuitOpen() folds it into a plain open-circuit refusal.
     this.ledger.entries();
@@ -710,10 +707,7 @@ export class DaemonBudgetGovernor {
    * throw on a missing/mismatched file) — for resume decisions that only
    * need the refusal code and resume time.
    */
-  async peekFrozenContext(
-    taskId: string,
-    contextPath: string,
-  ): Promise<FrozenContext | undefined> {
+  async peekFrozenContext(taskId: string, contextPath: string): Promise<FrozenContext | undefined> {
     try {
       const frozen = (await readJson(contextPath)) as FrozenContext;
       if (frozen.taskId !== taskId || (frozen.status as unknown as string) !== 'PAUSED_BUDGET') {

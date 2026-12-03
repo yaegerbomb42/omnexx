@@ -203,7 +203,9 @@ export interface DaemonBudgetEnforcer {
  */
 export function isBudgetLedgerCorruptError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
-  return err.name === 'BudgetLedgerCorruptError' || err.constructor?.name === 'BudgetLedgerCorruptError';
+  return (
+    err.name === 'BudgetLedgerCorruptError' || err.constructor?.name === 'BudgetLedgerCorruptError'
+  );
 }
 
 const corruptRefusal = (): BudgetRefusalError =>

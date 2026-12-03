@@ -276,10 +276,7 @@ describe('DaemonBudgetGovernor reserve/settle', () => {
 
   it('settle writes the ledger and warns at the soft cap', () => {
     const events: BudgetEvent[] = [];
-    const { governor, ledger } = makeGovernor(
-      { taskSoftTokens: 100, taskSoftWarnAt: 0.8 },
-      events,
-    );
+    const { governor, ledger } = makeGovernor({ taskSoftTokens: 100, taskSoftWarnAt: 0.8 }, events);
     governor.settle('task-1', { tokens: 85, usd: 0.02 });
     expect(ledger.entries()).toHaveLength(1);
     expect(governor.taskUsage('task-1')).toEqual({ tokens: 85, usd: 0.02 });

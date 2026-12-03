@@ -19,7 +19,9 @@ import {
 import type { AutonomousPaths } from '../../../src/autonomous/state.js';
 import { readBootId } from '../../../src/daemon/boot-id.js';
 
-async function pathsWithLock(lock: { host: string; bootId: string } | null): Promise<AutonomousPaths> {
+async function pathsWithLock(
+  lock: { host: string; bootId: string } | null,
+): Promise<AutonomousPaths> {
   const dir = await mkdtemp(join(tmpdir(), 'omnexx-pause-ctl-'));
   mkdirSync(join(dir, '.omnexx'), { recursive: true });
   const paths: AutonomousPaths = {
@@ -34,7 +36,12 @@ async function pathsWithLock(lock: { host: string; bootId: string } | null): Pro
   if (lock) {
     writeFileSync(
       paths.lockPath,
-      JSON.stringify({ pid: process.pid, host: lock.host, bootId: lock.bootId, startedAt: Date.now() }),
+      JSON.stringify({
+        pid: process.pid,
+        host: lock.host,
+        bootId: lock.bootId,
+        startedAt: Date.now(),
+      }),
     );
   }
   return paths;

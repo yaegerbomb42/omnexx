@@ -291,9 +291,7 @@ export async function readBurn(paths: AutonomousPaths, nowMs: number): Promise<B
     db = new sqlite.DatabaseSync(paths.dbPath, { readOnly: true });
     const hasEntries =
       db
-        .prepare(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'budget_entries'`,
-        )
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'budget_entries'`)
         .get() !== undefined;
     if (hasEntries) {
       const window = (windowMs: number): { tokens: number; usd: number } => {

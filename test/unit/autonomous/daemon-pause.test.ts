@@ -70,6 +70,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 5_000): Promise<void> {
 
 interface Rig {
   repo: string;
+  head: string;
   store: AutonomousStateStore;
   daemon: AutonomousDaemon;
   task: QueuedTask;
@@ -126,7 +127,7 @@ async function rig(
     headPollMs: 10,
     ...extra,
   });
-  return { repo, store, daemon, task, controlPath };
+  return { repo, head, store, daemon, task, controlPath };
 }
 
 const taskStatus = (r: Rig): string | undefined =>
@@ -208,7 +209,12 @@ describe('turn-boundary operator pause', () => {
     };
     const executor: TaskExecutor = { executeTurn: () => Promise.resolve(doneTurn) };
     const ship = { calls: 0 };
-    const r = await rig({ planner, executor, verifier: passVerifier, shipper: mergedShipper(ship) });
+    const r = await rig({
+      planner,
+      executor,
+      verifier: passVerifier,
+      shipper: mergedShipper(ship),
+    });
 
     const cycle = r.daemon.runCycle();
     await waitFor(() => entered);
@@ -290,7 +296,7 @@ describe('watchdog progress', () => {
       priorityScore: 80,
       targetFiles: ['a.txt'],
       findingPayload: { test: 'a.txt' },
-      baseCommitSha: r.task.baseCommitSha,
+      baseCommitSha: r.head,
     });
 
     // Two cycles: the first stalls + quarantines, the second completes.
