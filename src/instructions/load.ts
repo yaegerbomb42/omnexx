@@ -2,6 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { parseFrontmatter } from './frontmatter.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { readTextIfExists } from './read.js';
 
 /** Total instruction budget across every file, in estimated tokens. */
@@ -79,7 +80,7 @@ export async function loadInstructions(
   const rules = await readdir(rulesDir).catch(() => []);
   for (const name of [...rules]
     .filter((n) => n.endsWith('.mdc'))
-    .sort((a, b) => a.localeCompare(b))) {
+    .sort(compareCodeUnits)) {
     await push(`.cursor/rules/${name}`, join(rulesDir, name), true);
   }
   await push(

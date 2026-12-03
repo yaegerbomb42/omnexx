@@ -23,8 +23,14 @@ import { ProvidersUnavailable, StopRequested, withRetry } from '../providers/ret
 import type { CallMeta, CallPurpose } from '../providers/usage-ledger.js';
 import { narrateTool } from '../telemetry/narrate.js';
 import { shouldFailover } from '../providers/router.js';
+import {
+  canHedgePair,
+  completeWithHedge,
+  DEFAULT_HEDGE_DELAY_MS,
+} from '../providers/hedge.js';
 import { isQuotaError } from '../providers/sticky.js';
 import { ProviderError } from '../errors.js';
+import { stableJsonStringify } from '../providers/cache-pinning.js';
 import {
   budgetTokens,
   totalInput,
@@ -69,6 +75,11 @@ import type { SpeculativeBranchRollbackManager } from './runtime/rollback.js';
 import type { CascadeCircuitBreaker } from '../router/circuit-breaker.js';
 import { buildEscalationHandoff } from '../router/escalation-handoff.js';
 import { toolStateProgress } from '../runtime/kernel/telemetry.js';
+import {
+  selectOptimalAction,
+  type ActionCandidate,
+  type PromptIntentWeights,
+} from '../core/hamiltonian.js';
 import { todoItemsOf, todoNudge, todoTool, type TodoItem } from '../tools/todo.js';
 
 /** Thrown inside the retry loop when a pre-flight check refuses the call; ends the cycle, never retried. */
@@ -376,6 +387,21 @@ export interface LoopDeps {
   kernelObjective?: string;
   /** In-memory skills to index into the kernel catalog on its first warm. */
   kernelSkills?: readonly { name: string; description: string; triggerConditions?: string }[];
+  /**
+   * Optional Hamiltonian Objective Function controller: evaluates H(x,u) = T(u) + V(x')
+   * turn-by-turn to dynamically select micro vs planner model chains and emit `hamiltonian.step`.
+   */
+  hamiltonian?: {
+    weights: PromptIntentWeights;
+    failingChecks?: number;
+    openTasks?: number;
+    microModels?: readonly ResolvedModel[];
+    plannerModels?: readonly ResolvedModel[];
+  };
+  /** Maximum context window for the primary model (clamps compaction thresholds and triggers overflow recovery). */
+  contextWindow?: number;
+  /** Speculative tail-latency hedge delay for low-cost pooled routes (<=0 disables; unset uses 2000ms during micro_patch). */
+  hedgeDelayMs?: number;
 }
 
 /** Uncalibrated size of the prompt the provider will see, and that size scaled by the model's ratio. */
@@ -603,6 +629,20 @@ export async function runAgentLoop(
   let turns = 0;
   let cacheMisses = 0;
   let cycleTokens = 0;
+  let consecutiveStalls = 0;
+  const loopStartedAt = deps.clock.now();
+  // Counterfactual negative-constraint cache: exact failing read/edit calls never re-run until a mutation succeeds.
+  const failedDeterministicCalls = new Map<string, string>();
+  const DETERMINISTIC_FAIL_CACHE_TOOLS = new Set([
+    'read',
+    'str_replace',
+    'multi_edit',
+    'replace_lines',
+    'outline',
+    'read_symbol',
+  ]);
+  const OVERFLOW_400_RE =
+    /context.?length|maximum context|too many tokens|prompt is too long|exceeds.*limit|input.*too long/i;
   let finalText = '';
   let todos: readonly TodoItem[] = [];
   let todoNudged = false;
@@ -645,6 +685,7 @@ export async function runAgentLoop(
   let forcedSummaryTurn = false;
   let turnDirective = '';
   for (;;) {
+    turnDirective = '';
     // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
     // Route non-kernel refreshTools through ToolEpoch so Slot 0 stays prefix-cached until a fold.
     if (deps.refreshTools && !deps.kernel) {
@@ -779,7 +820,15 @@ export async function runAgentLoop(
     }
 
     if (deps.compaction && turns > 0) {
-      const settings = missAwareSettings(deps.compaction.settings, cacheMisses, turns - 1);
+      const baseSettings = missAwareSettings(deps.compaction.settings, cacheMisses, turns - 1);
+      const settings =
+        deps.contextWindow !== undefined && deps.contextWindow > 0
+          ? {
+              ...baseSettings,
+              clearAt: Math.min(baseSettings.clearAt, Math.floor(deps.contextWindow * 0.45)),
+              compactAt: Math.min(baseSettings.compactAt, Math.floor(deps.contextWindow * 0.72)),
+            }
+          : baseSettings;
       // When the user set a per-turn budget, enforce it as the history ceiling (target cap).
       const effective = budgetPlan
         ? { ...settings, budget: budgetPlan.compactionTarget }
@@ -806,10 +855,17 @@ export async function runAgentLoop(
     // provider still bills once; failures are recorded as retry waste if the signature repeats.
     let callAttempts = 1;
     let lastEstimate = 0;
+    if (consecutiveStalls >= 2 && !forcedSummaryTurn) {
+      const stallHint =
+        '[harness:stall_pivot] Last 2 turns had errors or zero edits. Inspect the failing symbol/error or make a concrete edit next turn; avoid repeating probes.';
+      turnDirective = turnDirective ? `${turnDirective}\n\n${stallHint}` : stallHint;
+    }
+
     const lastPreviousPrompt = previousPromptTokens;
     // Attempts in a row where some provider answered 5xx, and the last one that did.
     let serverFailures = 0;
     let badRequests = 0;
+    let overflowFolded = false;
     let lastServerFailure: ResolvedModel | undefined;
     let attempted: { provider: string; id: string } | undefined;
     try {
@@ -881,7 +937,56 @@ export async function runAgentLoop(
           let triedAny = false;
           const skipped: string[] = [];
           let onlyBudget = true;
-          const order = callOrder(deps.models, deps.strategy);
+          let turnModels = deps.models;
+          let hamiltonianAction: ActionCandidate['id'] | undefined;
+          if (deps.hamiltonian) {
+            const hState = {
+              failingChecks: deps.hamiltonian.failingChecks ?? (consecutiveStalls > 0 ? 1 : 0),
+              openTasks: deps.hamiltonian.openTasks ?? 1,
+              consecutiveStalls,
+              uncachedTokensSpent: usage.uncached,
+              elapsedMs: deps.clock.now() - loopStartedAt,
+            };
+            const candidates: ActionCandidate[] = [
+              {
+                id: 'micro_patch',
+                expectedDeltaChecks: consecutiveStalls >= 1 ? 0 : 1,
+                expectedDeltaTasks: consecutiveStalls >= 1 ? 0 : 1,
+                expectedUncachedTokens: 2_500,
+                expectedLatencyMs: 500,
+                expectedUsd: 0.0004,
+              },
+              {
+                id: 'planner_step',
+                expectedDeltaChecks: 1,
+                expectedDeltaTasks: 1,
+                expectedUncachedTokens: 16_000,
+                expectedLatencyMs: 4_000,
+                expectedUsd: 0.04,
+              },
+            ];
+            const choice = selectOptimalAction(hState, deps.hamiltonian.weights, candidates);
+            hamiltonianAction = choice.best.id;
+            deps.events.emit('hamiltonian.step', {
+              turn: turns + 1,
+              action: choice.best.id,
+              hamiltonian: Number(choice.hamiltonian.toFixed(3)),
+              potential: Number(choice.currentPotential.toFixed(3)),
+              stalls: consecutiveStalls,
+            });
+            if (
+              choice.best.id === 'micro_patch' &&
+              deps.hamiltonian.microModels?.length
+            ) {
+              turnModels = deps.hamiltonian.microModels;
+            } else if (
+              choice.best.id === 'planner_step' &&
+              deps.hamiltonian.plannerModels?.length
+            ) {
+              turnModels = deps.hamiltonian.plannerModels;
+            }
+          }
+          const order = callOrder(turnModels, deps.strategy);
           // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
           // failure) are skipped while another model can take the call; when none can, they are
           // tried anyway: one real retry beats sitting out the window with nothing to call (each
@@ -899,7 +1004,13 @@ export async function runAgentLoop(
             return b !== undefined && !cooling(b);
           };
           const anyFree = order.some((m) => !soft(m) && !hard(m));
-          for (const m of order) {
+          const hedgeMs =
+            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+          let hedgedThisAttempt = false;
+          const hedgedTried = new Set<(typeof order)[number]>();
+          for (let orderIdx = 0; orderIdx < order.length; orderIdx++) {
+            const m = order[orderIdx];
+            if (!m || hedgedTried.has(m)) continue;
             const blocked = blockOf(m);
             if (hard(m)) {
               if (!blocked?.includes('max_usd')) onlyBudget = false;
@@ -917,61 +1028,154 @@ export async function runAgentLoop(
             }
             // Use terminal prefix lock convention on the final turn to preserve KV cache warmth
             const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1;
-            const req = turnRequest(
-              liveCtx,
-              messages,
-              m.id,
-              turnMaxTokens,
-              deps.cacheKey,
-              isTerminalTurn
-                ? {
-                    toolChoice: 'none',
-                    terminalDirective: [turnDirective, '[harness:terminal_step]']
-                      .filter(Boolean)
-                      .join('\n\n'),
-                  }
-                : turnDirective
-                  ? { terminalDirective: turnDirective }
-                  : undefined,
-            );
-            const quote = pricedPrompt(tokenRatios, m, req);
-            const estimate = quote.estimate;
+            const buildReq = (cand: (typeof order)[number]) =>
+              turnRequest(
+                liveCtx,
+                messages,
+                cand.id,
+                turnMaxTokens,
+                deps.cacheKey,
+                isTerminalTurn
+                  ? {
+                      toolChoice: 'none',
+                      terminalDirective: [turnDirective, '[harness:terminal_step]']
+                        .filter(Boolean)
+                        .join('\n\n'),
+                    }
+                  : turnDirective
+                    ? { terminalDirective: turnDirective }
+                    : undefined,
+              );
+            const checkBudget = (
+              cand: (typeof order)[number],
+              reqForCand: ReturnType<typeof buildReq>,
+            ) => {
+              const candQuote = pricedPrompt(tokenRatios, cand, reqForCand);
+              const est = candQuote.estimate;
+              const pf = preflight(deps.budget, {
+                spentUsd: deps.spentUsd(),
+                ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
+                cycle: { turns, tokens: cycleTokens },
+                estimatedInputTokens: est,
+                maxOutputTokens: turnMaxTokens,
+                price: cand.price,
+              });
+              const taskId = deps.taskId?.();
+              const tb =
+                taskId && deps.purpose !== 'planning'
+                  ? deps.taskBudget?.check({
+                      taskId,
+                      promptTokens: est,
+                      maxOutputTokens: turnMaxTokens,
+                      price: cand.price,
+                    })
+                  : undefined;
+              return { candQuote, est, pf, tb, taskId };
+            };
+            const req = buildReq(m);
+            const checked = checkBudget(m, req);
+            const quote = checked.candQuote;
+            const estimate = checked.est;
             lastEstimate = estimate;
-            const pf = preflight(deps.budget, {
-              spentUsd: deps.spentUsd(),
-              ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
-              cycle: { turns, tokens: cycleTokens },
-              estimatedInputTokens: estimate,
-              maxOutputTokens: turnMaxTokens,
-              price: m.price,
-            });
-            if (!pf.ok) throw new BudgetStopSignal(pf.stop, pf.detail);
-            const taskId = deps.taskId?.();
-            // Planning/between-task calls belong to the run, not to the previous task.
-            const tb =
-              taskId && deps.purpose !== 'planning'
-                ? deps.taskBudget?.check({
-                    taskId,
-                    promptTokens: estimate,
-                    maxOutputTokens: turnMaxTokens,
-                    price: m.price,
-                  })
-                : undefined;
-            if (tb && !tb.allowed)
-              throw new BudgetStopSignal(tb.kind ?? 'task_max_tokens', tb.detail ?? 'task cap');
-            if (tb?.warning)
+            if (!checked.pf.ok) throw new BudgetStopSignal(checked.pf.stop, checked.pf.detail);
+            if (checked.tb && !checked.tb.allowed)
+              throw new BudgetStopSignal(
+                checked.tb.kind ?? 'task_max_tokens',
+                checked.tb.detail ?? 'task cap',
+              );
+            if (checked.tb?.warning)
               deps.events.emit('budget.task_warn', {
-                task: taskId,
-                cap: tb.warning.cap,
-                fraction: tb.warning.fraction,
+                task: checked.taskId,
+                cap: checked.tb.warning.cap,
+                fraction: checked.tb.warning.fraction,
                 cycle: deps.cycle?.(),
               });
+            const backupEntry =
+              !deps.onDelta && !hedgedThisAttempt && hedgeMs > 0
+                ? order.slice(orderIdx + 1).find((cand) => {
+                    if (hard(cand) || (anyFree && soft(cand)) || !canHedgePair(m, cand, hedgeMs)) {
+                      return false;
+                    }
+                    const bReq = buildReq(cand);
+                    const bChk = checkBudget(cand, bReq);
+                    return bChk.pf.ok && (!bChk.tb || bChk.tb.allowed);
+                  })
+                : undefined;
             triedAny = true;
             attempted = { provider: m.provider, id: m.id };
             const ref = `${m.provider}:${m.id}`;
             const sentAt = deps.clock.now();
             deps.onRequest?.({ model: ref, inputTokens: estimate });
+            const coolFailedCandidate = (cand: (typeof order)[number], err: unknown): void => {
+              if (!shouldFailover(err)) return;
+              if (deps.markExhausted && isQuotaError(err))
+                deps.markExhausted(`${cand.provider}:${cand.id}`);
+              else if (!err.contentFilter)
+                deps.coolProvider?.(cand.provider, err.retryable ? 60_000 : 30 * 60_000);
+              if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
+                deps.markRateLimited?.(`${cand.provider}:${cand.id}`, RATE_LIMITED_FOR_MS);
+              deps.events.emit('provider.failover', {
+                provider: cand.provider,
+                model: cand.id,
+                error: err.message,
+                status: err.status,
+                purpose: deps.purpose ?? 'main',
+                estimatedInputTokens: lastEstimate,
+              });
+            };
             try {
+              if (backupEntry) {
+                hedgedThisAttempt = true;
+                hedgedTried.add(backupEntry);
+                const out = await completeWithHedge({
+                  primary: m,
+                  backup: backupEntry,
+                  delayMs: hedgeMs,
+                  ...(deps.signal ? { signal: deps.signal } : {}),
+                  canFailover: shouldFailover,
+                  onAttemptError: (cand, err) => {
+                    coolFailedCandidate(cand, err);
+                  },
+                  now: () => deps.clock.now(),
+                  run: async (cand, sig) => {
+                    const cReq = cand === m ? req : buildReq(cand);
+                    const cQuote = cand === m ? quote : pricedPrompt(tokenRatios, cand, cReq);
+                    if (cand !== m) {
+                      deps.onRequest?.({
+                        model: `${cand.provider}:${cand.id}`,
+                        inputTokens: cQuote.estimate,
+                      });
+                    }
+                    const resForCand = await deps.provider.complete({
+                      ...cReq,
+                      route: cand.provider,
+                      signal: sig,
+                    });
+                    return { res: resForCand, quote: cQuote, cand };
+                  },
+                });
+                const winCand = out.response.cand;
+                const winQuote = out.response.quote;
+                chosen = winCand;
+                learned = { model: winQuote.key, raw: winQuote.raw };
+                lastEstimate = winQuote.estimate;
+                if (out.hedged) {
+                  deps.events.emit('provider.hedged', {
+                    winner: out.winner,
+                    primary: ref,
+                    hedge: `${backupEntry.provider}:${backupEntry.id}`,
+                    winnerModel: `${winCand.provider}:${winCand.id}`,
+                    ms: out.elapsedMs,
+                    turn: turns + 1,
+                  });
+                }
+                deps.onResponse?.({
+                  model: `${winCand.provider}:${winCand.id}`,
+                  inputTokens: winQuote.estimate,
+                  ms: deps.clock.now() - sentAt,
+                });
+                return out.response.res;
+              }
               const r = await deps.provider.complete({
                 ...req,
                 route: m.provider,
@@ -987,6 +1191,46 @@ export async function runAgentLoop(
               });
               return r;
             } catch (err) {
+              // Context overflow 400: emergency fold old turns once instead of retrying the identical oversized prompt.
+              if (
+                err instanceof ProviderError &&
+                err.status === 400 &&
+                OVERFLOW_400_RE.test(err.message) &&
+                !overflowFolded &&
+                messages.length > 3
+              ) {
+                overflowFolded = true;
+                const beforeTokens = contextTokens(messages);
+                const fallbackSettings: CompactionSettings = {
+                  clearAt: 1,
+                  keepToolResults: 2,
+                  compactAt: 1,
+                  keepTurns: 2,
+                };
+                const folded = deps.compaction
+                  ? await manageContext(
+                      messages,
+                      ctx.anchor ?? ctx.first,
+                      ctx.pinned ? { ...fallbackSettings, pinned: ctx.pinned } : fallbackSettings,
+                      deps.compaction.summarize,
+                      ({ kind, ...rest }) => {
+                        deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
+                      },
+                    )
+                  : messages[0]
+                    ? [messages[0], ...messages.slice(-2)]
+                    : messages.slice(-2);
+                messages = folded;
+                pendingFold = true;
+                pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+                deps.events.emit('context.overflow_recovered', {
+                  turn: turns,
+                  beforeTokens,
+                  afterTokens: contextTokens(messages),
+                  provider: m.provider,
+                });
+                throw new ProviderError(err.message, { retryable: true, status: 400 });
+              }
               // A 400 is usually our own mistake, but behind a model pool the next try can land on
               // a different model: give it two more chances before failing the call.
               if (
@@ -1309,11 +1553,26 @@ export async function runAgentLoop(
           } else {
             // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
             let shortCircuit: string | undefined;
+            let shortCircuitError = false;
+            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
+              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
+              : undefined;
+            if (callSig !== undefined) {
+              const priorErr = failedDeterministicCalls.get(callSig);
+              if (priorErr !== undefined) {
+                shortCircuit = `[blocked: identical ${tool.name} call already failed (${priorErr}); try a different path, line range, or snippet]`;
+                shortCircuitError = true;
+                deps.events.emit('tool.short_circuit_repeat_error', {
+                  tool: tool.name,
+                  turn: turns,
+                });
+              }
+            }
             // Unchanged re-reads are handled by the read tool's own guard, which reports the
             // tokens saved so the usage ledger records them as repeat_read savings.
             // Redundant verification: the exact same read-only checker ran back-to-back with zero
             // mutating tools since, so the tree is unchanged — short-circuit to "already green".
-            {
+            if (!shortCircuit) {
               const cmd = (parsed.data as { command?: unknown }).command;
               const isShell = tool.name === 'bash' || tool.name === 'shell' || tool.name === 'run';
               if (
@@ -1329,7 +1588,7 @@ export async function runAgentLoop(
             }
             if (shortCircuit) {
               content = shortCircuit;
-              isError = false;
+              isError = shortCircuitError;
               miss = false;
             } else {
               const deadlineMs = deps.deadlineMs;
@@ -1357,6 +1616,11 @@ export async function runAgentLoop(
               isError = out.isError === true;
               miss = out.miss === true;
               savedTokens = out.savedTokens ?? 0;
+              if (!isError && !tool.readOnly) {
+                failedDeterministicCalls.clear();
+              } else if (isError && callSig !== undefined) {
+                failedDeterministicCalls.set(callSig, content.slice(0, 160));
+              }
               if (out.final && !isError) finished.now = true;
               if (isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
                 branchState.riskyToolFailed = true;
@@ -1515,7 +1779,16 @@ export async function runAgentLoop(
     for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
     if (calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true)) changedSomething = true;
     const lone = calls.length === 1 ? calls[0] : undefined;
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name)) {
+    const isBatchedCall = (c: (typeof calls)[number]): boolean => {
+      if (typeof c.input !== 'object' || c.input === null) return false;
+      const inp = c.input as Record<string, unknown>;
+      if (c.name === 'read' && Array.isArray(inp.files) && inp.files.length > 1) return true;
+      if (c.name === 'outline' && Array.isArray(inp.paths) && inp.paths.length > 1) return true;
+      if (c.name === 'search' && typeof inp.pattern === 'string' && /[^\\]\|/.test(inp.pattern))
+        return true;
+      return false;
+    };
+    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });
@@ -1549,6 +1822,15 @@ export async function runAgentLoop(
     if (deps.rollback && deps.rollback.hasActiveCheckpoint && branchState.riskyToolFailed) {
       const rolled = await deps.rollback.executeRollback(messages, 'Risky tool failed');
       if (rolled.rolledBack) continue;
+    }
+
+    const anyTurnToolError = results.some((b) => b.type === 'tool_result' && b.isError === true);
+    const anyTurnMutated = calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true);
+    // Clean Turn-1 read-only orientation is expected, not a stall; only Turn 2+ without edits or any tool error stalls.
+    if (anyTurnToolError || (!anyTurnMutated && turns > 1)) {
+      consecutiveStalls += 1;
+    } else if (anyTurnMutated) {
+      consecutiveStalls = 0;
     }
 
     // Step 4.4 & 4.5: Cascade Circuit Breaker tracking & escalation handoff

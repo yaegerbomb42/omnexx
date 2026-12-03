@@ -33,6 +33,13 @@ import {
   trajectoryConfigFromEnv,
   type TrajectoryState,
 } from './trajectory-router.js';
+import {
+  applyPriorityToWeights,
+  dedupeModels,
+  inferPromptIntent,
+  sectionsForTrajectory,
+  togglesFromIntent,
+} from './hamiltonian.js';
 import { actAsThinkLoop, renderGateFailures, usesThinkLoop } from './think-loop-run.js';
 import { getWorkerPrompt } from '../agent/prompts.js';
 import { workModeOf } from '../config/work-mode.js';
@@ -444,9 +451,19 @@ export async function stepAct(run: Run): Promise<void> {
   const trajCfg = trajectoryConfigFromEnv(run.deps.env);
   const hasExplicitTraj = Boolean(
     run.deps.env.OMNEXX_TRAJECTORY_MODE ??
+      run.deps.env.OMNEXX_TRAJECTORY_PRIORITY ??
       run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
+      run.deps.env.OMNEXX_TRAJECTORY_VERIFY ??
+      run.deps.env.OMNEXX_TRAJECTORY_AUTONOMY ??
       run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
+  const rawWeights = inferPromptIntent(goal.text);
+  const intentWeights = run.deps.env.OMNEXX_TRAJECTORY_PRIORITY
+    ? applyPriorityToWeights(rawWeights, trajCfg.toggles.priority)
+    : rawWeights;
+  const inferredToggles = hasExplicitTraj
+    ? trajCfg.toggles
+    : togglesFromIntent(intentWeights);
   const trajState: TrajectoryState = {
     goal: goal.text.slice(0, 240),
     phase: 'execute',
@@ -462,24 +479,29 @@ export async function stepAct(run: Run): Promise<void> {
       estimatedTokens: task.size === 'L' ? 12_000 : 4_000,
     },
   };
-  const trajDecision = routeTrajectoryTurn(trajState, trajCfg.toggles);
-  const effectiveChain: readonly ResolvedModel[] = (() => {
-    if (!hasExplicitTraj && !trajCfg.microModel) return route.chain;
-    if (trajDecision.target === 'micro') {
-      if (trajCfg.microModel) {
-        try {
-          return [...resolveChain([trajCfg.microModel], run.config), ...route.chain];
-        } catch {
-          // Fall through to cheap/route chain when custom micro-model ref is unavailable.
-        }
-      }
-      return [...run.chains.cheap, ...route.chain];
+  const trajDecision = routeTrajectoryTurn(trajState, inferredToggles);
+  const customMicroChain: ResolvedModel[] = (() => {
+    if (!trajCfg.microModel) return [];
+    try {
+      return [...resolveChain([trajCfg.microModel], run.config)];
+    } catch {
+      return [];
     }
-    if (trajCfg.toggles.mode === 'planner' || task.consecutiveRejections >= 2) {
-      return [...run.chains.planner, ...route.chain];
-    }
-    return route.chain;
   })();
+  const microChain = dedupeModels([...customMicroChain, ...run.chains.cheap, ...route.chain]);
+  const plannerChain = dedupeModels([...run.chains.planner, ...route.chain]);
+  const lockPlanner =
+    trajCfg.toggles.mode === 'planner' ||
+    (!hasExplicitTraj &&
+      (task.size === 'L' ||
+        task.consecutiveRejections >= 1 ||
+        inferredToggles.mode === 'planner'));
+  const lockMicro = trajCfg.toggles.mode === 'micro';
+  const effectiveChain: readonly ResolvedModel[] = lockPlanner
+    ? plannerChain
+    : lockMicro || trajDecision.target === 'micro'
+      ? microChain
+      : route.chain;
   const shownNotes = task.id === FAST_TASK ? keepNewestNotes(notes, FAST_NOTES_TOKENS) : notes;
 
   // Build tool index for lazy mode with available tool names
@@ -517,7 +539,14 @@ export async function stepAct(run: Run): Promise<void> {
     ...(assembled.text ? { memory: assembled.text } : {}),
     ...(runningText ? { runningContext: runningText } : {}),
     role: await loadRoleCard(run.store, task, run.state.repoRoot),
-    sections: budgetPlan ? budgetPlan.sections : run.config.context.sections,
+    sections: run.deps.env.OMNEXX_TRAJECTORY_CONTEXT
+      ? sectionsForTrajectory(
+          budgetPlan ? budgetPlan.sections : run.config.context.sections,
+          trajCfg.toggles.context,
+        )
+      : budgetPlan
+        ? budgetPlan.sections
+        : run.config.context.sections,
     ...briefInput(run.config),
     clock: (() => {
       const elapsedMs = run.elapsedMs();
@@ -672,6 +701,14 @@ export async function stepAct(run: Run): Promise<void> {
             kernelObjective: kernelObjectiveFor(task.title, kernelGoalText),
           }
         : {}),
+      hamiltonian: {
+        weights: intentWeights,
+        failingChecks: task.evidence.length > 0 ? 1 : 0,
+        openTasks: task.size === 'L' ? 3 : 1,
+        microModels: lockPlanner ? plannerChain : microChain,
+        plannerModels: lockMicro ? microChain : plannerChain,
+      },
+      contextWindow: maxWindow,
       compaction: {
         settings: {
           clearAt: run.config.context.clear_tool_results_at,

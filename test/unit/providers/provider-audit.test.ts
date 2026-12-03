@@ -13,6 +13,7 @@ import {
   type CacheableMessage,
 } from '../../../src/providers/cache-headers.js';
 import { toChatMessages } from '../../../src/providers/openai-compat.js';
+import { ResponsesProvider } from '../../../src/providers/responses.js';
 import { CacheMeter } from '../../../src/telemetry/cache-meter.js';
 import type { CompletionRequest, SystemBlock, ToolSpec } from '../../../src/providers/types.js';
 
@@ -273,6 +274,110 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const meter = new CacheMeter();
       expect(meter.getTurnRatio()).toBe(0);
       expect(meter.getSessionStats().overallHitRatio).toBe(0);
+    });
+  });
+
+  describe('5. Responses Stateless Reasoning Replay', () => {
+    function captureBodies(responses: Record<string, unknown>[]) {
+      const bodies: string[] = [];
+      let idx = 0;
+      const fetchFn: typeof fetch = (_url, init) => {
+        bodies.push(typeof init?.body === 'string' ? init.body : '');
+        const payload = responses[idx++] ?? { model: 'gpt-5', status: 'completed', output: [], usage: {} };
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      };
+      return { bodies, fetchFn };
+    }
+
+    const reqAt = (clockText: string): CompletionRequest => ({
+      model: 'gpt-5',
+      system: [
+        { text: 'static', volatile: false },
+        { text: clockText, volatile: true },
+      ],
+      tools: [
+        { name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } },
+      ],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'do it' }] }],
+      maxTokens: 100,
+      messageBreakpoints: [],
+    });
+
+    it('replays encrypted reasoning with store:false and drops id-only reasoning blocks', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [
+            {
+              type: 'reasoning',
+              id: 'rs_1',
+              summary: [{ type: 'summary_text', text: 'thinking' }],
+              encrypted_content: 'enc-abc',
+            },
+            { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
+          ],
+          usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 80 }, output_tokens: 12 },
+        },
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
+
+      const res = await p.complete(reqAt('Clock: T1'));
+      expect(res.reasoning).toBe('thinking');
+      expect(res.usage).toEqual({
+        uncached: 20,
+        cacheWrite5m: 0,
+        cacheWrite1h: 0,
+        cacheRead: 80,
+        output: 12,
+      });
+
+      const b1 = JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>;
+      expect(b1.store).toBe(false);
+      expect(b1.include).toEqual(['reasoning.encrypted_content']);
+
+      await p.complete({
+        ...reqAt('Clock: T2'),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+          {
+            role: 'assistant',
+            content: [
+              ...res.content,
+              {
+                type: 'opaque',
+                provider: 'responses',
+                block: { type: 'reasoning', id: 'rs_dangling', summary: [{ type: 'summary_text', text: 'old' }] },
+              },
+            ],
+          },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'c9', content: 'ok' }] },
+        ],
+      });
+
+      const input = (JSON.parse(bodies[1] ?? '{}') as { input: Record<string, unknown>[] }).input;
+      const reasoningItems = input.filter((it) => it.type === 'reasoning');
+      expect(reasoningItems).toEqual([
+        {
+          type: 'reasoning',
+          encrypted_content: 'enc-abc',
+          summary: [{ type: 'summary_text', text: 'thinking' }],
+        },
+      ]);
+      expect(input.some((it) => it.type === 'function_call_output')).toBe(true);
     });
   });
 });

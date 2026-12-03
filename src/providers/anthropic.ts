@@ -74,6 +74,8 @@ export class AnthropicProvider implements Provider {
         description: t.description,
         input_schema: t.inputSchema as Tool['input_schema'],
       }));
+    // Keep one breakpoint at the end of Slot 0 (`tools`) so tool schemas stay warm across cycles
+    // even when Slots 1–5 (`system`) change; reserve the remaining budget (up to 2) for messages.
     const lastTool = tools.at(-1);
     if (lastTool) Object.assign(lastTool, { cache_control: prefixCache });
     const budget = 4 - (lastTool ? 1 : 0) - (lastSysBreak >= 0 ? 1 : 0);

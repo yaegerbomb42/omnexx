@@ -171,4 +171,32 @@ describe('cache pinning', () => {
     expect(system[3]?.cache_control).toBeUndefined();
     expect(system[4]?.cache_control).toBeUndefined();
   });
+
+  it('preserves Slot 0 tool and Slot 1-5 system cache breakpoints while capping message checkpoints at 4 total', () => {
+    const provider = new AnthropicProvider({
+      apiKey: 'k',
+      cacheTtl: '5m',
+      timeoutMs: 1000,
+    });
+    const req: CompletionRequest = {
+      model: 'claude-sonnet-5-5',
+      system: [{ text: 'Stable sys', volatile: false, cacheBreakpoint: true }],
+      tools: TOOLS,
+      messages: [0, 1, 2, 3, 4].map((i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: [{ type: 'text', text: `turn ${i}` }],
+      })),
+      maxTokens: 100,
+      messageBreakpoints: [0, 2, 4],
+    };
+    const params = provider.buildParams(req);
+    expect((params.tools?.[0] as { cache_control?: unknown } | undefined)?.cache_control).toEqual({
+      type: 'ephemeral',
+      ttl: '5m',
+    });
+    const marked = params.messages.map((m) =>
+      Boolean((m.content[m.content.length - 1] as { cache_control?: unknown } | undefined)?.cache_control),
+    );
+    expect(marked).toEqual([true, false, false, false, true]);
+  });
 });

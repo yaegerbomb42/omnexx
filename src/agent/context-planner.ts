@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { TokenCounter } from '../core/token-count.js';
 import type { ContentBlock, Message } from '../providers/types.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { SupersedeIndex } from './supersede-index.js';
 import { foldPaysOff } from '../runtime/kernel/cache-epoch.js';
 
@@ -315,7 +316,7 @@ export class ContextPlanner {
         }
       }
 
-      candidates.sort((a, b) => a.ratio - b.ratio || a.unit.id.localeCompare(b.unit.id));
+      candidates.sort((a, b) => a.ratio - b.ratio || compareCodeUnits(a.unit.id, b.unit.id));
 
       for (const cand of candidates) {
         if (projectedTokens <= budget) break;

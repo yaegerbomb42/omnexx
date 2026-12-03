@@ -30,6 +30,38 @@ Then `omnexx --ollama` to start free on a local model, or just `omnexx` and past
 In VS Code or Cursor, install the [omnexx extension](https://marketplace.visualstudio.com/items?itemName=yaegerbomb42.omnexx)
 for the chat panel.
 
+## 30-second quickstart
+
+The published `omnexx@1.0.0` package currently crashes under `npx` / a global install
+(`Cannot find package 'eslint'`: a leftover import in `src/verify/autofix.ts`). Until the next
+release, run from a clone:
+
+```bash
+git clone https://github.com/yaegerbomb42/omnexx.git && cd omnexx && npm ci && npm run build
+node dist/cli.js                                              # interactive session in this repo
+export NVIDIA_API_KEY_1=... NVIDIA_API_KEY_2=...              # any key(s); never in the repo
+node dist/cli.js providers add nim --url https://integrate.api.nvidia.com/v1 --key-pool NVIDIA --role both
+# Remote free endpoints need this or a [pricing.<alias>] entry; otherwise `run` exits with
+# `no price for model`. Local URLs (`--url http://localhost:8000/v1`) get it automatically:
+#   [providers.endpoints.nim]
+#   free = true
+node dist/cli.js run "make the failing tests pass" --mode auto --micro-model nim:google/gemma-3-4b-it
+node dist/cli.js daemon start --detach                        # work the queue around the clock
+```
+
+- `providers add --url` takes any base URL (OpenAI, Anthropic, Gemini, vLLM, LM Studio, Ollama...),
+  detects the API flavor, models and context windows, and binds a planner and a micro model
+  with `--role planner|micro|both`. `--key-pool PREFIX` rotates `PREFIX_API_KEY`,
+  `PREFIX_API_KEY_1..n` on 429s. Local servers need no key: `--url http://localhost:8000/v1`.
+- A hosted free endpoint (NVIDIA NIM, OpenCode free, …) is not priced in the built-in table.
+  Set `free = true` on `[providers.endpoints.<name>]` so every model on it is $0, or add a
+  `[pricing.<alias>]` entry with per-MTok rates. Without one, `omnexx run` refuses to start.
+- `run --mode auto` sends big-context planning to the planner and small edits to the stateless
+  micro executor (`--micro-model provider:model`); `--mode planner|micro` pins one. Add
+  `--gate "npm test"` (repeatable) and `--budget 2` / `--hours 1h30m` to cap it.
+- `daemon start` takes `--max-cost-day <usd>` and `--target-branch <branch>`; check it with
+  `omnexx daemon status`, stop it with `omnexx daemon stop`.
+
 ## Real numbers
 
 From an unattended run that built a Markdown notes app from a single goal, on free models:
@@ -70,14 +102,14 @@ tests, typecheck and lint, and keeps going. Close the terminal any time; `omnexx
 
 ### Why omnexx over Claude Code, Codex or OpenCode?
 
-| They                         | omnexx                                                           |
-| ---------------------------- | ---------------------------------------------------------------- |
-| you drive, turn by turn      | one prompt, then it drives for hours or days                     |
-| stops when the context fills | fresh context every cycle, so it never runs out                  |
-| "done" = the model says so   | done = your tests, types, lint and a real browser check all pass |
-| stops at the literal ask     | infers the intended build, ships it, then hardens and polishes   |
-| one model per session        | a pool of models, each used until its quota runs out             |
-| "done" when the model stops  | an independent review per change and an audit before finishing   |
+| They                         | omnexx                                                         |
+| ---------------------------- | -------------------------------------------------------------- |
+| you drive, turn by turn      | one prompt, then it drives for hours or days                   |
+| stops when the context fills | fresh context every cycle, so it never runs out                |
+| "done" = the model says so   | done = your tests, types and lint all pass                     |
+| stops at the literal ask     | infers the intended build, ships it, then hardens and polishes |
+| one model per session        | a pool of models, each used until its quota runs out           |
+| "done" when the model stops  | an independent review per change and an audit before finishing |
 
 ### Providers in one step
 
@@ -112,12 +144,10 @@ Base URLs, key variables and the probe are in [docs/providers.md](docs/providers
 - **`/chat`**: talk to a connected model directly and ask it to set up more ("add my groq key").
   Pasted keys only ever reach it as placeholders.
 
-### Websites get checked in a real browser
+### Website checks
 
-Give a check `kind = "browser"` and omnexx starts your app on a free `$PORT`, opens it with
-[agent-browser](https://github.com/vercel-labs/agent-browser) or playwright-core, and rejects any
-change that leaves the page blank or throws a JavaScript error. New projects get this check
-automatically once they have an `npm start` script.
+A dedicated in-browser website check (`kind = "browser"`, agent-browser / playwright-core) is not
+in this build. Gates are your tests, typecheck and lint.
 
 ## What it does
 

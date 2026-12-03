@@ -169,9 +169,22 @@ describe('fresh context per cycle (property)', () => {
       'm',
       100,
     );
+    const r5 = turnRequest(
+      ctx,
+      [
+        ctx.first,
+        { role: 'assistant', content: [{ type: 'text', text: 'a1' }] },
+        { role: 'user', content: [{ type: 'text', text: 'u1' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'a2' }] },
+        { role: 'user', content: [{ type: 'text', text: 'u2' }] },
+      ],
+      'm',
+      100,
+    );
     expect(JSON.stringify(r1.system)).toBe(JSON.stringify(r3.system));
     expect(r1.messageBreakpoints).toEqual([0]);
     expect(r3.messageBreakpoints).toEqual([0, 2]);
+    expect(r5.messageBreakpoints).toEqual([0, 2, 4]);
     expect(ctx.system.at(-1)?.cacheBreakpoint).toBe(true);
     expect(JSON.stringify(ctx.first)).toContain('Evidence from earlier attempts');
   });

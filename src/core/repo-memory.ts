@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { git } from '../git/git.js';
 import { readTextOr, writeJsonAtomic } from './atomic.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { notesSchema, renderNotes, type Note } from './notes.js';
 import type { OmnexxPaths } from './paths.js';
 import { estimateTokens } from './tokens.js';
@@ -58,7 +59,7 @@ export function mergeNotes(
   }
   const order = (n: Note): number => (n.type === 'env' ? 1 : 0);
   while (next.length > 1 && estimateTokens(renderNotes(next)) > maxTokens) {
-    const victim = [...next].sort((a, b) => order(a) - order(b) || a.date.localeCompare(b.date))[0];
+    const victim = [...next].sort((a, b) => order(a) - order(b) || compareCodeUnits(a.date, b.date))[0];
     next = next.filter((n) => n !== victim);
   }
   return next;

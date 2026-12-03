@@ -9,6 +9,8 @@
  * best node, replaces the turns since with a short tombstone and re-thinks.
  */
 
+import { compareCodeUnits } from '../providers/cache-pinning.js';
+
 /** What one check measured, for scoring (all optional parts default to zero / empty). */
 export interface PassState {
   /** Tests that passed, summed over gates whose parser counts them. */
@@ -176,7 +178,7 @@ export class DoomLedger {
 
   /** Fingerprints that hit the trip threshold: confirmed dead ends. */
   get deadEnds(): readonly string[] {
-    return [...this.deadEnd].sort((a, b) => a.localeCompare(b));
+    return [...this.deadEnd].sort(compareCodeUnits);
   }
 
   /** Attempts a breaker would have spared past its trip thresholds, across all fingerprints. */

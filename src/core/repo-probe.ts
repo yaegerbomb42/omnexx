@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import type { FactKind } from './facts.js';
 
 /**
@@ -67,7 +68,7 @@ interface HashPart {
 
 const hashParts = (parts: readonly HashPart[]): string => {
   const text = [...parts]
-    .sort((a, b) => a.key.localeCompare(b.key))
+    .sort((a, b) => compareCodeUnits(a.key, b.key))
     .map((p) => `${p.key}\0${p.body}`)
     .join('\n');
   return createHash('sha256').update(text).digest('hex').slice(0, 16);
