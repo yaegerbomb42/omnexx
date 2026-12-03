@@ -439,11 +439,24 @@ export function createProgram(
     .command('service')
     .argument('<action>', 'install | uninstall | status')
     .option('--dry-run', 'print the unit file instead of installing it')
-    .description(
-      'systemd user unit (Linux) or launchd agent (macOS) that resumes runs after reboot',
+    .option(
+      '--daemon',
+      'target the autonomous-daemon unit (omnexx daemon start, watchdog-supervised) instead of the resume supervisor',
     )
-    .action(async (action: string, opts: { dryRun?: boolean }) => {
-      setExit(await serviceCommand(io, action, opts.dryRun === true));
+    .description(
+      'systemd user unit (Linux) or launchd agent (macOS) that resumes runs after reboot; --daemon installs the 24/7 autonomous daemon unit',
+    )
+    .action(async (action: string, opts: { dryRun?: boolean; daemon?: boolean }) => {
+      setExit(
+        await serviceCommand(
+          io,
+          action,
+          opts.dryRun === true,
+          undefined,
+          undefined,
+          opts.daemon === true ? 'daemon' : 'supervisor',
+        ),
+      );
     });
 
   program

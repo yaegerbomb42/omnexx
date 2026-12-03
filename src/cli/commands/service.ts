@@ -5,7 +5,15 @@ import { dirname, join, resolve } from 'node:path';
 import { execa } from 'execa';
 import { loadConfig } from '../../config/load.js';
 import { resolvePaths } from '../../core/paths.js';
-import { launchdPlist, LAUNCHD_LABEL, systemdUnit, type UnitInput } from '../../daemon/units.js';
+import {
+  launchdDaemonPlist,
+  launchdPlist,
+  LAUNCHD_DAEMON_LABEL,
+  LAUNCHD_LABEL,
+  systemdDaemonUnit,
+  systemdUnit,
+  type UnitInput,
+} from '../../daemon/units.js';
 import { NotImplementedError, UsageError } from '../../errors.js';
 import { EXIT } from '../exit-codes.js';
 import { println, type CliIO } from '../io.js';
@@ -38,6 +46,7 @@ export interface ServiceTarget {
 export async function serviceTarget(
   io: CliIO,
   platform: NodeJS.Platform = process.platform,
+  which: 'supervisor' | 'daemon' = 'supervisor',
 ): Promise<ServiceTarget> {
   const { config } = await loadConfig({ cwd: io.cwd, env: io.env, skipProject: true });
   const paths = resolvePaths(io.env);
@@ -53,39 +62,43 @@ export async function serviceTarget(
     env: extra,
     service: config.service,
     logDir: paths.home,
+    // The daemon serves the repo it is installed from.
+    ...(which === 'daemon' ? { workingDirectory: io.cwd } : {}),
   };
   if (platform === 'linux') {
+    const serviceName = which === 'daemon' ? 'omnexx-daemon.service' : 'omnexx.service';
     const file = join(
       io.env.XDG_CONFIG_HOME ?? join(home, '.config'),
       'systemd',
       'user',
-      'omnexx.service',
+      serviceName,
     );
     return {
       kind: 'systemd',
       file,
-      content: systemdUnit(unit),
+      content: which === 'daemon' ? systemdDaemonUnit(unit) : systemdUnit(unit),
       install: [
         ['systemctl', ['--user', 'daemon-reload']],
-        ['systemctl', ['--user', 'enable', '--now', 'omnexx.service']],
+        ['systemctl', ['--user', 'enable', '--now', serviceName]],
       ],
       uninstall: [
-        ['systemctl', ['--user', 'disable', '--now', 'omnexx.service']],
+        ['systemctl', ['--user', 'disable', '--now', serviceName]],
         ['systemctl', ['--user', 'daemon-reload']],
       ],
-      status: ['systemctl', ['--user', 'status', '--no-pager', 'omnexx.service']],
+      status: ['systemctl', ['--user', 'status', '--no-pager', serviceName]],
     };
   }
   if (platform === 'darwin') {
-    const file = join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
+    const label = which === 'daemon' ? LAUNCHD_DAEMON_LABEL : LAUNCHD_LABEL;
+    const file = join(home, 'Library', 'LaunchAgents', `${label}.plist`);
     const domain = `gui/${userInfo().uid}`;
     return {
       kind: 'launchd',
       file,
-      content: launchdPlist(unit),
+      content: which === 'daemon' ? launchdDaemonPlist(unit) : launchdPlist(unit),
       install: [['launchctl', ['bootstrap', domain, file]]],
-      uninstall: [['launchctl', ['bootout', `${domain}/${LAUNCHD_LABEL}`]]],
-      status: ['launchctl', ['print', `${domain}/${LAUNCHD_LABEL}`]],
+      uninstall: [['launchctl', ['bootout', `${domain}/${label}`]]],
+      status: ['launchctl', ['print', `${domain}/${label}`]],
     };
   }
   throw new NotImplementedError(`service install on ${platform}`, 'a later milestone');
@@ -104,8 +117,9 @@ export async function serviceCommand(
   dryRun: boolean,
   exec: Exec = realExec,
   platform: NodeJS.Platform = process.platform,
+  which: 'supervisor' | 'daemon' = 'supervisor',
 ): Promise<number> {
-  const t = await serviceTarget(io, platform);
+  const t = await serviceTarget(io, platform, which);
   if (action === 'install') {
     if (dryRun) {
       io.stdout.write(t.content);
@@ -126,7 +140,12 @@ export async function serviceCommand(
       const hint = await lingerHint(exec, io.env.USER ?? userInfo().username);
       if (hint) println(io.stdout, hint);
     }
-    println(io.stdout, `installed (${t.kind}); it runs \`omnexx resume --all\` at boot`);
+    println(
+      io.stdout,
+      which === 'daemon'
+        ? `installed (${t.kind}); it runs \`omnexx daemon start\` for ${io.cwd} under supervision`
+        : `installed (${t.kind}); it runs \`omnexx resume --all\` at boot`,
+    );
     return EXIT.ok;
   }
   if (action === 'uninstall') {

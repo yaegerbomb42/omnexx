@@ -291,6 +291,15 @@ export async function runBrowserGate(
   let passedCount = 0;
   const totalSteps = parsedFile.steps.length;
 
+  // A gate script with no steps verifies nothing; it must not pass vacuously
+  // as "0 tests, 0 failures".
+  if (totalSteps === 0) {
+    failures.push({
+      id: `${gate.name}:empty_script`,
+      message: 'browser gate script has no steps; nothing was verified',
+    });
+  }
+
   try {
     for (let i = 0; i < parsedFile.steps.length; i++) {
       const step = parsedFile.steps[i];

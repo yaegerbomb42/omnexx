@@ -65,8 +65,10 @@ const ALWAYS_DENY: Record<string, string> = {
   pkill: 'killing processes the run did not start',
   killall: 'killing processes the run did not start',
   mkfs: 'disk formatting',
-  mkfifo: 'device/FIFO creation',
-  mknod: 'device/FIFO creation',
+  // Special files wedge readers: a FIFO read blocks until a writer appears,
+  // and a pending fs read cannot be interrupted by an abort signal.
+  mkfifo: 'special-file creation (FIFO reads wedge the agent)',
+  mknod: 'special-file creation (device reads wedge the agent)',
   eval: 'unanalyzable command',
   exec: 'unanalyzable command',
   source: 'unanalyzable command',

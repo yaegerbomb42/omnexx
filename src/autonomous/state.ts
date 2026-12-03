@@ -14,7 +14,16 @@
  * burn windows).
  */
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AutonomousConfig } from '../config/sections/autonomous.js';
@@ -435,13 +444,37 @@ export function writeDaemonControl(
   );
 }
 
-/** Last `lines` lines of the daemon log, or null when the daemon has never logged. */
+/**
+ * Last `lines` lines of the daemon log, or null when the daemon has never
+ * logged. Seeks from the end of the file and reads only a trailing window
+ * (grown until it holds enough lines) — a multi-megabyte log is never read
+ * whole just to show its tail.
+ */
 export function readLogTail(logPath: string, lines: number): string[] | null {
   if (!existsSync(logPath)) return null;
-  const text = readFileSync(logPath, 'utf8');
-  const all = text.split('\n');
-  if (all.length > 0 && all[all.length - 1] === '') all.pop();
-  return all.slice(-Math.max(1, lines));
+  const wanted = Math.max(1, lines);
+  const fd = openSync(logPath, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0) return [];
+    let windowBytes = Math.min(size, Math.max(64 * 1024, wanted * 512));
+    for (;;) {
+      const start = size - windowBytes;
+      const buf = Buffer.alloc(windowBytes);
+      readSync(fd, buf, 0, windowBytes, start);
+      const text = buf.toString('utf8');
+      const all = text.split('\n');
+      if (all.length > 0 && all[all.length - 1] === '') all.pop();
+      // A window that starts mid-file may begin mid-line: drop the partial.
+      const complete = start > 0 ? all.slice(1) : all;
+      if (complete.length >= wanted || start === 0) {
+        return complete.slice(-wanted);
+      }
+      windowBytes = Math.min(size, windowBytes * 4);
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function readReviewQueue(reviewQueuePath: string): ReviewQueueEntry[] {

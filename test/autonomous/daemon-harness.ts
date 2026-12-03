@@ -58,6 +58,7 @@ import {
 import { TriageEngine } from '../../src/autonomous/triage.js';
 import { assertPathAllowed } from '../../src/autonomous/tool-guard.js';
 import {
+  fingerprintWorktreeDiff,
   VerificationPipeline,
   type VerificationResult,
   type VerificationTask,
@@ -413,6 +414,9 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [diagnostic],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      verifiedDiffFingerprint: '',
+      verifiedFiles: [],
+      failedTestIds: [],
     });
     if (scenario === 'flaky-test') {
       this.outcomes.failed.add('flaky-test');
@@ -426,6 +430,9 @@ class MockVerifier extends VerificationPipeline {
       if (scenario !== undefined) this.outcomes.failed.add(scenario);
       return fail(`verification failed: ${result.stderr.trim().slice(0, 200)}`);
     }
+    // Fingerprint the real diff so the daemon's verify→ship TOCTOU check sees
+    // the same values the production pipeline would produce.
+    const diff = await this.collectDiff(worktreePath);
     return {
       outcome: 'PASS',
       repairRound: 0,
@@ -433,6 +440,9 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+      verifiedFiles: diff.files,
+      failedTestIds: [],
     };
   }
 }

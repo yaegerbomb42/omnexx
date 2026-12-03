@@ -41,7 +41,13 @@ import {
   requestDaemonResume,
   requestDaemonStop,
 } from '../../autonomous/pause-control.js';
-import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
+import {
+  VerificationPipeline,
+  type CriticFn,
+} from '../../autonomous/verification-pipeline.js';
+import { createCriticFn } from '../../daemon/critic.js';
+import { waitForDaemonReady } from '../../daemon/detach.js';
+import { createRotatingFileLogger, rotateIfNeeded, teeLoggers } from '../../daemon/log-rotation.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
 import { tombstoneCooldownsFromHours } from '../../autonomous/state-store.js';
@@ -203,6 +209,10 @@ export interface DaemonCollaborators {
   governor: DaemonBudgetGovernor;
   /** Autonomous self-validation gate (typecheck + full test suite). */
   evolutionGate: EvolutionGate;
+  /** Stage 4 adversarial critic (bounded provider call, fails closed). */
+  criticFn: CriticFn;
+  /** Target branch the daemon bases worktrees on and Tier 1 pushes to. */
+  targetBranch: string;
 }
 
 export interface BuildDaemonCollaboratorsOptions {
@@ -337,6 +347,19 @@ export async function buildDaemonCollaborators(
     budget,
     governor,
     evolutionGate: createEvolutionGate(repoRoot),
+    // The critic's spend settles into the same ledger the gate reads
+    // (reserve→settle enforcer; a corrupt-ledger settle throws and the
+    // critic fails closed).
+    criticFn: createCriticFn({
+      provider,
+      config,
+      onUsage: (call) =>
+        enforcer.settle(call.taskId, {
+          tokens: call.inputTokens + call.outputTokens,
+          usd: call.usd,
+        }),
+    }),
+    targetBranch,
   };
 }
 
@@ -371,7 +394,11 @@ export async function daemonStart(
       return EXIT.error;
     }
     mkdirSync(dirname(paths.logPath), { recursive: true });
-    const logFd = openSync(paths.logPath, 'a');
+    // Rotate before handing the fd to the child; the child's own rotating
+    // logger keeps the file bounded from then on. 0o600: daemon logs can
+    // carry task details.
+    rotateIfNeeded(paths.logPath);
+    const logFd = openSync(paths.logPath, 'a', 0o600);
     const args = [...entry, 'daemon', 'start'];
     if (opts.maxCostDay) args.push('--max-cost-day', opts.maxCostDay);
     if (opts.targetBranch) args.push('--target-branch', opts.targetBranch);
@@ -381,6 +408,20 @@ export async function daemonStart(
       cwd: io.cwd,
       env: io.env,
     });
+    // Readiness: poll for the daemon lock (written at boot) and child
+    // liveness briefly. A child that dies during boot (bad config, lock
+    // held) must be reported as a failed start, not a cheerful pid.
+    const ready = await waitForDaemonReady(child, paths.lockPath, 5_000);
+    if (!ready.ok) {
+      println(io.stderr, pc.red(`daemon failed to start: ${ready.reason}`));
+      const tail = readLogTail(paths.logPath, 20);
+      if (tail?.length) {
+        println(io.stderr, 'last log lines:');
+        for (const line of tail) println(io.stderr, `  ${line}`);
+      }
+      println(io.stderr, `logs: ${paths.logPath}`);
+      return EXIT.error;
+    }
     child.unref();
     println(io.stdout, `daemon started detached (pid ${String(child.pid ?? '?')})`);
     println(io.stdout, `logs: ${paths.logPath}`);
@@ -431,11 +472,20 @@ export async function daemonStart(
     store.close();
     return EXIT.error;
   }
+  // Size-rotated file logger (10MB × 5, 0o600) so `daemon logs` works in
+  // foreground mode too and the log stays bounded under any supervisor.
+  // Tee to the terminal only when stdout is a TTY; under systemd/launchd
+  // the file is the log (journald/stdout files stay near-empty).
+  const fileLogger = createRotatingFileLogger(paths.logPath);
+  const logger: DaemonLogger = process.stdout.isTTY
+    ? teeLoggers(fileLogger, console)
+    : fileLogger;
   const daemon = new AutonomousDaemon({
     repoRoot: io.cwd,
     store,
     paths: resolvePaths(io.env),
     controlPath: paths.controlPath,
+    logger,
     discovery: collaborators.discovery,
     triage: collaborators.triage,
     planner: collaborators.planner,
@@ -447,6 +497,8 @@ export async function daemonStart(
     budget: collaborators.budget,
     budgetGovernor: collaborators.governor,
     evolutionGate: collaborators.evolutionGate,
+    criticFn: collaborators.criticFn,
+    targetBranch: collaborators.targetBranch,
     maxTurnsPerTask: config.autonomous.circuit_breakers.max_turns_per_task,
     maxWallClockPerTaskSec: config.autonomous.circuit_breakers.max_wall_clock_per_task_sec,
     maxIdenticalToolErrors: config.autonomous.circuit_breakers.max_identical_tool_errors,

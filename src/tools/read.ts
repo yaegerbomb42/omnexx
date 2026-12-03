@@ -65,17 +65,17 @@ async function readOne(
   let text: string;
   try {
     const abs = await resolvePath(ctx, t.path, 'read');
-    // Stat before reading: opening a FIFO or device blocks until a writer
-    // appears (forever, for a daemon), so only regular files are read. The
-    // signal bounds the read itself against a swap between stat and open.
-    const st = await stat(abs);
-    if (!st.isFile()) {
-      return fail(`${t.path} is not a regular file; refusing to read it`);
+    // Regular files only: readFile on a FIFO/device/socket blocks until a
+    // writer appears — an agent that creates a FIFO and reads it would
+    // wedge the whole daemon turn with no way to interrupt the pending fs
+    // read. stat first, fail fast, and pass the turn signal through.
+    const info = await stat(abs);
+    if (!info.isFile()) {
+      return fail(
+        `${t.path} is not a regular file (${info.isDirectory() ? 'directory' : 'special file'}); not read`,
+      );
     }
-    text = await readFile(abs, {
-      encoding: 'utf8',
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-    });
+    text = await readFile(abs, { encoding: 'utf8', ...(ctx.signal ? { signal: ctx.signal } : {}) });
   } catch (err) {
     return fail(await openError(ctx, t.path, err, '', 'read'));
   }

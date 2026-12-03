@@ -4,7 +4,19 @@ import { basename, join, resolve } from 'node:path';
 import { GitError } from '../errors.js';
 import { git } from '../git/git.js';
 import { clearStaleGitLocks } from '../git/locks.js';
-import { resolveRef } from '../git/repo.js';
+import { resolveRef, stageAll } from '../git/repo.js';
+
+/**
+ * The worktree genuinely has no committable changes (status pre-check found
+ * none). Distinct from other commit failures (stale locks, git errors),
+ * which must never be misreported as an empty diff.
+ */
+export class NoChangesError extends GitError {
+  constructor(taskId: string) {
+    super(`worktree has no changes to commit for ${taskId}`);
+    this.name = 'NoChangesError';
+  }
+}
 
 /**
  * Worktree manager for the 24/7 autonomous daemon.
@@ -158,35 +170,102 @@ export class WorktreeManager {
    * Commit the worktree's current changes (tracked + untracked) on its
    * detached HEAD, for shipping: the shipper pushes HEAD, so uncommitted
    * edits would never leave the machine. Returns the new commit sha.
-   * Throws when there is nothing to commit.
    *
-   * Staging is explicit, never a blind `git add -A`: the file list comes
-   * from `git status` read at stage time — verification runs before this
-   * commit, so anything it wrote (coverage output, the node_modules
-   * symlink) is visible here and filtered out — and only non-excluded
-   * paths are staged. A post-stage check resets anything excluded that
-   * slipped in, so an artifact can never leak into the shipped commit.
-   * The node_modules symlink stays on disk: verification keeps resolving
-   * deps through it; it is only ever kept out of the commit.
+   * Staging is explicit, never a blind `git add -A`. When `files` is given
+   * (the verified file set from the verification pipeline), exactly those
+   * files are staged and the staged set is asserted equal to them — the
+   * ship commit can never contain a file verification did not judge.
+   * Otherwise the file list comes from `git status` read at stage time.
+   * Ship-excluded paths (coverage output, the node_modules symlink,
+   * .omnexx state) are never staged; a post-stage check resets anything
+   * excluded that slipped in.
+   *
+   * Error classification: a status pre-check distinguishes "no changes"
+   * (NoChangesError) from real git failures. Stale locks are cleared before
+   * staging and once more before a single commit retry — a stale index.lock
+   * must not permanently quarantine a verified task. A commit that still
+   * fails throws GitError with the real stderr.
    */
-  async commit(taskId: string, message: string): Promise<string> {
+  async commit(taskId: string, message: string, files?: readonly string[]): Promise<string> {
     const path = this.pathFor(taskId);
+    // The daemon owns this worktree exclusively and every git call on it is
+    // awaited serially, so a lock present here is orphaned by definition —
+    // clear it regardless of age (minAgeMs: 0). The age guard in
+    // clearStaleGitLocks protects interactive checkouts where a user's git
+    // may legitimately be running; that cannot happen here.
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-    const files = parseStatusPaths(status.stdout).filter((f) => !isShipExcludedPath(f));
-    if (files.length === 0) {
-      throw new GitError(`worktree has no changes to commit for ${taskId}`);
+    const statusFiles = parseStatusPaths(status.stdout).filter((f) => !isShipExcludedPath(f));
+    const toStage =
+      files !== undefined
+        ? [...new Set(files)].filter((f) => !isShipExcludedPath(f))
+        : statusFiles;
+    if (toStage.length === 0 || statusFiles.length === 0) {
+      throw new NoChangesError(taskId);
     }
-    await git(path, ['add', '--', ...files]);
+    await git(path, ['add', '--', ...toStage]);
     // Belt and braces: if anything excluded got staged anyway, unstage it
     // before the commit rather than shipping it.
     const staged = await git(path, ['diff', '--cached', '--name-only', '-z']);
-    const leaked = staged.stdout
-      .split('\0')
-      .filter((f) => f !== '')
-      .filter((f) => isShipExcludedPath(f));
+    const stagedFiles = staged.stdout.split('\0').filter((f) => f !== '');
+    const leaked = stagedFiles.filter((f) => isShipExcludedPath(f));
     if (leaked.length > 0) {
       await git(path, ['reset', '-q', '--', ...leaked]);
     }
+    if (files !== undefined) {
+      const stagedSet = new Set(stagedFiles.filter((f) => !isShipExcludedPath(f)));
+      const expected = new Set(toStage);
+      const mismatch =
+        stagedSet.size !== expected.size || [...expected].some((f) => !stagedSet.has(f));
+      if (mismatch) {
+        throw new GitError(
+          `commit set mismatch for ${taskId}: staged [${[...stagedSet].join(', ')}] != verified [${[...expected].join(', ')}]`,
+        );
+      }
+    }
+    const attemptCommit = (): Promise<{ exitCode: number; stderr: string }> =>
+      git(
+        path,
+        [
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          '-c',
+          'user.name=omnexx',
+          '-c',
+          'user.email=omnexx@users.noreply.invalid',
+          'commit',
+          '-m',
+          message,
+        ],
+        { allowFailure: true },
+      );
+    let r = await attemptCommit();
+    if (r.exitCode !== 0) {
+      // One retry after clearing stale locks (the common transient cause).
+      await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
+      r = await attemptCommit();
+    }
+    if (r.exitCode !== 0) {
+      throw new GitError(
+        `git commit failed for ${taskId} (exit ${r.exitCode}): ${r.stderr.trim().split('\n')[0] ?? ''}`,
+      );
+    }
+    return (await git(path, ['rev-parse', 'HEAD'])).stdout.trim();
+  }
+
+  /**
+   * Rebase the worktree's HEAD onto `ontoSha` (the moved target tip). On
+   * conflict the rebase is aborted and `{ ok: false }` returned — the caller
+   * falls back to a PR so a human resolves it.
+   */
+  async rebaseOnto(
+    taskId: string,
+    ontoSha: string,
+  ): Promise<{ ok: boolean; headSha?: string }> {
+    const path = this.pathFor(taskId);
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     const r = await git(
       path,
       [
@@ -198,16 +277,26 @@ export class WorktreeManager {
         'user.name=omnexx',
         '-c',
         'user.email=omnexx@users.noreply.invalid',
-        'commit',
-        '-m',
-        message,
+        'rebase',
+        ontoSha,
       ],
-      { allowFailure: true },
+      { allowFailure: true, timeoutMs: 300_000 },
     );
     if (r.exitCode !== 0) {
-      throw new GitError(`worktree has no changes to commit for ${taskId}`);
+      await git(path, ['rebase', '--abort'], { allowFailure: true });
+      return { ok: false };
     }
-    return (await git(path, ['rev-parse', 'HEAD'])).stdout.trim();
+    return { ok: true, headSha: (await git(path, ['rev-parse', 'HEAD'])).stdout.trim() };
+  }
+
+  /**
+   * Move HEAD to `sha` keeping the working tree (mixed reset): the change
+   * becomes uncommitted edits on top of the new base, so verification sees
+   * the full diff against it.
+   */
+  async resetMixedTo(taskId: string, sha: string): Promise<void> {
+    const path = this.pathFor(taskId);
+    await git(path, ['reset', '--mixed', sha]);
   }
 
   /**
@@ -216,6 +305,21 @@ export class WorktreeManager {
    * Returns the checkpoint commit sha.
    */
   async checkpoint(taskId: string, message?: string): Promise<string> {
+    return (await this.checkpointTree(taskId, message)).commitSha;
+  }
+
+  /**
+   * Checkpoint and return both the wip commit and its tree hash. The tree is
+   * staged with `stageAll` semantics (read-tree HEAD + stageAll into a
+   * throwaway index) — the same semantics `workingTreeHash`/`workingTreeDiff`
+   * use — so the journal can record this tree hash and boot reconciliation
+   * compares like with like. The tree stays GC-reachable through the wip ref
+   * (a bare tree object with no ref is prunable).
+   */
+  async checkpointTree(
+    taskId: string,
+    message?: string,
+  ): Promise<{ commitSha: string; treeHash: string }> {
     const path = this.pathFor(taskId);
     const ref = this.wipRef(taskId);
     const head = (await git(path, ['rev-parse', 'HEAD'], { allowFailure: true })).stdout.trim();
@@ -227,7 +331,7 @@ export class WorktreeManager {
     const env = { GIT_INDEX_FILE: indexFile };
     try {
       await git(path, ['read-tree', head || 'HEAD'], { env, allowFailure: true });
-      await git(path, ['add', '-A'], { env });
+      await stageAll(path, head || 'HEAD', env);
       const tree = (await git(path, ['write-tree'], { env })).stdout.trim();
       const parent = head ? [head] : [];
       const commit = (
@@ -252,7 +356,7 @@ export class WorktreeManager {
         )
       ).stdout.trim();
       await git(this.repoRoot, ['update-ref', ref, commit]);
-      return commit;
+      return { commitSha: commit, treeHash: tree };
     } finally {
       await rm(indexFile, { force: true });
     }
@@ -266,6 +370,12 @@ export class WorktreeManager {
     await git(path, ['checkout-index', '-f', '-a']);
     // Drop files the checkpoint does not know about (tracked state is the tree's).
     await git(path, ['clean', '-fd', '-q'], { allowFailure: true });
+    // `clean -fd` removes the node_modules symlink when the target repo does
+    // not gitignore it; restore it so verification tooling keeps resolving.
+    const repoNodeModules = join(this.repoRoot, 'node_modules');
+    if (existsSync(repoNodeModules) && !existsSync(join(path, 'node_modules'))) {
+      await symlink(repoNodeModules, join(path, 'node_modules'), 'dir').catch(() => undefined);
+    }
   }
 
   /** Remove the worktree and its wip ref. */
@@ -273,7 +383,7 @@ export class WorktreeManager {
     const path = this.pathFor(taskId);
     // Clear stale git locks so a worktree left by a killed process cannot wedge
     // the removal (a stale index.lock would otherwise abort `worktree remove`).
-    await clearStaleGitLocks(path).catch(() => undefined);
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     await git(this.repoRoot, ['worktree', 'remove', '--force', path], { allowFailure: true });
     await git(this.repoRoot, ['update-ref', '-d', this.wipRef(taskId)], { allowFailure: true });
     await rm(path, { recursive: true, force: true });

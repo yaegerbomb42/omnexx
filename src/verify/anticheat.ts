@@ -25,7 +25,16 @@ export const TEST_FILE_PATTERNS = [
   'test/**',
   'tests/**',
   '**/__tests__/**',
+  // Snapshot files are test artifacts: rewriting one weakens a test just like
+  // editing an expectation, so they count as test files everywhere.
+  '**/*.snap',
+  '**/__snapshots__/**',
 ];
+
+/** A snapshot artifact (`*.snap` or anything under `__snapshots__/`). */
+export function isSnapshotFile(filePath: string): boolean {
+  return filePath.endsWith('.snap') || filePath.includes('__snapshots__/');
+}
 
 /** Markers that disable or narrow tests or checks. Matched only on added lines. */
 const MARKERS: readonly [RegExp, string][] = [
@@ -49,6 +58,54 @@ const MARKERS: readonly [RegExp, string][] = [
  * writes it, not the agent, so markers there say nothing about cheating.
  */
 const GENERATED_OUTPUT = ['coverage/**', '**/coverage/**', '.nyc_output/**', '**/.nyc_output/**'];
+
+/**
+ * Suppression directives that silence the type checker or linter. The autonomous
+ * daemon's Stage 0 scans added lines for these (the run-loop anti-cheat scans the
+ * full MARKERS set above, which includes them).
+ */
+const SUPPRESSION_MARKERS: readonly [RegExp, string][] = [
+  [/(\/\/|\/\*)\s*@ts-(ignore|nocheck|expect-error)\b/, '@ts-ignore'],
+  [/(\/\/|\/\*)\s*eslint-disable/, 'eslint-disable'],
+  [/#\s*type:\s*ignore/, 'type: ignore'],
+  [/#\s*noqa\b/, 'noqa'],
+];
+
+export interface SuppressionHit {
+  file: string;
+  label: string;
+  line: string;
+}
+
+/**
+ * Scan a unified diff's added lines for suppression directives. Only added lines
+ * count; string content is stripped first (a test listing banned markers is not a
+ * violation); vendored and tool-generated output is skipped.
+ */
+export function scanSuppressionMarkers(diff: string): SuppressionHit[] {
+  const hits: SuppressionHit[] = [];
+  let file = '';
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      file = line.replace(/^\+\+\+ (b\/)?/, '');
+      continue;
+    }
+    if (
+      !line.startsWith('+') ||
+      isVendored(file) ||
+      matchesAny(file, GENERATED_OUTPUT) !== undefined
+    )
+      continue;
+    const lineWithoutStrings = stripStringContent(line);
+    for (const [re, label] of SUPPRESSION_MARKERS) {
+      if (re.test(lineWithoutStrings)) {
+        hits.push({ file, label, line: line.slice(1).trim().slice(0, 120) });
+        break;
+      }
+    }
+  }
+  return hits;
+}
 
 export interface AntiCheatInput {
   changes: readonly FileChange[];
@@ -107,6 +164,8 @@ export function antiCheat(input: AntiCheatInput): Violation[] {
       }
     }
     for (const r of input.results) {
+      // A skipped gate ran nothing; its 0-test tally is not a test-count drop.
+      if (r.skipped) continue;
       const before = input.baseline?.[r.name]?.tests?.total;
       const now = r.tests?.total;
       if (before !== undefined && now !== undefined && now < before) {

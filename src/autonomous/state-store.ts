@@ -66,6 +66,19 @@ export interface DoneEntry {
   completedAtMs: number;
 }
 
+/** A ship outcome recorded at push time, before learn/markDone (crash recovery). */
+export interface ShipOutcomeRecord {
+  taskId: string;
+  /** merged | pr_created | branch_pushed_pr_failed | push_failed */
+  outcome: string;
+  tier: number;
+  branch: string;
+  shippedCommitSha: string | null;
+  prUrl: string | null;
+  deliveryMode: string;
+  recordedAtMs: number;
+}
+
 export interface TombstoneEntry {
   fingerprint: string;
   failureStage: string;
@@ -273,6 +286,21 @@ CREATE TABLE IF NOT EXISTS discarded_findings (
   reason TEXT NOT NULL,
   finding_payload_json TEXT NOT NULL,
   discarded_at_ms INTEGER NOT NULL
+);
+
+-- Durable ship outcomes, recorded the moment a ship push/PR returns (before
+-- learn/markDone). A crash between push and markDone leaves the task in
+-- VERIFYING; boot reconciliation reads this table to finish the bookkeeping
+-- instead of re-shipping (duplicate PR) or quarantining shipped work.
+CREATE TABLE IF NOT EXISTS ship_outcomes (
+  task_id TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  tier INTEGER NOT NULL,
+  branch TEXT NOT NULL,
+  shipped_commit_sha TEXT,
+  pr_url TEXT,
+  delivery_mode TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL
 );
 `;
 
@@ -740,6 +768,8 @@ export class AutonomousStateStore {
         now,
       );
       db.prepare('DELETE FROM work_queue WHERE task_id = ?').run(taskId);
+      // The ship outcome has been fully booked; its crash-recovery row goes.
+      db.prepare('DELETE FROM ship_outcomes WHERE task_id = ?').run(taskId);
       return {
         fingerprint: task.fingerprint,
         taskId,
@@ -751,6 +781,59 @@ export class AutonomousStateStore {
         completedAtMs: now,
       };
     });
+  }
+
+  /**
+   * Durably record a ship outcome the moment the push/PR returns, before
+   * learn/markDone. This is the crash-recovery anchor for the ship phase:
+   * boot reconciliation finishes VERIFYING tasks from this record instead of
+   * re-shipping them.
+   */
+  recordShipOutcome(
+    taskId: string,
+    outcome: {
+      outcome: string;
+      tier: number;
+      branch: string;
+      shippedCommitSha?: string | undefined;
+      prUrl?: string | undefined;
+      deliveryMode: string;
+    },
+  ): void {
+    this.requireDb()
+      .prepare(
+        `INSERT OR REPLACE INTO ship_outcomes
+           (task_id, outcome, tier, branch, shipped_commit_sha, pr_url, delivery_mode, recorded_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        taskId,
+        outcome.outcome,
+        outcome.tier,
+        outcome.branch,
+        outcome.shippedCommitSha ?? null,
+        outcome.prUrl ?? null,
+        outcome.deliveryMode,
+        Date.now(),
+      );
+  }
+
+  /** The recorded ship outcome for a task, when one exists. */
+  getShipOutcome(taskId: string): ShipOutcomeRecord | null {
+    const row = this.requireDb()
+      .prepare('SELECT * FROM ship_outcomes WHERE task_id = ?')
+      .get(taskId) as Row | undefined;
+    if (row === undefined) return null;
+    return {
+      taskId: str(row, 'task_id'),
+      outcome: str(row, 'outcome'),
+      tier: num(row, 'tier'),
+      branch: str(row, 'branch'),
+      shippedCommitSha: nullableStr(row, 'shipped_commit_sha'),
+      prUrl: nullableStr(row, 'pr_url'),
+      deliveryMode: str(row, 'delivery_mode'),
+      recordedAtMs: num(row, 'recorded_at_ms'),
+    };
   }
 
   /**

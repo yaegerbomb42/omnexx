@@ -1,6 +1,7 @@
 import { execa } from 'execa';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { killGroup } from '../core/exec.js';
 
 /**
  * Shared low-level plumbing for the autonomous daemon's verification modules:
@@ -28,22 +29,45 @@ export type RunCommand = (
   opts: { cwd: string; timeoutMs?: number; env?: Record<string, string> },
 ) => Promise<RunCommandResult>;
 
-/** Default runner: execa, never throws on non-zero exit, never hangs forever. */
+/**
+ * Default runner: execa, never throws on non-zero exit, never hangs forever.
+ * Runs in its own process group; on timeout the whole group is killed
+ * (SIGTERM, then SIGKILL after a grace period) — execa's own `timeout` only
+ * kills the direct child, which leaks test-runner workers.
+ */
 export const defaultRunCommand: RunCommand = async (command, args, opts) => {
   const started = Date.now();
-  const result = await execa(command, [...args], {
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const child = execa(command, [...args], {
     cwd: opts.cwd,
     reject: false,
-    timeout: opts.timeoutMs ?? 120_000,
+    detached: true,
     maxBuffer: 64 * 1024 * 1024,
     stripFinalNewline: true,
     ...(opts.env !== undefined ? { env: opts.env } : {}),
   });
+  let timedOut = false;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          if (child.pid === undefined) return;
+          const pid = child.pid;
+          graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), 5_000);
+          graceTimer.unref();
+          killGroup(pid, 'SIGTERM');
+        }, timeoutMs)
+      : undefined;
+  const result = await child;
+  if (timer) clearTimeout(timer);
+  if (graceTimer) clearTimeout(graceTimer);
+  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
   return {
     stdout: result.stdout,
     stderr: result.stderr,
     exitCode: result.exitCode ?? -1,
-    timedOut: result.timedOut,
+    timedOut,
     durationMs: Date.now() - started,
   };
 };
@@ -67,13 +91,49 @@ const TEST_FNS = new Set([
   'describe',
   'it',
   'test',
+  'suite',
+  'context',
   'xit',
   'xdescribe',
   'xtest',
   'fit',
   'fdescribe',
 ]);
-const SKIP_ONLY = new Set(['skip', 'only']);
+/** Property names that skip, focus or stub a test when chained off a test fn. */
+const SKIP_ONLY = new Set(['skip', 'only', 'todo', 'skipIf', 'runIf']);
+/** Bare identifiers that are themselves skip/focus markers. */
+const SKIP_IDENTIFIERS = new Set(['xit', 'xdescribe', 'xtest', 'fit', 'fdescribe']);
+
+/**
+ * True when a call's callee chain roots at a test function and passes through a
+ * skip/only/todo/skipIf/runIf property anywhere along the chain. Walks through
+ * property accesses, element accesses with string literals, and curried calls
+ * (`describe.skipIf(cond)(...)`, `test.describe.skip(...)`, `it['skip'](...)`).
+ */
+function isSkipOrOnlyCall(callee: ts.Expression): boolean {
+  const names: string[] = [];
+  let node: ts.Expression = callee;
+  for (;;) {
+    if (ts.isPropertyAccessExpression(node)) {
+      names.push(node.name.text);
+      node = node.expression;
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      ts.isStringLiteral(node.argumentExpression)
+    ) {
+      names.push(node.argumentExpression.text);
+      node = node.expression;
+    } else if (ts.isCallExpression(node)) {
+      node = node.expression;
+    } else {
+      break;
+    }
+  }
+  if (!ts.isIdentifier(node)) return false;
+  if (SKIP_IDENTIFIERS.has(node.text)) return true;
+  if (!TEST_FNS.has(node.text)) return false;
+  return names.some((n) => SKIP_ONLY.has(n));
+}
 
 /** A test file: `*.test.*` or `*.spec.*` in any JS/TS flavour. */
 const TEST_FILE_RE = /\.(test|spec)\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
@@ -291,23 +351,19 @@ export function analyzeSourceText(sourceText: string, fileName = 'file.ts'): Sou
       const spec = node.moduleSpecifier.text;
       if (spec.startsWith('.')) relativeImports.push(spec);
     }
+    // Re-exports (`export { x } from './y'`) are inbound edges too — barrel
+    // files would otherwise hide the modules they re-export.
+    if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      const spec = node.moduleSpecifier.text;
+      if (spec.startsWith('.')) relativeImports.push(spec);
+    }
     if (ts.isCallExpression(node)) {
       if (isTestCall(node)) assertionCount++;
-      const callee = node.expression;
-      if (ts.isPropertyAccessExpression(callee) && SKIP_ONLY.has(callee.name.text)) {
-        const obj = callee.expression;
-        if (ts.isIdentifier(obj) && TEST_FNS.has(obj.text)) hasSkipOrOnly = true;
-      }
-      if (
-        ts.isIdentifier(callee) &&
-        (callee.text === 'xit' ||
-          callee.text === 'xdescribe' ||
-          callee.text === 'xtest' ||
-          callee.text === 'fit' ||
-          callee.text === 'fdescribe')
-      ) {
-        hasSkipOrOnly = true;
-      }
+      if (isSkipOrOnlyCall(node.expression)) hasSkipOrOnly = true;
     }
     ts.forEachChild(node, visit);
   };
@@ -343,4 +399,75 @@ export function maxComplexityInFiles(filePaths: readonly string[]): number {
 /** Relative import specifiers of one file (for the flake detector's import graph). */
 export function collectRelativeImports(filePath: string): string[] {
   return analyzeFile(filePath).relativeImports;
+}
+
+// ---------------------------------------------------------------------------
+// Exported symbols (for the shipping risk model: exported-symbol change ⇒ public-api)
+// ---------------------------------------------------------------------------
+
+/**
+ * Names a module exports: `export function/class/const/let/var/interface/type/enum X`,
+ * `export { A, B as C }` (exported names), `export default …` → 'default', and
+ * `export * from '…'` → '*'. Pure — no filesystem access.
+ */
+export function collectExportedSymbols(sourceText: string, fileName = 'file.ts'): Set<string> {
+  const sf = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
+  const names = new Set<string>();
+  const hasModifier = (node: ts.Node, kind: ts.SyntaxKind): boolean =>
+    ts.canHaveModifiers(node) &&
+    (ts.getModifiers(node) ?? []).some((m) => m.kind === kind);
+  const isExported = (node: ts.Node): boolean => hasModifier(node, ts.SyntaxKind.ExportKeyword);
+  const isDefault = (node: ts.Node): boolean => hasModifier(node, ts.SyntaxKind.DefaultKeyword);
+
+  for (const stmt of sf.statements) {
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) names.add(el.name.text);
+      } else if (!stmt.exportClause) {
+        names.add('*');
+      }
+      continue;
+    }
+    if (ts.isExportAssignment(stmt)) {
+      names.add('default');
+      continue;
+    }
+    if (!isExported(stmt)) continue;
+    if (isDefault(stmt)) {
+      names.add('default');
+      continue;
+    }
+    if (
+      ts.isFunctionDeclaration(stmt) ||
+      ts.isClassDeclaration(stmt) ||
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      ts.isEnumDeclaration(stmt)
+    ) {
+      if (stmt.name) names.add(stmt.name.text);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
+        else if (ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) {
+          for (const el of decl.name.elements) {
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) names.add(el.name.text);
+          }
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/** True when the exported-symbol set differs between two versions of a module. */
+export function exportedSymbolsChanged(
+  headText: string,
+  currentText: string,
+  fileName = 'file.ts',
+): boolean {
+  const before = collectExportedSymbols(headText, fileName);
+  const after = collectExportedSymbols(currentText, fileName);
+  if (before.size !== after.size) return true;
+  for (const name of before) if (!after.has(name)) return true;
+  return false;
 }

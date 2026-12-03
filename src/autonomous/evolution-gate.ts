@@ -15,6 +15,8 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
+import { killGroup } from '../core/exec.js';
+import { rotateIfNeeded } from '../daemon/log-rotation.js';
 import { clearStaleGitLocks } from '../git/locks.js';
 import { rollbackTo } from '../git/rollback.js';
 
@@ -32,14 +34,36 @@ export type EvolutionCommandRunner = (
 
 export const DEFAULT_EVOLUTION_COMMAND = 'npm run typecheck && npm test';
 
-/** Default runner: shell with a strict timeout; never throws on non-zero exit. */
+/**
+ * Default runner: shell with a strict timeout; never throws on non-zero exit.
+ * The shell leads its own process group; on timeout the whole group is killed
+ * (SIGTERM, then SIGKILL after a grace period) — execa's `timeout` alone only
+ * kills the shell, leaking the npm/test children.
+ */
 export const defaultEvolutionRunner: EvolutionCommandRunner = async (cwd, command, opts) => {
-  const r = await execa(command, {
+  const timeoutMs = opts?.timeoutMs ?? 600_000;
+  const child = execa(command, {
     cwd,
     shell: true,
     reject: false,
-    ...(opts?.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
+    detached: true,
+    stdin: 'ignore',
   });
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          if (child.pid === undefined) return;
+          const pid = child.pid;
+          graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), 5_000);
+          graceTimer.unref();
+          killGroup(pid, 'SIGTERM');
+        }, timeoutMs)
+      : undefined;
+  const r = await child;
+  if (timer) clearTimeout(timer);
+  if (graceTimer) clearTimeout(graceTimer);
+  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
   return { exitCode: r.exitCode ?? -1, stdout: r.stdout, stderr: r.stderr };
 };
 
@@ -77,12 +101,15 @@ export interface EvolutionFailureEntry {
 
 export const DEFAULT_IMPROVEMENTS_FILE = 'autonomous_improvements.md';
 
-/** Append a markdown failure entry to the improvements log. */
+/** Append a markdown failure entry to the improvements log (size-rotated: 1 MB × 3). */
 export async function recordEvolutionFailure(
   path: string,
   entry: EvolutionFailureEntry,
 ): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
+  // Retention cap: a 24/7 daemon appending failures forever would grow this
+  // file without bound.
+  rotateIfNeeded(path, { maxBytes: 1024 * 1024, keep: 3 });
   const lines = [
     '',
     `## 🔴 Evolution gate failed @ ${entry.at}`,
