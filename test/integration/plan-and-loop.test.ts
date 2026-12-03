@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
@@ -352,7 +352,7 @@ describe('agent loop limits and control inside a cycle', () => {
     expect(results[1]).toContain('src/math.js');
   });
 
-  it('judge off: a whole cycle makes zero HTTP calls', async () => {
+  it('a whole cycle makes zero HTTP calls', async () => {
     let calls = 0;
     const counting = (() => {
       calls++;
@@ -368,6 +368,5 @@ describe('agent loop limits and control inside a cycle', () => {
     await runBaseline(t.run);
     await runOneCycle(t.run, 'M1.T01');
     expect(calls).toBe(0);
-    expect(await readFile(t.run.store.eventsPath, 'utf8')).not.toContain('judge.');
   });
 });

@@ -9,7 +9,7 @@ describe('run card', () => {
   it('shows progress, model choice, switches and models out of quota', () => {
     const t = emptyTelemetry();
     fold(t, ev('run.start', 0));
-    fold(t, ev('route.decision', 1_000, { by: 'judge', model: 'pool:kimi' }));
+    fold(t, ev('route.decision', 1_000, { by: 'rules', model: 'pool:kimi' }));
     fold(t, ev('provider.failover', 2_000, { provider: 'pool', model: 'glm-5.3' }));
     fold(t, ev('provider.quota_exhausted', 2_000, { model: 'pool:glm-5.3' }));
     fold(t, ev('milestone.done', 3_000));
@@ -25,7 +25,7 @@ describe('run card', () => {
     });
     expect(rows[0]).toMatch(/cycling · cycle 1 · .* · healthy/);
     expect(rows[1]).toMatch(/3\/9 tasks · 1 milestone/);
-    expect(rows[2]).toBe('model deepseek-v4-pro (Nimble pick) · 1 switch · out of quota: glm-5.3');
+    expect(rows[2]).toBe('model deepseek-v4-pro (rules) · 1 switch · out of quota: glm-5.3');
   });
 
   it('flags a run that has gone silent or stopped', () => {

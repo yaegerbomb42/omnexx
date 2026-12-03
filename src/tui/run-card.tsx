@@ -36,7 +36,7 @@ export function runCardRows(i: RunCardInfo): string[] {
   return [
     `${i.phase ?? 'starting'} · cycle ${t.cycle} · ${elapsed} · ${health(i.alive, t.lastAt, i.now)}`,
     `${bar(i.done, i.tasks)} ${i.done}/${i.tasks} tasks · ${t.milestonesDone} milestone${t.milestonesDone === 1 ? '' : 's'}${t.task ? ` · now ${t.task}` : ''}`,
-    `model ${t.model ? short(t.model) : '–'}${t.routeBy ? ` (${t.routeBy === 'judge' ? 'Nimble pick' : t.routeBy})` : ''} · ${t.failovers} switch${t.failovers === 1 ? '' : 'es'}${t.quotaOut.length ? ` · out of quota: ${t.quotaOut.map(short).join(', ')}` : ''}`,
+    `model ${t.model ? short(t.model) : '–'}${t.routeBy ? ` (${t.routeBy})` : ''} · ${t.failovers} switch${t.failovers === 1 ? '' : 'es'}${t.quotaOut.length ? ` · out of quota: ${t.quotaOut.map(short).join(', ')}` : ''}`,
     `✓ ${t.commits} kept · ✗ ${t.rejects} rejected · ↺ ${t.rollbacks} · gates ${gates} · stuck ${t.stuck} · $${t.usd.toFixed(2)}`,
   ];
 }

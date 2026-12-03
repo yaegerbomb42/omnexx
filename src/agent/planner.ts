@@ -475,7 +475,6 @@ export async function runPlanner(run: Run, mode: PlannerMode): Promise<Plan> {
           await run.router.pick({
             action: plannerAction(mode),
             needs: { tools: true },
-            facts: { mode: mode.kind },
           })
         ).chain,
       ),

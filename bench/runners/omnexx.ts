@@ -37,8 +37,6 @@ export interface OmnexxRunnerOptions {
   context?: 'lean' | 'full';
   /** A metering proxy every model call goes through; `model` is then that endpoint's model id. */
   meter?: Meter | undefined;
-  /** Keep the user's judge (e.g. Nimble). Off by default so only the pinned model makes calls. */
-  judge?: boolean;
 }
 
 /**
@@ -93,7 +91,6 @@ export class OmnexxRunner extends AgentRunner {
           beyond: this.opts.beyond ?? false,
           model: this.opts.meter ? `bench:${this.opts.model ?? ''}` : this.opts.model,
           context: this.opts.context ?? 'lean',
-          judge: this.opts.judge ?? false,
           endpoint: this.opts.meter?.url,
         }),
         CI: '1',
@@ -183,7 +180,6 @@ async function benchConfigHome(
     beyond: boolean;
     model?: string | undefined;
     context: 'lean' | 'full';
-    judge: boolean;
     endpoint?: string | undefined;
   },
 ): Promise<string> {
@@ -205,7 +201,6 @@ async function benchConfigHome(
     const m = JSON.stringify(o.model);
     text += `\n[models]\nplanner = ${m}\nworker = ${m}\ncheap = ${m}\nhelpers = ${m}\nchat = ${m}\n`;
   }
-  if (!o.judge) text = withoutTables(text, ['judge']);
   if (o.endpoint)
     // The meter listens on 127.0.0.1, which would turn the stall cut-off off: the upstream is remote.
     text += `\n[providers.endpoints.bench]\nkind = "openai"\nbase_url = ${JSON.stringify(o.endpoint)}\nfree = true\nstall_timeout = "3m"\n`;

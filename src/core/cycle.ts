@@ -39,13 +39,6 @@ import { parseTrailers } from '../git/trailers.js';
 import { PathJail } from '../security/paths.js';
 import { burnThreshold, detectOscillation, InCycleWatch, isIdleCycle } from '../guard/stuck.js';
 import {
-  CONFIDENT_FALSE,
-  CONFIDENT_TRUE,
-  driftQuestion,
-  sameFailureQuestion,
-  toolSafetyQuestion,
-} from '../judge/uses.js';
-import {
   buildToolIndexForPrompt,
   buildToolListSync,
   toolSpec,
@@ -282,7 +275,6 @@ export function contextBreakdown(ctx: {
 
 export function toolContext(run: Run, edited: Set<string>): ToolContext {
   let n = 0;
-  const { judge } = run;
   const ctx: ToolContext = {
     jail: run.sandbox ? run.sandbox.jail : new PathJail(run.worktree),
     exec: run.exec,
@@ -305,23 +297,6 @@ export function toolContext(run: Run, edited: Set<string>): ToolContext {
     edited,
     reads: new Map(),
     contractGate: new ContractGate(run.worktree),
-    // Advisory, log-only, never awaited by the tool, skipped while the breaker is open.
-    ...(judge.enabled('tool_safety') && judge.breakerState !== 'open'
-      ? {
-          onBash: (command: string) => {
-            void judge
-              .ask('tool_safety', { command, task: run.state.taskId }, [toolSafetyQuestion])
-              .then((r) => {
-                const p =
-                  r.status === 'answered' && r.answers[0]?.type === 'noul'
-                    ? r.answers[0].probability
-                    : undefined;
-                if (p !== undefined && p >= CONFIDENT_TRUE)
-                  run.events.emit('judge.tool_flag', { command, probability: p });
-              });
-          },
-        }
-      : {}),
   };
   ctx.subagent = subagentRunner(run, ctx);
   return ctx;
@@ -460,7 +435,7 @@ export async function stepAct(run: Run): Promise<void> {
   // Compute the full tool list ONCE and reuse it.
   const allTools = await workerTools(run.config, { repoRoot: run.worktree, env: run.deps.env });
   const tools = buildToolListSync(allTools, run.config, exposureOpts, run.loadedToolsState);
-  const route = await run.router.pick(cycleRoute(task, run.budgetLeftFraction()));
+  const route = await run.router.pick(cycleRoute(task));
   const shownNotes = task.id === FAST_TASK ? keepNewestNotes(notes, FAST_NOTES_TOKENS) : notes;
 
   // Build tool index for lazy mode with available tool names
@@ -898,31 +873,6 @@ export async function stepVerify(run: Run): Promise<void> {
     });
   }
 
-  // Advisory drift check: may add evidence, never changes the verdict.
-  if (changes.length && run.judge.enabled('drift')) {
-    const r = await run.judge.ask(
-      'drift',
-      {
-        goal: (await run.store.readGoal()).text.slice(0, 1_500),
-        task: { id: task.id, title: task.title },
-        files: changes.map((c) => `${c.status} ${c.path} +${c.added}/-${c.removed}`).slice(0, 60),
-        summary: act.summary.slice(0, 600),
-      },
-      [driftQuestion],
-    );
-    const p =
-      r.status === 'answered' && r.answers[0]?.type === 'noul'
-        ? r.answers[0].probability
-        : undefined;
-    if (p !== undefined && p <= CONFIDENT_FALSE) {
-      evidence.push(
-        'An advisory check suggests the last diff drifted away from the current task. Stay on the task.',
-      );
-      stuck.push('judge_drift');
-      run.events.emit('judge.drift_flag', { task: task.id, probability: p });
-    }
-  }
-
   const verdict: PendingVerdict['verdict'] = reasons.length ? 'reject' : 'accept';
   const done = verdict === 'accept' && checksPass;
   const signature = verdict === 'reject' ? failureSignature(reasons) : '';
@@ -1168,22 +1118,6 @@ export async function stepRecord(run: Run): Promise<void> {
           task: task.id,
           checks: task.checks.slice(0, 5),
         });
-      }
-      // Advisory similarity check: logged only.
-      const prev = task.failureSignatures.at(-2);
-      if (prev && run.judge.enabled('failure_similarity')) {
-        const r = await run.judge.ask(
-          'failure_similarity',
-          { previous: prev.slice(0, 1_500), latest: p.signature.slice(0, 1_500) },
-          [sameFailureQuestion],
-        );
-        if (r.status === 'answered' && r.answers[0]?.type === 'noul') {
-          run.events.emit('judge.similarity', {
-            task: task.id,
-            sameRootCause: r.answers[0].probability,
-            deterministicSame: prev === p.signature,
-          });
-        }
       }
     }
     await run.savePlan();

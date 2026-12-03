@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../../src/config/load.js';
 import type { ConfigInput } from '../../../src/config/schema.js';
 import { planNodeSchema } from '../../../src/core/plan.js';
-import type { Judge, JudgeResult } from '../../../src/judge/types.js';
 import { resolveChain, type ResolvedModel } from '../../../src/providers/pricing.js';
 import { listCandidates, unfit } from '../../../src/router/candidates.js';
 import { cycleAction, cycleRoute } from '../../../src/router/classify.js';
@@ -22,12 +21,11 @@ const BASE: ConfigInput = {
   providers: { endpoints: { local: { base_url: 'http://localhost:11434/v1', free: true } } },
 };
 
-function setup(input: ConfigInput, judge?: Judge) {
+function setup(input: ConfigInput) {
   const config = defaultConfig(input);
   const events: { type: string; data: Record<string, unknown> }[] = [];
   const router = new ModelRouter({
     config,
-    ...(judge ? { judge } : {}),
     roleChains: {
       planner: resolveChain(config.models.planner, config),
       worker: resolveChain(config.models.worker, config),
@@ -41,22 +39,6 @@ function setup(input: ConfigInput, judge?: Judge) {
   return { config, router, events };
 }
 
-const answer = (choice: string, p: number): Judge => ({
-  kind: 'fake',
-  ask: (): Promise<JudgeResult> =>
-    Promise.resolve({
-      status: 'answered',
-      answers: [
-        { id: 'model', type: 'choice', choice, probabilities: { [choice]: p }, confidence: p },
-      ],
-      judge: 'fake',
-      latencyMs: 5,
-      model: 'nimble',
-      inputBytes: 10,
-      endpointHost: 'localhost',
-    }),
-});
-const nimble = { judge: { kind: 'nimble' as const } };
 const ids = (chain: { provider: string; id: string }[]): string[] =>
   chain.map((m) => `${m.provider}:${m.id}`);
 
@@ -84,7 +66,7 @@ describe('candidates', () => {
 });
 
 describe('ModelRouter', () => {
-  it('uses the role chain when no judge is configured', async () => {
+  it('uses the role chain, keeping it as failover', async () => {
     const { router, events } = setup(BASE);
     const d = await router.pick({ action: 'edit-small', needs: { tools: true } });
     expect(d.by).toBe('rules');
@@ -95,59 +77,24 @@ describe('ModelRouter', () => {
     });
   });
 
-  it('takes a confident judge pick first and keeps the role chain as failover', async () => {
-    const { router } = setup({ ...BASE, ...nimble }, answer('local:qwen-coder', 0.9));
-    const d = await router.pick({ action: 'edit-small', needs: { tools: true } });
-    expect(d).toMatchObject({ by: 'judge', probability: 0.9 });
-    expect(ids(d.chain)).toEqual(['local:qwen-coder', 'anthropic:claude-sonnet-5-5']);
-  });
-
-  it('falls back to rules when the judge is unsure or abstains', async () => {
-    const unsure = setup({ ...BASE, ...nimble }, answer('local:qwen-coder', 0.3));
-    expect(await unsure.router.pick({ action: 'edit-small' })).toMatchObject({
-      by: 'rules',
-      reason: expect.stringContaining('unsure') as string,
+  it('never routes to a model that lacks a needed capability', async () => {
+    const { router } = setup(BASE);
+    const d = await router.pick({
+      action: 'edit-large',
+      needs: { tools: true, minQuality: 'mid' },
     });
-    const abstain = setup(
-      { ...BASE, ...nimble },
-      { kind: 'x', ask: () => Promise.resolve({ status: 'abstain', reason: 'down', judge: 'x' }) },
-    );
-    expect(await abstain.router.pick({ action: 'edit-small' })).toMatchObject({
-      by: 'rules',
-      reason: 'judge abstained: down',
-    });
-  });
-
-  it('never offers the judge a model that lacks a needed capability', async () => {
-    let offered: string[] = [];
-    const spy: Judge = {
-      kind: 'spy',
-      ask: (_u, _s, qs) => {
-        const q = qs[0];
-        offered = q?.type === 'choice' ? q.options : [];
-        return Promise.resolve({ status: 'abstain', reason: 'spy', judge: 'spy' });
-      },
-    };
-    const { router } = setup({ ...BASE, ...nimble }, spy);
-    await router.pick({ action: 'edit-large', needs: { tools: true, minQuality: 'mid' } });
-    expect(offered).toEqual(['anthropic:sonnet', 'local:qwen-coder']);
+    expect(d.by).toBe('rules');
+    expect(ids(d.chain)).toEqual(['anthropic:claude-sonnet-5-5', 'local:qwen-coder']);
   });
 
   it('honours pins and the rules kind', async () => {
-    const pinned = setup(
-      { ...BASE, ...nimble, router: { pin: { plan: 'local:qwen-coder' } } },
-      answer('anthropic:opus', 1),
-    );
+    const pinned = setup({ ...BASE, router: { pin: { plan: 'local:qwen-coder' } } });
     const d = await pinned.router.pick({ action: 'plan' });
     expect(d.by).toBe('pin');
     expect(ids(d.chain)[0]).toBe('local:qwen-coder');
-    const rules = setup(
-      { ...BASE, ...nimble, router: { kind: 'rules' } },
-      answer('local:qwen-coder', 1),
-    );
+    const rules = setup({ ...BASE, router: { kind: 'rules' } });
+    expect(rules.router.mode).toBe('rules');
     expect((await rules.router.pick({ action: 'edit-small' })).by).toBe('rules');
-    const llm = setup({ ...BASE, judge: { kind: 'llm' } }, answer('local:qwen-coder', 1));
-    expect(llm.router.mode).toBe('rules');
   });
 
   it('routes planning to the planner chain and escalated tasks away from the usual worker', async () => {
@@ -162,7 +109,7 @@ describe('ModelRouter', () => {
       parentId: 'M1',
       escalated: true,
     });
-    const d = await router.pick(cycleRoute(task, 0.5));
+    const d = await router.pick(cycleRoute(task));
     expect(ids(d.chain)[0]).toBe('anthropic:claude-opus-5-5');
     expect(ids(d.chain).at(-1)).toMatch(/sonnet/);
   });
@@ -206,33 +153,22 @@ describe('smart pool routing', () => {
     expect(guessFromName('p:something')).toBeUndefined();
   });
 
-  it('never offers the judge a model that is out of quota', async () => {
+  it('never routes to a model that is out of quota', async () => {
     const pool = ['local:big-120b', 'local:small-8b', 'local:coder-32b'];
     const config = defaultConfig({
-      ...nimble,
       models: { planner: pool, worker: pool, cheap: pool },
       providers: { endpoints: { local: { base_url: 'http://localhost:11434/v1', free: true } } },
     });
-    let offered: string[] = [];
-    const judge: Judge = {
-      kind: 'fake',
-      ask: (_use, _facts, qs) => {
-        const q = qs[0];
-        offered = q?.type === 'choice' ? [...q.options] : [];
-        return answer('local:coder-32b', 0.9).ask(_use, _facts, qs);
-      },
-    };
     const chain = resolveChain(pool, config);
     const router = new ModelRouter({
       config,
-      judge,
       roleChains: { planner: chain, worker: chain, cheap: chain },
       now: () => 0,
       modelExhausted: (r) => r === 'local:big-120b',
     });
     const d = await router.pick({ action: 'edit-large' });
-    expect(offered).toEqual(['local:small-8b', 'local:coder-32b']);
-    expect(d.by).toBe('judge');
-    expect(ids(d.chain)[0]).toBe('local:coder-32b');
+    expect(d.by).toBe('rules');
+    expect(ids(d.chain)).not.toContain('local:big-120b');
+    expect(ids(d.chain)).toEqual(expect.arrayContaining(['local:small-8b', 'local:coder-32b']));
   });
 });

@@ -122,12 +122,11 @@ describe('humanize', () => {
         ev('route.decision', {
           action: 'edit-small',
           model: 'groq:llama',
-          by: 'nimble',
-          probability: 0.91,
+          by: 'rules',
           ms: 48,
         }),
       ),
-    ).toBe('12:04:31 · route    edit-small → groq:llama  nimble p=0.91  48ms');
+    ).toBe('12:04:31 · route    edit-small → groq:llama  rules  48ms');
     expect(
       h(
         ev('turn', {

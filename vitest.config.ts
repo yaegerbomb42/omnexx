@@ -72,7 +72,6 @@ export default defineConfig({
         'src/guard/**': gated,
         'src/security/**': gated,
         'src/git/**': gated,
-        'src/judge/**': gated,
         'src/workers/**': gated,
       },
     },

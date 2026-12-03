@@ -24,31 +24,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "test", "vscode/src", "*.ts", "trigger.config.ts"],
-  "exclude": [
-    "vscode/src/webview/**",
-    "vscode/src/webview/chat.ts",
-    "vscode/src/webview/xterm-shim.ts",
-    "vscode/src/webview/css.d.ts",
-    "vscode/src/webview/diffView.ts",
-    "vscode/src/webview/terminalPill.ts",
-    "vscode/src/webview/settings.ts",
-    "vscode/src/webview/modelPicker.ts",
-    "vscode/src/webview/crew.ts",
-    "vscode/src/webview/roles.ts",
-    "vscode/src/webview/contextPage.ts",
-    "vscode/src/webview/inspector.ts",
-    "vscode/src/webview/mcp.ts",
-    "vscode/src/webview/skills.ts",
-    "vscode/src/webview/agentCard.ts",
-    "vscode/src/webview/browserCockpit.ts",
-    "vscode/src/webview/posture.ts",
-    "vscode/src/webview/domain.ts",
-    "vscode/src/webview/stats.ts",
-    "vscode/src/webview/savedMark.ts",
-    "vscode/src/webview/suggestBox.ts",
-    // A DOM test of a webview module: the root lib has no DOM, so it is
-    // typechecked by the webview tsconfig instead (see below).
-    "test/unit/vscode-roles-providers.test.ts"
-  ]
+  "include": ["src", "test", "*.ts"]
 }

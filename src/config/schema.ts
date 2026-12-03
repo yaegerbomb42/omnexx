@@ -230,67 +230,6 @@ export const gitSchema = z.strictObject({
   pr_base: z.string().optional(),
 });
 
-export const NOTIFY_EVENTS = [
-  'started',
-  'finished',
-  'needs-human',
-  'budget',
-  'crash',
-  'outage',
-  'stopped',
-] as const;
-
-export const ntfySchema = z.strictObject({
-  server: z.url().default('https://ntfy.sh'),
-  topic: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'ntfy topics use letters, digits, _ and -'),
-  token_env: z.string().optional(),
-  events: z
-    .array(z.enum(NOTIFY_EVENTS))
-    .default(['started', 'finished', 'needs-human', 'budget', 'crash', 'outage']),
-  timeout_ms: z.number().int().positive().default(5_000),
-});
-
-/** A Slack- or Discord-compatible incoming webhook (the URL is a secret: read from an env var). */
-export const webhookSchema = z.strictObject({
-  url_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
-  events: z
-    .array(z.enum(NOTIFY_EVENTS))
-    .default(['finished', 'needs-human', 'budget', 'crash', 'outage']),
-  timeout_ms: z.number().int().positive().default(5_000),
-});
-
-export const notifySchema = z.strictObject({
-  ntfy: ntfySchema.optional(),
-  webhook: webhookSchema.optional(),
-});
-
-export const JUDGE_USES = [
-  'next_move',
-  'drift',
-  'failure_similarity',
-  'tool_safety',
-  'route',
-] as const;
-export type JudgeUse = (typeof JUDGE_USES)[number];
-
-export const nimbleSchema = z.strictObject({
-  url: z.url().default('http://localhost:11434'),
-  model: z.string().default('nimble'),
-  timeout_ms: z.number().int().positive().default(3_000),
-  keep_alive: z.string().default('30m'),
-  breaker_failures: z.number().int().positive().default(3),
-  breaker_reprobe: durationString.default('10m'),
-});
-
-export const judgeSchema = z.strictObject({
-  kind: z.enum(['none', 'nimble', 'llm']).default('none'),
-  fallback: z.enum(['none', 'llm']).default('none'),
-  mode: z.enum(['advise', 'steer']).default('advise'),
-  steer_min_probability: z.number().min(0).max(1).default(0.6),
-  uses: z.array(z.enum(JUDGE_USES)).default([...JUDGE_USES]),
-  nimble: nimbleSchema.prefault({}),
-});
-
 export const stuckSchema = z.strictObject({
   max_consecutive_rejections: z.number().int().positive().default(3),
   max_same_signature: z.number().int().positive().default(3),
@@ -525,8 +464,6 @@ export const configSchema = z.strictObject({
   pricing: z.record(z.string(), priceSchema).default({}),
   providers: providersSchema.prefault({}),
   git: gitSchema.prefault({}),
-  notify: notifySchema.prefault({}),
-  judge: judgeSchema.prefault({}),
   stuck: stuckSchema.prefault({}),
   context: contextSchema.prefault({}),
   policy: policySchema.prefault({}),

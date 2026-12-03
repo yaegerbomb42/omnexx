@@ -449,7 +449,7 @@ export function createProgram(
   program
     .command('doctor')
     .description(
-      'check node, git, rg, the API key (masked), network and the optional judge; --run diagnoses a finished run',
+      'check node, git, rg, the API key (masked) and network; --run diagnoses a finished run',
     )
     .option('--offline', 'skip network checks')
     .option('--json', 'machine-readable output')

@@ -7,11 +7,21 @@ import type { OmnexxConfig } from '../../config/schema.js';
 import { readEvents } from '../../core/events.js';
 import { resolvePaths, runDir, type OmnexxPaths } from '../../core/paths.js';
 import { UsageError } from '../../errors.js';
-import { isTrustedJudgeHost, MIN_OLLAMA, versionAtLeast } from '../../judge/endpoint.js';
 import { diagnoseRun, findingsJson, formatFindings } from '../../telemetry/run-diagnosis.js';
-
-export { versionAtLeast } from '../../judge/endpoint.js';
 import { println, type CliIO } from '../io.js';
+
+/** Is `version` (e.g. "v24.1.0") at or above the dotted minimum `min`? Unparseable → false. */
+export function versionAtLeast(version: string, min: readonly number[]): boolean {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!parts) return false;
+  const nums = parts.slice(1, 4).map(Number);
+  for (let i = 0; i < min.length; i++) {
+    const a = nums[i] ?? 0;
+    const b = min[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return true;
+}
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'skip';
 export interface Check {
@@ -38,101 +48,6 @@ export async function binaryVersion(binary: string): Promise<string | undefined>
   const r = await execa(binary, ['--version'], { reject: false, timeout: 10_000, stdin: 'ignore' });
   if (r.failed) return undefined;
   return r.stdout.split('\n')[0]?.trim() ?? '';
-}
-
-async function fetchJson(
-  f: typeof fetch,
-  url: string,
-  timeoutMs: number,
-): Promise<{ ok: true; body: unknown } | { ok: false; reason: string }> {
-  try {
-    const res = await f(url, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
-    return { ok: true, body: await res.json() };
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-async function judgeChecks(deps: DoctorDeps): Promise<Check[]> {
-  const { nimble } = deps.config.judge;
-  const base = nimble.url.replace(/\/+$/, '');
-  const checks: Check[] = [];
-  let host: string;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(base)) {
-    host = '';
-  } else {
-    try {
-      host = new URL(base).hostname;
-    } catch {
-      host = '';
-    }
-  }
-  if (!host) {
-    checks.push(
-      {
-        name: 'judge endpoint',
-        status: 'warn',
-        detail: `${base} is not a valid judge URL (expected e.g. http://localhost:11434)`,
-      },
-      { name: 'judge reachability', status: 'skip', detail: 'invalid judge URL' },
-    );
-    return checks;
-  }
-  checks.push(
-    isTrustedJudgeHost(host)
-      ? { name: 'judge endpoint', status: 'ok', detail: `${base} (loopback or Tailscale)` }
-      : {
-          name: 'judge endpoint',
-          status: 'warn',
-          detail: `${base} is neither loopback nor a Tailscale address; Ollama has no auth, see docs/judge.md`,
-        },
-  );
-  if (deps.offline) {
-    checks.push({ name: 'judge reachability', status: 'skip', detail: '--offline' });
-    return checks;
-  }
-  const started = deps.now();
-  const version = await fetchJson(deps.fetch, `${base}/api/version`, nimble.timeout_ms);
-  const latency = deps.now() - started;
-  if (!version.ok) {
-    checks.push({
-      name: 'judge reachability',
-      status: 'warn',
-      detail: `unreachable (${version.reason}); runs still start and the judge fails open`,
-    });
-    return checks;
-  }
-  const v = (version.body as { version?: unknown }).version;
-  const vs = typeof v === 'string' ? v : 'unknown';
-  checks.push({
-    name: 'judge reachability',
-    status: 'ok',
-    detail: `reachable, ${latency} ms round trip`,
-  });
-  checks.push(
-    versionAtLeast(vs, MIN_OLLAMA)
-      ? { name: 'ollama version', status: 'ok', detail: vs }
-      : { name: 'ollama version', status: 'warn', detail: `${vs}; Nimble needs Ollama >= 0.35.0` },
-  );
-  const tags = await fetchJson(deps.fetch, `${base}/api/tags`, nimble.timeout_ms);
-  const models = tags.ok
-    ? ((tags.body as { models?: { name?: unknown }[] }).models ?? []).map((m) => String(m.name))
-    : [];
-  const wanted = nimble.model;
-  const pulled = models.some((m) => m === wanted || m.startsWith(`${wanted}:`));
-  checks.push(
-    pulled
-      ? { name: 'nimble model', status: 'ok', detail: `${wanted} is pulled` }
-      : {
-          name: 'nimble model',
-          status: 'warn',
-          detail: tags.ok
-            ? `${wanted} not pulled (run \`ollama pull ${wanted}\` on that machine)`
-            : `cannot list models (${tags.reason})`,
-        },
-  );
-  return checks;
 }
 
 /** Does any role's model chain use Anthropic? */
@@ -245,7 +160,6 @@ export async function runDoctorChecks(deps: DoctorDeps): Promise<Check[]> {
           },
     );
   }
-  if (deps.config.judge.kind === 'nimble') checks.push(...(await judgeChecks(deps)));
   for (const [id, w] of Object.entries(deps.config.workers.backends)) {
     if (w.enabled) {
       checks.push({

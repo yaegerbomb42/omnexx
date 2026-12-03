@@ -6,11 +6,9 @@ import { REPORT_SECTIONS } from '../../src/core/report.js';
 import { supervise } from '../../src/core/supervisor.js';
 import { git } from '../../src/git/git.js';
 import { isClean } from '../../src/git/repo.js';
-import type { NotifyPayload } from '../../src/notify/ntfy.js';
 import { fileTask, fileWorker, planner, scenario } from '../support/scenarios.js';
 import { call, outage, say, ScriptedProvider, type Script } from '../support/scripted-provider.js';
 import { makeRepo, startTestRun, type TestRun } from '../support/harness.js';
-import { json, mockServer } from '../support/mock-http.js';
 
 const GATE = {
   name: 'test',
@@ -18,22 +16,16 @@ const GATE = {
   parser: 'node-test' as const,
   timeout: '2m',
 };
-const fastOpts = (pushes: NotifyPayload[] = []) => ({
+const fastOpts = () => ({
   bootId: 'boot-a',
   heartbeatMs: 50,
   controlPollMs: 20,
   pausePollMs: 10,
-  notifier: {
-    notify: (p: NotifyPayload) => {
-      pushes.push(p);
-      return Promise.resolve();
-    },
-  },
 });
 const types = (events: OmnexxEvent[], t: string) => events.filter((e) => e.type === t);
 
-async function superviseTest(t: TestRun, pushes: NotifyPayload[] = []) {
-  return supervise(t.run.deps, t.run.state.runId, fastOpts(pushes));
+async function superviseTest(t: TestRun) {
+  return supervise(t.run.deps, t.run.state.runId, fastOpts());
 }
 
 /** The impossible-task fixture: one task no change can pass, so it always ends up parked. */
@@ -118,8 +110,7 @@ describe('M2: hierarchical plan, milestones, checkpoints and the report', () => 
       provider: new ScriptedProvider(scenario(plan, worker)),
       config: { gates: [GATE] },
     });
-    const pushes: NotifyPayload[] = [];
-    const out = await superviseTest(t, pushes);
+    const out = await superviseTest(t);
 
     expect(out).toMatchObject({ status: 'finished', exitCode: 0 });
     const events = await readEvents(t.run.store.eventsPath);
@@ -155,7 +146,6 @@ describe('M2: hierarchical plan, milestones, checkpoints and the report', () => 
     expect(report).toContain('Tasks: 5 done, 0 parked, 0 open of 5. Milestones: 3/3.');
     expect(report).toContain(`5 commits on top of`);
     expect(report).toMatch(/\| out\/ \| 5 \| 5 \| 0 \|/);
-    expect(pushes.map((p) => p.kind)).toEqual(['started', 'finished']);
     expect(await isClean(t.repo)).toBe(true);
   });
 
@@ -412,7 +402,7 @@ describe('M2: stuck handling, budget and judge', () => {
     });
 
     // Act
-    const out = await superviseTest(t, []);
+    const out = await superviseTest(t);
 
     // Assert
     expect(out).toMatchObject({ status: 'blocked' });
@@ -432,7 +422,7 @@ describe('M2: stuck handling, budget and judge', () => {
     });
 
     // Act
-    const out = await superviseTest(t, []);
+    const out = await superviseTest(t);
 
     // Assert
     expect(out).toMatchObject({ status: 'finished' });
@@ -441,7 +431,7 @@ describe('M2: stuck handling, budget and judge', () => {
     expect(types(events, 'ladder.rung').map((e) => e.rung)).not.toContain('stop_and_ask');
   });
 
-  it('impossible-task: 3 rejections ask for a different approach, 3 more escalate to the strong model, 3 more ask the planner to split it (it cannot), then it parks; nothing runnable → blocked (exit 2) and a push', async () => {
+  it('impossible-task: 3 rejections ask for a different approach, 3 more escalate to the strong model, 3 more ask the planner to split it (it cannot), then it parks; nothing runnable → blocked (exit 2)', async () => {
     const plan = impossiblePlan();
     const worker = impossibleWorker;
     const t = await startTestRun({
@@ -449,8 +439,7 @@ describe('M2: stuck handling, budget and judge', () => {
       provider: new ScriptedProvider(scenario(plan, worker)),
       config: { gates: [GATE] },
     });
-    const pushes: NotifyPayload[] = [];
-    const out = await superviseTest(t, pushes);
+    const out = await superviseTest(t);
     expect(out).toMatchObject({ status: 'blocked', exitCode: 2 });
     const events = await readEvents(t.run.store.eventsPath);
     expect(types(events, 'rollback')).toHaveLength(9);
@@ -486,7 +475,6 @@ describe('M2: stuck handling, budget and judge', () => {
       // The list keeps the latest 8 approaches.
       approachesTried: Array.from({ length: 8 }, (_, i) => `Tried +${String(i + 2)}`),
     });
-    expect(pushes.at(-1)).toMatchObject({ kind: 'needs-human', parked: 1 });
     expect(await readFile(t.run.store.file('REPORT.md'), 'utf8')).toMatch(
       /## 7\. Needs your decision\n\n- M1\.T01 Make 2\+2 both 4 and 5: consecutive_rejections/,
     );
@@ -644,16 +632,12 @@ describe('M2: stuck handling, budget and judge', () => {
         providers: { anthropic: { max_tokens: 500 } },
       },
     });
-    const pushes: NotifyPayload[] = [];
-    const out = await superviseTest(t, pushes);
+    const out = await superviseTest(t);
     expect(out.status).toBe('finished');
     const events = await readEvents(t.run.store.eventsPath);
     const pauses = types(events, 'budget.daily_pause');
     expect(pauses.length).toBeGreaterThanOrEqual(1);
     expect(types(events, 'budget.daily_resume')).toHaveLength(pauses.length);
-    expect(pushes.some((x) => x.kind === 'budget' && (x.hint ?? '').includes('daily cap'))).toBe(
-      true,
-    );
     // The pauses lasted a simulated day or more, yet max_hours = 2 didn't stop the run.
     expect(t.clock.now() - 1_700_000_000_000).toBeGreaterThan(20 * 3_600_000);
     const state = await t.run.store.readState();
@@ -725,79 +709,5 @@ describe('M2: stuck handling, budget and judge', () => {
       JSON.stringify(r.messages[0]).includes('Work on M1.T02'),
     );
     expect(JSON.stringify(cycle2?.system)).toContain('A different goal');
-  });
-
-  it('judge invariant: advise mode with arbitrary answers produces identical commits and rollbacks to judge off', async () => {
-    const answers = [
-      'continue',
-      'ask_human',
-      'park_and_move_on',
-      'split_task',
-      'switch_to_strong_model',
-    ];
-    let n = 0;
-    const srv = await mockServer((req, res) => {
-      if (req.url === '/api/version') {
-        json(res, 200, { version: '0.35.1' });
-        return;
-      }
-      const q = (
-        JSON.parse(req.body) as {
-          questions: Record<string, { type: string; criteria?: Record<string, null> | string[] }>;
-        }
-      ).questions;
-      const out: Record<string, unknown> = {};
-      for (const [name, x] of Object.entries(q)) {
-        const options =
-          x.type === 'choice' && x.criteria && !Array.isArray(x.criteria)
-            ? Object.keys(x.criteria)
-            : undefined;
-        const pick = options
-          ? options.includes(answers[n % answers.length] ?? '')
-            ? answers[n % answers.length]
-            : options[0]
-          : undefined;
-        n++;
-        out[name] =
-          x.type === 'choice'
-            ? { choice: pick, probabilities: { [pick ?? '']: 0.99 }, confidence: 0.99 }
-            : { probability: n % 2 ? 0.05 : 0.95 };
-      }
-      json(res, 200, { answers: out });
-    });
-    const runOnce = async (judge: object) => {
-      const plan = planner([
-        {
-          id: 'M1',
-          title: 'Mixed',
-          tasks: [
-            fileTask('M1.T01'),
-            { id: 'M1.T02', title: 'Impossible', checks: ['false'] },
-            fileTask('M1.T03'),
-          ],
-        },
-      ]);
-      const t = await startTestRun({
-        repo: await makeRepo(),
-        provider: new ScriptedProvider(scenario(plan, fileWorker)),
-        config: { gates: [GATE], judge },
-        fetch: globalThis.fetch,
-      });
-      await superviseTest(t);
-      const log = (
-        await git(t.run.worktree, ['log', '--format=%s %T', `${t.run.state.startRef}..HEAD`])
-      ).stdout;
-      const events = await readEvents(t.run.store.eventsPath);
-      return {
-        log,
-        rollbacks: types(events, 'rollback').map((e) => e.task),
-        status: (await t.run.store.readState()).status,
-        judged: types(events, 'judge.decision').length,
-      };
-    };
-    const off = await runOnce({ kind: 'none' });
-    const advise = await runOnce({ kind: 'nimble', mode: 'advise', nimble: { url: srv.url } });
-    expect(advise.judged).toBeGreaterThan(0);
-    expect({ ...advise, judged: 0 }).toEqual({ ...off, judged: 0 });
   });
 });

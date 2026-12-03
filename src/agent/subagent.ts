@@ -248,14 +248,13 @@ export function subagentRunner(
   return helperRunner(
     {
       tools: () => readOnlyTools(run.config, { repoRoot: run.worktree, env: run.deps.env }),
-      models: async (kind) =>
+      models: async () =>
         run.config.models.helpers
           ? resolvePoolChain(run.config.models.helpers, run.config)
           : (
               await run.router.pick({
                 action: 'read-explore',
                 needs: { tools: true },
-                facts: { subagent: kind },
               })
             ).chain,
       strategy: strategyFor(run.config.models, 'helpers'),

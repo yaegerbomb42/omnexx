@@ -30,7 +30,7 @@ export interface CycleInputs {
   plan: Plan;
   task: PlanNode;
   progressTail: string;
-  /** Harness-generated evidence about this task: failures, rejected patch summaries, judge notes. */
+  /** Harness-generated evidence about this task: failures, rejected patch summaries. */
   evidence: string[];
   /**
    * Salience-ranked progress and evidence from the memory harness. When set it replaces the
