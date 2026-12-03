@@ -14,6 +14,7 @@ import {
   renderGuardRejection,
 } from './post-edit.js';
 import type { Diag } from './ts-check.js';
+import { outlineDelta } from './outline.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -228,9 +229,11 @@ async function applyEdits(
   // Re-read post-formatter disk state so the confirmation's spans and hashes are disk truth.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
   const confirmation = renderEditConfirmation(before, finalDiskText);
+  // Keep the model's symbol map current when the edit moved structure; "" when it did not.
+  const delta = outlineDelta(before, finalDiskText, path);
 
   return ok(
-    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${confirmation}`,
+    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${confirmation}${delta ? `\n\n${delta}` : ''}`,
   );
 }
 
@@ -404,12 +407,13 @@ export async function runCandidateTournament(
         })
         .join(', ')}`
     : '';
+  const delta = outlineDelta(before, finalDiskText, path);
 
   return {
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed syntax + type checks${how})${rejectedNote}${tail}\n\n${confirmation}`,
+      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed syntax + type checks${how})${rejectedNote}${tail}\n\n${confirmation}${delta ? `\n\n${delta}` : ''}`,
     ),
   };
 }

@@ -273,6 +273,167 @@ export function renderPathsSections(sections: readonly OutlineSection[]): string
   return sections.map((s, i) => renderSectionWithin(s, caps[i] ?? 0)).join('\n\n');
 }
 
+/** Total chars one post-edit outline delta may return, header and overflow line included. */
+export const MAX_OUTLINE_DELTA_CHARS = 600;
+/** A uniform shift shared by at least this many symbols renders as one grouped line. */
+const SHIFT_GROUP_MIN = 3;
+
+function rangeOf(s: Symbol): string {
+  return s.endLine && s.endLine > s.line ? `lines ${s.line}-${s.endLine}` : `line ${s.line}`;
+}
+
+function spanOf(s: Symbol): number {
+  return (s.endLine ?? s.line) - s.line;
+}
+
+interface DeltaEntry {
+  /** Sort position: the symbol's line in the after text (before text for removals). */
+  at: number;
+  /** Tie-break within one position: renames, added, span-changed, shifted, removed. */
+  rank: number;
+  text: string;
+  /** Symbol changes this line accounts for (a shifted group line accounts for its members). */
+  changes: number;
+}
+
+/**
+ * The symbol-map changes between two versions of a file, as a compact block for an edit
+ * result: added, removed, and renamed symbols with their ranges, symbols whose span grew
+ * or shrank, and uniform shifts grouped on one line. Returns "" when the symbol map is
+ * unchanged (the common body tweak), so non-structural edit results stay byte-identical.
+ * Capped at MAX_OUTLINE_DELTA_CHARS with the overflow counted; `outline <path>` recovers
+ * the full map in one call. Symbols pair by kind+name in occurrence order; a removed and
+ * an added symbol of one kind starting on the same line read as a rename.
+ */
+export function outlineDelta(before: string, after: string, path?: string): string {
+  if (before === after) return '';
+  if (before.length > MAX_FILE_BYTES || after.length > MAX_FILE_BYTES) return '';
+  const bSyms = extractSymbols(before);
+  const aSyms = extractSymbols(after);
+  if (!bSyms.length && !aSyms.length) return '';
+
+  const key = (s: Symbol): string => `${s.kind}:${s.name}`;
+  const group = (syms: readonly Symbol[]): Map<string, Symbol[]> => {
+    const m = new Map<string, Symbol[]>();
+    for (const s of syms) {
+      const arr = m.get(key(s));
+      if (arr) arr.push(s);
+      else m.set(key(s), [s]);
+    }
+    return m;
+  };
+  const bBy = group(bSyms);
+  const aBy = group(aSyms);
+
+  const added: Symbol[] = [];
+  const removed: Symbol[] = [];
+  const spanChanged: { b: Symbol; a: Symbol }[] = [];
+  const moved: { b: Symbol; a: Symbol }[] = [];
+  for (const [k, bs] of bBy) {
+    const as = aBy.get(k) ?? [];
+    bs.forEach((b, i) => {
+      const a = as[i];
+      if (!a) {
+        removed.push(b);
+        return;
+      }
+      if (a.line === b.line && a.endLine === b.endLine) return;
+      if (spanOf(a) !== spanOf(b)) spanChanged.push({ b, a });
+      else moved.push({ b, a });
+    });
+  }
+  for (const [k, as] of aBy) {
+    const bs = bBy.get(k) ?? [];
+    as.forEach((a, i) => {
+      if (!bs[i]) added.push(a);
+    });
+  }
+
+  const entries: DeltaEntry[] = [];
+  // A removed and an added symbol of one kind starting on the same line is a rename in place.
+  for (let i = removed.length - 1; i >= 0; i--) {
+    const b = removed[i];
+    if (!b) continue;
+    const j = added.findIndex((a) => a.kind === b.kind && a.line === b.line);
+    if (j < 0) continue;
+    const a = added[j];
+    if (!a) continue;
+    entries.push({ at: a.line, rank: 0, text: `~ ${a.kind} ${b.name} → ${a.name} (${rangeOf(a)})`, changes: 1 });
+    removed.splice(i, 1);
+    added.splice(j, 1);
+  }
+  for (const a of added)
+    entries.push({ at: a.line, rank: 1, text: `+ ${a.kind} ${a.name} (${rangeOf(a)})`, changes: 1 });
+  for (const { b, a } of spanChanged)
+    entries.push({
+      at: a.line,
+      rank: 2,
+      text: `~ ${a.kind} ${a.name} (${rangeOf(b)} → ${rangeOf(a)})`,
+      changes: 1,
+    });
+  const movedByDelta = new Map<number, { b: Symbol; a: Symbol }[]>();
+  for (const m of moved) {
+    const d = m.a.line - m.b.line;
+    const arr = movedByDelta.get(d);
+    if (arr) arr.push(m);
+    else movedByDelta.set(d, [m]);
+  }
+  for (const [d, groupMoved] of movedByDelta) {
+    const sorted = [...groupMoved].sort((x, y) => x.a.line - y.a.line);
+    if (sorted.length >= SHIFT_GROUP_MIN) {
+      const names = sorted.map((m) => `${m.a.kind} ${m.a.name}`);
+      let listed = names.join(', ');
+      if (listed.length > 200) {
+        let cut = 0;
+        while (cut < names.length && names.slice(0, cut + 1).join(', ').length <= 200) cut++;
+        listed = `${names.slice(0, cut).join(', ')}, +${names.length - cut} more`;
+      }
+      entries.push({
+        at: sorted[0]?.a.line ?? 0,
+        rank: 3,
+        text: `shifted ${d > 0 ? '+' : ''}${d}: ${listed}`,
+        changes: sorted.length,
+      });
+    } else {
+      for (const m of sorted)
+        entries.push({
+          at: m.a.line,
+          rank: 3,
+          text: `~ ${m.a.kind} ${m.a.name} (${rangeOf(m.b)} → ${rangeOf(m.a)})`,
+          changes: 1,
+        });
+    }
+  }
+  for (const b of removed)
+    entries.push({ at: b.line, rank: 4, text: `- ${b.kind} ${b.name} (was ${rangeOf(b)})`, changes: 1 });
+
+  if (!entries.length) return '';
+  entries.sort((x, y) => x.at - y.at || x.rank - y.rank);
+
+  const afterLines = after.split('\n').length;
+  const header = `outline delta (file now ${afterLines} lines):`;
+  const totalChanges = entries.reduce((n, e) => n + e.changes, 0);
+  const overflowLine = (k: number): string =>
+    `… and ${k} more outline changes (${path ? `outline ${path}` : 'run outline'} for the full map)`;
+  const full = [header, ...entries.map((e) => e.text)].join('\n');
+  if (full.length <= MAX_OUTLINE_DELTA_CHARS) return full;
+
+  // Pack entries under the budget, reserving room for the overflow line (sized with the
+  // full change count, an upper bound: fewer shown changes only shrink its digits).
+  const overflowLen = overflowLine(totalChanges).length;
+  const lines = [header];
+  let used = header.length;
+  let shown = 0;
+  for (const e of entries) {
+    if (used + 1 + e.text.length + 1 + overflowLen > MAX_OUTLINE_DELTA_CHARS) break;
+    lines.push(e.text);
+    used += 1 + e.text.length;
+    shown += e.changes;
+  }
+  lines.push(overflowLine(totalChanges - shown));
+  return lines.join('\n');
+}
+
 /** Files one outline call may take through `paths`. */
 export const MAX_OUTLINE_FILES = 20;
 /** Files a directory outline returns. The rest are a one-line remainder, not a dump. */
