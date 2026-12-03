@@ -33,6 +33,7 @@ import {
   trajectoryConfigFromEnv,
   type TrajectoryState,
 } from './trajectory-router.js';
+import { inferPromptIntent, togglesFromIntent } from './hamiltonian.js';
 import { actAsThinkLoop, renderGateFailures, usesThinkLoop } from './think-loop-run.js';
 import { getWorkerPrompt } from '../agent/prompts.js';
 import { workModeOf } from '../config/work-mode.js';
@@ -447,6 +448,9 @@ export async function stepAct(run: Run): Promise<void> {
       run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
       run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
+  const inferredToggles = hasExplicitTraj
+    ? trajCfg.toggles
+    : togglesFromIntent(inferPromptIntent(goal.text));
   const trajState: TrajectoryState = {
     goal: goal.text.slice(0, 240),
     phase: 'execute',
@@ -462,7 +466,7 @@ export async function stepAct(run: Run): Promise<void> {
       estimatedTokens: task.size === 'L' ? 12_000 : 4_000,
     },
   };
-  const trajDecision = routeTrajectoryTurn(trajState, trajCfg.toggles);
+  const trajDecision = routeTrajectoryTurn(trajState, inferredToggles);
   const effectiveChain: readonly ResolvedModel[] = (() => {
     if (!hasExplicitTraj && !trajCfg.microModel) return route.chain;
     if (trajDecision.target === 'micro') {
