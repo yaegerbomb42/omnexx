@@ -1,4 +1,5 @@
 import type { Baseline } from '../core/run-store.js';
+import { renderDiagnosticDigest, type Diagnostic } from '../tools/diagnostic-digest.js';
 import type { GateResult } from './gates.js';
 import type { Failure } from './parsers/types.js';
 import type { GateVerdict } from './ratchet.js';
@@ -93,8 +94,7 @@ export function filesOf(f: Failure): string[] {
 }
 
 /** The hunks of a unified diff that touch `file`, clipped. */
-export function hunksFor(patch: string, file: string): string {
-  const sections = patch.split(/^(?=diff --git )/m);
+export function hunksFor(patch: string, file: string): string {  const sections = patch.split(/^(?=diff --git )/m);
   const sec = sections.find(
     (s) => s.startsWith('diff --git ') && s.split('\n')[0]?.endsWith(`b/${file}`),
   );
@@ -143,6 +143,50 @@ export function classify(input: TriageInput): TriagedFailure[] {
   return out;
 }
 
+const DIAG_LOCATION = /^(.+):(\d+):(\d+)$/;
+const DIAG_CODE = /^(TS\d+|[a-z@][\w@/-]*): ([\s\S]+)$/;
+
+/**
+ * A gate failure as a compiler diagnostic, when it carries one: tsc/eslint parsers emit
+ * `location: file:line:col` and `message: CODE: text`. Test failures do not convert
+ * (assertion text has no lowercase code prefix at a file:line:col location).
+ */
+function asDiagnostic(f: Failure, order: number): Diagnostic | undefined {
+  const loc = DIAG_LOCATION.exec(f.location ?? '');
+  const code = DIAG_CODE.exec(f.message);
+  if (!loc?.[1] || !code?.[1] || !code[2]) return undefined;
+  return {
+    file: loc[1],
+    line: Number(loc[2] ?? 0),
+    col: Number(loc[3] ?? 0),
+    code: code[1],
+    severity: 'error',
+    message: code[2].replace(/\s+/g, ' ').trim(),
+    order,
+  };
+}
+
+/**
+ * Grouped root-cause-first rendering for a gate whose real failures are compiler
+ * diagnostics (a tsc cascade lists 6 arbitrary symptoms otherwise). Applies when at
+ * least 3 failures convert and they are at least two-thirds of the gate's failures.
+ */
+function diagnosticBlock(
+  real: readonly TriagedFailure[],
+): { text: string; files: string[] } | undefined {
+  const diags: Diagnostic[] = [];
+  for (const [i, x] of real.entries()) {
+    const d = asDiagnostic(x.failure, i);
+    if (d) diags.push(d);
+  }
+  if (diags.length < 3 || diags.length * 3 < real.length * 2) return undefined;
+  const files = new Set(diags.map((d) => d.file)).size;
+  const digest = renderDiagnosticDigest(diags, {
+    header: `${String(diags.length)} errors in ${String(files)} files, root-cause first:`,
+  });
+  return { text: digest.text, files: digest.shownFiles };
+}
+
 /** Render the triaged failures as the compact text the agent gets back. */
 export function renderTriage(
   items: readonly TriagedFailure[],
@@ -165,12 +209,18 @@ export function renderTriage(
       `Gate ${r.name}: ${v.reason ?? 'failed'}${real.length ? '' : ' (no parsed failures; see read_log)'}`,
     );
     const files = new Set<string>();
-    for (const x of real.slice(0, MAX_FAILURES)) {
-      const where = x.failure.location ? ` (${x.failure.location})` : '';
-      out.push(`- ${x.failure.id}${where}\n  ${relevantLines(x.failure.message).join('\n  ')}`);
-      for (const f of filesOf(x.failure)) files.add(f);
+    const diag = diagnosticBlock(real);
+    if (diag) {
+      out.push(diag.text);
+      for (const f of diag.files) files.add(f);
+    } else {
+      for (const x of real.slice(0, MAX_FAILURES)) {
+        const where = x.failure.location ? ` (${x.failure.location})` : '';
+        out.push(`- ${x.failure.id}${where}\n  ${relevantLines(x.failure.message).join('\n  ')}`);
+        for (const f of filesOf(x.failure)) files.add(f);
+      }
+      if (real.length > MAX_FAILURES) out.push(`- … ${real.length - MAX_FAILURES} more`);
     }
-    if (real.length > MAX_FAILURES) out.push(`- … ${real.length - MAX_FAILURES} more`);
     for (const f of files) {
       const h = hunksFor(input.patch, f);
       if (h) out.push(`Your diff in ${f}:\n${h}`);

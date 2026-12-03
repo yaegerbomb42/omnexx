@@ -151,16 +151,23 @@ export function parseNodeTap(output: string, ctx: ParseContext): ParsedOutput {
   };
 }
 
-/** `tsc` diagnostics: `file(line,col): error TS1234: message`. */
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g');
+
+/**
+ * `tsc` diagnostics, plain (`file(line,col): error TS1234: message`) and pretty
+ * (`file:line:col - error TS1234: message`, code frames ignored). ANSI is stripped
+ * first: pretty output colorizes the location and code separately.
+ */
 export function parseTsc(output: string, ctx: ParseContext): ParsedOutput {
+  const text = output.replace(ANSI, '');
   const failures: Failure[] = [];
-  const re = /^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/gm;
-  for (const m of output.matchAll(re)) {
+  const re = /^(.+?)(?:\((\d+),(\d+)\):|:(\d+):(\d+) -) error (TS\d+): (.*)$/gm;
+  for (const m of text.matchAll(re)) {
     const file = relPath(m[1] ?? '', ctx.cwd);
     failures.push({
-      id: `${file}:${m[4] ?? ''}:${m[5] ?? ''}`,
-      location: `${file}:${m[2] ?? ''}:${m[3] ?? ''}`,
-      message: `${m[4] ?? ''}: ${m[5] ?? ''}`,
+      id: `${file}:${m[6] ?? ''}:${m[7] ?? ''}`,
+      location: `${file}:${m[2] ?? m[4] ?? ''}:${m[3] ?? m[5] ?? ''}`,
+      message: `${m[6] ?? ''}: ${m[7] ?? ''}`,
     });
   }
   if (!failures.length && ctx.exitCode !== 0) return parseGeneric(output, ctx);
