@@ -8,6 +8,7 @@ import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
+import { diagnosticDigest } from './diagnostic-digest.js';
 import { testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
 
@@ -308,9 +309,11 @@ export const bashTool: Tool<typeof schema> = {
 
     const peeked = devServer && r.timedOut;
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
-    // A recognized test failure becomes a short digest; anything else stays on trimOutput.
+    // A recognized test failure becomes a short digest; compiler diagnostics become a
+    // root-cause-first grouped digest; anything else stays on trimOutput.
     const body =
       (testDigest(command, r.output, id, { cwd: r.cwd ?? ctx.jail.root }) ??
+        diagnosticDigest(r.output, id) ??
         trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
