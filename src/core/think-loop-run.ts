@@ -55,8 +55,12 @@ export function renderGateFailures(
 
 export interface ThinkLoopInputs {
   ctx: { system: SystemBlock[]; first: LoopResult['messages'][number]; tools: ToolSpec[] };
-  /** The cycle's loop dependencies for a model chain (a fresh stuck watch each call). */
-  deps: (models: readonly ResolvedModel[]) => LoopDeps;
+  /**
+   * The cycle's loop dependencies for a model chain (a fresh stuck watch each call).
+   * The chain kind rides along so trajectory routing can stay work-only: think and
+   * re-think segments never edit, so they never receive the trajectory dep.
+   */
+  deps: (models: readonly ResolvedModel[], chain: ChainKind) => LoopDeps;
   workChain: readonly ResolvedModel[];
   /** The task's own checks, run in the worktree. */
   runChecks: () => Promise<TaskCheck[]>;
@@ -133,7 +137,7 @@ export async function actAsThinkLoop(
   const io: SessionIO = {
     segment: (s, chain) => {
       // Thinking reads without editing by design: the no-edit stuck watch would cut it short.
-      const { watch, ...base } = withSpeculation(inputs.deps(chains[chain]), speculative);
+      const { watch, ...base } = withSpeculation(inputs.deps(chains[chain], chain), speculative);
       const rest =
         s.maxTurns === undefined
           ? base

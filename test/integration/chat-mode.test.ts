@@ -238,3 +238,56 @@ describe('which model are you', () => {
     expect(system).toMatch(/don't guess another name/);
   });
 });
+
+describe('trajectory routing in chat', () => {
+  it('runs a micro segment for a scoped ask and surfaces its outcome in the transcript', async () => {
+    const repo = await makeRepo({
+      'src/math.js': 'export const add = (a, b) => a - b;\n',
+      'test/math.test.js':
+        "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { add } from '../src/math.js';\ntest('add', () => assert.equal(add(1, 2), 3));\n",
+    });
+    await writeFile(
+      join(repo, 'omnexx.toml'),
+      '[trajectory]\nenabled = true\n\n[[gates]]\nname = "test"\nrun = "node --test"\nparser = "generic"\n',
+    );
+    const provider = new ScriptedProvider(({ request }) => {
+      const micro = request.system.some((b) => b.text.includes('[TRAJECTORY_STATE]'));
+      if (micro)
+        return call('str_replace', {
+          path: 'src/math.js',
+          old_str: 'a - b',
+          new_str: 'a + b',
+        });
+      return say('Fixed src/math.js so add adds.');
+    });
+    const io: CliIO = {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: new PassThrough(),
+      env: await isolatedEnv({ ANTHROPIC_API_KEY: 'sk-ant-test-0000000000000000' }),
+      cwd: repo,
+      isTTY: false,
+      makeProvider: () => provider,
+    };
+    const s = new Session(io, () => Promise.resolve(0));
+    await s.submit('/chat');
+    await s.submit('fix src/math.js so add adds');
+
+    expect(await readFile(join(repo, 'src/math.js'), 'utf8')).toContain('a + b');
+    const text = s.entries.map((e) => e.text).join('\n');
+    expect(text).toMatch(/micro task chat@1 passed/);
+    expect(text).toContain('Fixed src/math.js so add adds.');
+    expect(text).toMatch(/checks\s+test ✓/);
+    const microReq = provider.requests.find((r) =>
+      r.system.some((b) => b.text.includes('[TRAJECTORY_STATE]')),
+    );
+    expect(microReq?.tools.map((x) => x.name)).toEqual([
+      'bash',
+      'outline',
+      'read',
+      'search',
+      'str_replace',
+      'write_file',
+    ]);
+  }, 60_000);
+});

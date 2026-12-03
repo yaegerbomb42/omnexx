@@ -9,13 +9,22 @@ import { agentBriefFor } from '../config/agent-settings.js';
 import { InCycleWatch } from '../guard/stuck.js';
 import { orderForStrategy, strategyFor, type Strategy } from '../config/routing.js';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildCodemap, renderCodemap } from '../agent/codemap.js';
 import { capChatHistory, trimChatHistory } from '../agent/chat-context.js';
 import { contextTokens, transcriptFor } from '../agent/compaction.js';
 import { rebuildReadsCache } from '../tools/read.js';
-import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
+import { runAgentLoop, type LoopDeps, type TrajectoryLoopDep } from '../agent/loop.js';
+import {
+  buildChatTrajectoryState,
+  deriveChatMicroPacket,
+  extractEvidencePaths,
+  togglesFromConfig,
+  MICRO_MIN_CONTEXT,
+  MICRO_TOOL_NAMES,
+  type PacketFileInfo,
+} from '../core/trajectory-packet.js';
 import { createKernelIfEnabled, mcpCapabilityRuntime } from '../runtime/kernel/index.js';
 import { getActiveMcpManager } from '../tools/extra/mcp.js';
 import { knownWindow } from '../providers/context-windows.js';
@@ -275,6 +284,10 @@ export class CodeChat {
   }
   /** Every successful edit, repeat edits to one file included (the no-edits watch counts these). */
   private editOps = 0;
+  /** Files recent messages edited, newest first: a trajectory packet's fallback targets. */
+  private trajectoryEditedFiles: string[] = [];
+  /** Per-message trajectory packet sequence (a new message is a new micro task). */
+  private trajectorySeq = 0;
   /** Estimated tokens the next request starts with (system + tools + conversation). */
   contextUsed = 0;
 
@@ -600,6 +613,7 @@ export class CodeChat {
   clearHistory(): void {
     this.changeContext(clearContextHistory(this.contextState()));
     this.ctx.reads?.clear();
+    this.trajectoryEditedFiles = [];
     this.contextUsed = this.baseTokens();
   }
 
@@ -698,8 +712,168 @@ export class CodeChat {
           text: `switching from ${str(e.provider)} (${str(e.error).slice(0, 60)})`,
         });
         return;
+      case 'trajectory.micro_start':
+        v.line({
+          kind: 'feed',
+          text: `micro task ${str(e.packet)}: running a scoped segment (budget ${num(e.budget)} tokens)`,
+        });
+        return;
+      case 'trajectory.micro_end': {
+        const files = Array.isArray(e.files)
+          ? e.files.filter((f): f is string => typeof f === 'string')
+          : [];
+        v.line({
+          kind: e.success ? 'feed' : 'err',
+          text:
+            `micro task ${str(e.packet)} ${e.success ? 'passed' : 'failed'} (${str(e.reason)}); ` +
+            `files: ${files.join(', ') || 'none'}; verify ${str(e.verify)}` +
+            (e.success ? '' : '; the planner takes over'),
+        });
+        return;
+      }
+      case 'trajectory.escalate':
+        v.line({
+          kind: 'feed',
+          text: `micro task ${str(e.packet)} escalated to the planner after ${num(e.failures)} failures (${str(e.reason)})`,
+        });
+        return;
+      case 'trajectory.micro_fallback':
+        v.line({
+          kind: 'feed',
+          text: `micro unavailable (${str(e.reason)}); using the planner`,
+        });
+        return;
       default:
     }
+  }
+
+  /**
+   * The micro failover chain for chat: [trajectory] micro_models, else the cheap
+   * chain, resolved leniently like every chat model (an unpriced endpoint prices
+   * at $0 instead of failing the message), filtered to tool-capable models with
+   * at least a 16k window. An empty chain falls back to the planner.
+   */
+  private microChainForChat(): { chain: ResolvedModel[]; dropped: string[] } {
+    const cheap = this.config.models.cheap;
+    const refs =
+      this.config.trajectory.micro_models.length > 0
+        ? this.config.trajectory.micro_models
+        : typeof cheap === 'string'
+          ? [cheap]
+          : cheap;
+    const chain: ResolvedModel[] = [];
+    const dropped: string[] = [];
+    for (const ref of refs) {
+      let model: ResolvedModel;
+      try {
+        model = chatModel(ref, this.config);
+      } catch (err) {
+        dropped.push(`${ref}: ${(err as Error).message}`);
+        continue;
+      }
+      const profile = this.config.models.profiles[ref];
+      if (profile && !profile.tools) {
+        dropped.push(`${ref}: no tool use`);
+        continue;
+      }
+      const window =
+        profile?.context ?? knownWindow(ref) ?? knownWindow(`${model.provider}:${model.id}`);
+      if (window !== undefined && window < MICRO_MIN_CONTEXT) {
+        dropped.push(`${ref}: context ${window} < ${MICRO_MIN_CONTEXT}`);
+        continue;
+      }
+      chain.push(model);
+    }
+    return { chain, dropped };
+  }
+
+  /**
+   * This message's trajectory dep ([trajectory] enabled, work messages only):
+   * targets are the paths the message names plus recently edited files, jailed
+   * to the repo; the failure counter starts at 0 because a new message is a new
+   * task (within the message, the dep's state carries escalation across turns
+   * and summarize-and-continue rounds). No packet: the dep still rides along
+   * and the router stays on the planner.
+   */
+  private async buildTrajectoryDep(
+    text: string,
+    tools: readonly Tool[],
+    signal: AbortSignal,
+  ): Promise<TrajectoryLoopDep | undefined> {
+    if (!this.config.trajectory.enabled) return undefined;
+    const jail = this.ctx.jail;
+    const candidates = [...extractEvidencePaths([text]), ...this.trajectoryEditedFiles];
+    const info = new Map<string, PacketFileInfo>();
+    const jailed: string[] = [];
+    for (const p of new Set(candidates)) {
+      let abs: string;
+      try {
+        abs = jail.resolve(p, 'read');
+      } catch {
+        continue; // outside the repo or a denied path: never a micro target
+      }
+      const rel = jail.relative(abs);
+      const st = await stat(abs).catch(() => undefined);
+      info.set(rel, { exists: st?.isFile() ?? false, bytes: st?.size ?? 0 });
+      jailed.push(rel);
+    }
+    const seq = ++this.trajectorySeq;
+    const packet = deriveChatMicroPacket({
+      id: `chat@${seq}`,
+      intent: text,
+      candidatePaths: jailed,
+      gates: this.config.gates,
+      fileInfo: (p) => info.get(p),
+    });
+    const { chain: microChain, dropped } = this.microChainForChat();
+    const microTools = MICRO_TOOL_NAMES.map((n) => tools.find((t) => t.name === n)).filter(
+      (t): t is Tool => t !== undefined,
+    );
+    if (packet && (!microChain.length || microTools.length < MICRO_TOOL_NAMES.length))
+      this.events.emit('trajectory.micro_fallback', {
+        packet: packet.id,
+        reason: !microChain.length
+          ? 'empty micro chain'
+          : `micro tools missing: ${MICRO_TOOL_NAMES.filter((n) => !microTools.some((t) => t.name === n)).join(', ')}`,
+        ...(dropped.length ? { dropped } : {}),
+      });
+    return {
+      state: buildChatTrajectoryState({
+        intent: text,
+        packet,
+        filesTouched: this.trajectoryEditedFiles,
+        consecutiveMicroFailures: 0,
+      }),
+      toggles: togglesFromConfig(this.config.trajectory),
+      plannerChain: this.models,
+      microChain,
+      microTools,
+      microMaxTurns: this.config.trajectory.micro_max_turns,
+      microContextBudget: this.config.trajectory.micro_context_budget,
+      readFileSlice: (p) => {
+        try {
+          return readFile(jail.resolve(p, 'read'), 'utf8').catch(() => undefined);
+        } catch {
+          return Promise.resolve(undefined);
+        }
+      },
+      runVerify: async (command) => {
+        const exec = this.ctx.exec;
+        if (!exec) return { pass: false, output: 'no executor available' };
+        const r = await exec(command, {
+          cwd: jail.root,
+          env: this.ctx.env,
+          timeoutMs: this.ctx.maxCmdTimeoutMs,
+          logPath: join(this.store.logsDir, `trajectory-verify-chat-${seq}.log`),
+          redact: (s) => this.ctx.redactor.text(s),
+          signal,
+        });
+        return {
+          pass: r.exitCode === 0 && !r.timedOut,
+          output: r.output.split('\n').slice(-20).join('\n'),
+        };
+      },
+    };
   }
 
   /** One message: the agent works until it replies. */
@@ -747,10 +921,17 @@ export class CodeChat {
         }
         void kernel.warm(tools.map((t) => ({ name: t.name, description: t.description })));
       }
+      // Trajectory routing rides work messages only: plan mode is read-only and a
+      // greeting never starts work, so neither may open a micro segment.
+      const trajectory =
+        !opts.plan && !isGreeting
+          ? await this.buildTrajectoryDep(text, tools, abort.signal)
+          : undefined;
       const deps: LoopDeps = {
         provider: this.provider,
         models: this.models,
         strategy: this.strategy,
+        ...(trajectory ? { trajectory } : {}),
         ...(this.paths ? { calibrationFile: tokenCalibrationFile(this.paths) } : {}),
         ...(this.paths
           ? (() => {
@@ -877,6 +1058,13 @@ export class CodeChat {
       else if (result.end !== 'done' && result.end !== 'stop-now')
         view.line({ kind: 'err', text: `(stopped: ${result.end})` });
     } finally {
+      // This message's edits become the next message's trajectory fallback targets
+      // (ctx.edited itself clears at the next send).
+      if (this.ctx.edited.size)
+        this.trajectoryEditedFiles = [
+          ...this.ctx.edited,
+          ...this.trajectoryEditedFiles.filter((p) => !this.ctx.edited.has(p)),
+        ].slice(0, 8);
       this.abort = undefined;
       this.abortReason = undefined;
       this.paused = false;
@@ -1166,6 +1354,7 @@ export class CodeChat {
     await this.archiveConversation();
     this.resumedFrom = undefined;
     this.history = [];
+    this.trajectoryEditedFiles = [];
     this.telemetry = emptyTelemetry();
     this.contextUsed = this.baseTokens();
     // A fresh conversation starts a fresh running context; the old one is kept with the chat.

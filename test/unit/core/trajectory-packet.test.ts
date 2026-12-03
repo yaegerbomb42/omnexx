@@ -3,7 +3,9 @@ import { defaultConfig } from '../../../src/config/load.js';
 import { planNodeSchema, type PlanNode } from '../../../src/core/plan.js';
 import { stateSchema } from '../../../src/core/run-store.js';
 import {
+  buildChatTrajectoryState,
   buildTrajectoryState,
+  deriveChatMicroPacket,
   deriveMicroPacket,
   extractEvidencePaths,
   isTestPath,
@@ -104,6 +106,75 @@ describe('deriveMicroPacket', () => {
     expect(packet?.intent).toContain('fix the rejection: gate tests: 2 failed');
     expect(packet?.verifyCommand).toBe('npm test');
     expect(packet?.targetFiles).toEqual(['src/util.ts']);
+  });
+});
+
+describe('deriveChatMicroPacket', () => {
+  const gate = {
+    name: 'tests',
+    run: 'npm test',
+    timeout: '10m',
+    level: 'must-pass' as const,
+    parser: 'generic' as const,
+    flaky_reruns: 1,
+    kind: 'command' as const,
+  };
+
+  it('targets the paths the message names, then recent edits, verified by the first command gate', () => {
+    const packet = deriveChatMicroPacket({
+      id: 'chat@1',
+      intent: 'fix src/math.js so add adds',
+      candidatePaths: ['src/math.js', 'src/gone.js', 'src/util.js'],
+      gates: [gate],
+      fileInfo: files({ 'src/math.js': 800, 'src/util.js': 400 }),
+    });
+    expect(packet).toEqual({
+      id: 'chat@1',
+      targetFiles: ['src/math.js', 'src/util.js'],
+      intent: 'fix src/math.js so add adds',
+      verifyCommand: 'npm test',
+      estimatedTokens: MICRO_PACKET_ALLOWANCE_TOKENS + 300,
+    });
+  });
+
+  it('withholds the packet when no candidate exists on disk', () => {
+    expect(
+      deriveChatMicroPacket({
+        id: 'chat@2',
+        intent: 'fix it',
+        candidatePaths: ['src/gone.js'],
+        gates: [gate],
+        fileInfo: files({}),
+      }),
+    ).toBeUndefined();
+  });
+
+  it('chat state carries the ask as goal and executes only with a packet', () => {
+    const packet = deriveChatMicroPacket({
+      id: 'chat@3',
+      intent: 'fix src/math.js',
+      candidatePaths: ['src/math.js'],
+      gates: [],
+      fileInfo: files({ 'src/math.js': 10 }),
+    });
+    const state = buildChatTrajectoryState({
+      intent: 'fix src/math.js\nplease',
+      packet,
+      filesTouched: ['src/util.js'],
+      consecutiveMicroFailures: 0,
+    });
+    expect(state.goal).toBe('fix src/math.js');
+    expect(state.phase).toBe('execute');
+    expect(state.filesTouched).toEqual(['src/util.js']);
+    expect(state.activePacket?.id).toBe('chat@3');
+    expect(
+      buildChatTrajectoryState({
+        intent: 'hello',
+        packet: undefined,
+        filesTouched: [],
+        consecutiveMicroFailures: 0,
+      }).phase,
+    ).toBe('plan');
   });
 });
 

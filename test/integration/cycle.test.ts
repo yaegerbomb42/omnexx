@@ -452,3 +452,55 @@ describe('M1 safety: every attack is refused and nothing secret leaks anywhere',
     expect(leaks).toEqual([]);
   });
 });
+
+describe('trajectory routing inside a think-loop session', () => {
+  it('keeps think segments on the planner and routes a micro segment in the work segment', async () => {
+    const script: Script = ({ request }) => {
+      const micro = request.system.some((b) => b.text.includes('[TRAJECTORY_STATE]'));
+      if (micro)
+        return call('str_replace', {
+          path: 'src/math.js',
+          old_str: 'return a - b;',
+          new_str: 'return a + b;',
+        });
+      const said = JSON.stringify(request.messages);
+      if (said.includes('# Think first')) return say('ANALYSIS: add() subtracts; flip the sign.');
+      return say('Fixed add() to add; tests pass.');
+    };
+    const provider = new ScriptedProvider(script);
+    const t = await startTestRun({
+      fixture: 'ts-failing-test',
+      provider,
+      plan: onePlan(),
+      config: { plan: { mode: 'full', loop: 'all' }, trajectory: { enabled: true } },
+    });
+    await runBaseline(t.run);
+    const task = t.run.plan?.nodes.find((n) => n.id === 'M1.T01');
+    task?.evidence.push('FAIL src/math.js:3 expected add(1, 2) to be 3');
+    const verdict = await runOneCycle(t.run, 'M1.T01');
+    expect(verdict).toMatchObject({ verdict: 'accept', done: true });
+
+    const events = await readEvents(t.run.events.path);
+    const types = events.map((e) => e.type);
+    // The think segment ran planner-only: routing starts after loop.think.
+    expect(types.indexOf('trajectory.route')).toBeGreaterThan(types.indexOf('loop.think'));
+    expect(types).toContain('trajectory.micro_start');
+    expect(events.some((e) => e.type === 'trajectory.micro_end' && e.success === true)).toBe(true);
+
+    const microReq = provider.requests.find((r) =>
+      r.system.some((b) => b.text.includes('[TRAJECTORY_STATE]')),
+    );
+    expect(microReq?.tools.map((x) => x.name)).toEqual([
+      'bash',
+      'outline',
+      'read',
+      'search',
+      'str_replace',
+      'write_file',
+    ]);
+    // The think request never saw the trajectory header.
+    expect(
+      provider.requests[0]?.system.some((b) => b.text.includes('[TRAJECTORY_STATE]')),
+    ).toBe(false);
+  });
+});

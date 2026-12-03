@@ -578,8 +578,9 @@ export async function stepAct(run: Run): Promise<void> {
   const kernelGoalText = kernel ? (await run.store.readGoal()).text : '';
 
   // Two-Mode Trajectory Router: derive this cycle's micro packet and chains.
-  // The think-loop path deliberately does not receive the dep yet (its check
-  // rounds own the turn structure); the direct loop path does.
+  // The direct loop path receives the dep on every turn; a think-loop session
+  // receives it on work segments only (think/re-think segments never edit, so
+  // they stay on the planner; the session's check rounds still own the rounds).
   let trajectoryDep: TrajectoryLoopDep | undefined;
   if (run.config.trajectory.enabled) {
     const persisted = run.state.trajectory;
@@ -770,7 +771,7 @@ export async function stepAct(run: Run): Promise<void> {
   const result = loop
     ? await actAsThinkLoop(run, task, {
         ctx,
-        deps,
+        deps: (models, chain) => deps(models, chain === 'work'),
         workChain: route.chain,
         runChecks: () => runChecks(run, task, `${run.state.cycle}-loop`),
       })

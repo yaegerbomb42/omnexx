@@ -110,6 +110,24 @@ export interface PacketInput {
   fileInfo: (path: string) => PacketFileInfo | undefined;
 }
 
+/** Existing target files from candidates, deduped and capped, with their total size. */
+function selectTargets(
+  candidates: readonly string[],
+  fileInfo: (path: string) => PacketFileInfo | undefined,
+): { targets: string[]; bytes: number } {
+  const targets: string[] = [];
+  let bytes = 0;
+  for (const p of candidates) {
+    if (targets.includes(p)) continue;
+    const info = fileInfo(p);
+    if (!info?.exists) continue;
+    targets.push(p);
+    bytes += info.bytes;
+    if (targets.length >= MICRO_MAX_TARGET_FILES) break;
+  }
+  return { targets, bytes };
+}
+
 /**
  * Derive this cycle's micro-task packet, or undefined when the planner should
  * handle the task: ladder-escalated tasks stay with the planner, and a packet
@@ -123,16 +141,7 @@ export function deriveMicroPacket(i: PacketInput): MicroTaskPacket | undefined {
     ...(i.extraPaths ?? []),
     ...extractEvidencePaths([...i.task.evidence, i.task.lastRejection ?? '']),
   ];
-  const targets: string[] = [];
-  let bytes = 0;
-  for (const p of candidates) {
-    if (targets.includes(p)) continue;
-    const info = i.fileInfo(p);
-    if (!info?.exists) continue;
-    targets.push(p);
-    bytes += info.bytes;
-    if (targets.length >= MICRO_MAX_TARGET_FILES) break;
-  }
+  const { targets, bytes } = selectTargets(candidates, i.fileInfo);
   if (!targets.length) return undefined;
   const intent = i.task.lastRejection
     ? `${i.task.title} — fix the rejection: ${i.task.lastRejection}`.slice(0, 240)
@@ -176,6 +185,62 @@ export function buildTrajectoryState(i: TrajectoryStateInput): TrajectoryState {
         : i.pendingVerdict === 'reject'
           ? 'failed'
           : 'pending',
+    consecutiveMicroFailures: i.consecutiveMicroFailures,
+    ...(i.packet ? { activePacket: i.packet } : {}),
+  };
+}
+
+export interface ChatPacketInput {
+  /** Packet id, unique per chat message (a new message is a new task). */
+  id: string;
+  /** The user's message: the micro task's intent. */
+  intent: string;
+  /** Candidate target paths: paths the message names, then recently edited files. */
+  candidatePaths: readonly string[];
+  gates: readonly GateConfig[];
+  fileInfo: (path: string) => PacketFileInfo | undefined;
+}
+
+/**
+ * A chat message's micro-task packet, or undefined when the planner should take
+ * the message: chat has no task list, so targets come from the paths the
+ * message names plus the files recent messages edited. The verify command is
+ * the first command gate, as in the cycle derivation.
+ */
+export function deriveChatMicroPacket(i: ChatPacketInput): MicroTaskPacket | undefined {
+  const { targets, bytes } = selectTargets(i.candidatePaths, i.fileInfo);
+  if (!targets.length) return undefined;
+  const verifyCommand = i.gates.find((g) => g.kind === 'command' && g.run)?.run;
+  return {
+    id: i.id,
+    targetFiles: targets,
+    intent: i.intent.replace(/\s+/g, ' ').trim().slice(0, 240),
+    ...(verifyCommand ? { verifyCommand } : {}),
+    estimatedTokens: MICRO_PACKET_ALLOWANCE_TOKENS + Math.ceil(bytes / 4),
+  };
+}
+
+export interface ChatTrajectoryStateInput {
+  intent: string;
+  packet: MicroTaskPacket | undefined;
+  /** Files recent chat messages edited (the packet's fallback targets). */
+  filesTouched: readonly string[];
+  consecutiveMicroFailures: number;
+}
+
+/** The router's view of one chat message: the ask as goal, the packet if one derived. */
+export function buildChatTrajectoryState(i: ChatTrajectoryStateInput): TrajectoryState {
+  const goal =
+    i.intent
+      .split('\n')
+      .map((l) => l.trim())
+      .find(Boolean)
+      ?.slice(0, 200) ?? 'chat task';
+  return {
+    goal,
+    phase: i.packet ? 'execute' : 'plan',
+    filesTouched: [...i.filesTouched],
+    verifyStatus: 'pending',
     consecutiveMicroFailures: i.consecutiveMicroFailures,
     ...(i.packet ? { activePacket: i.packet } : {}),
   };
