@@ -8,7 +8,7 @@ import { STALE_AFTER_MS } from '../../core/heartbeat.js';
 import { runHealth } from '../../core/health.js';
 import { compactPlanView, planCounts } from '../../core/plan.js';
 import { resolvePaths } from '../../core/paths.js';
-import { RunStore } from '../../core/run-store.js';
+import type { RunStore } from '../../core/run-store.js';
 import { git } from '../../git/git.js';
 import { UsageError } from '../../errors.js';
 import { EXIT } from '../exit-codes.js';

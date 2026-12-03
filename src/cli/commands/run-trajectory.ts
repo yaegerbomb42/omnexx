@@ -45,7 +45,7 @@ export type TrajectoryChoice = Partial<TrajectoryToggles> & { microModel?: strin
 export const TRAJECTORY_FILE = 'trajectory.json';
 
 const MODEL_REF = /^[a-z][a-z0-9_-]*:\S+$/;
-const camel = (t: Toggle): string => `trajectory${t[0]!.toUpperCase()}${t.slice(1)}`;
+const camel = (t: Toggle): string => `trajectory${t.charAt(0).toUpperCase()}${t.slice(1)}`;
 
 /** Register the toggles on `run`: short aliases shown in help, long spellings hidden. */
 export function addTrajectoryOptions(cmd: Command): Command {
@@ -86,7 +86,7 @@ export function resolveTrajectory(flags: Readonly<Record<string, unknown>>): Tra
       throw new UsageError(`--micro-model expects provider:model, got "${micro}"`);
     out.microModel = micro;
   }
-  return out as TrajectoryChoice;
+  return out;
 }
 
 /** The env vars a choice sets: OMNEXX_TRAJECTORY_MODE, …, OMNEXX_TRAJECTORY_MICRO_MODEL. */

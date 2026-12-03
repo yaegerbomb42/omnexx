@@ -27,6 +27,8 @@ type EndpointKind = EndpointConfig['kind'];
 export interface ProviderTemplate {
   baseUrl: string;
   keyEnv: string | undefined;
+  /** More env vars holding keys for the same endpoint (a key pool, rotated on 429). */
+  keyEnvs?: readonly string[];
   free: boolean;
   kind: EndpointKind;
   /** How the key is sent; unset is a bearer token. */
@@ -95,6 +97,7 @@ export async function appendEndpointBlock(
           kind: t.kind,
           base_url: t.baseUrl,
           ...(t.keyEnv ? { api_key_env: t.keyEnv } : {}),
+          ...(t.keyEnvs?.length ? { api_key_envs: [...t.keyEnvs] } : {}),
           ...(t.auth ? { auth: t.auth } : {}),
           ...(t.headers && Object.keys(t.headers).length ? { headers: t.headers } : {}),
           ...(t.free ? { free: true } : {}),
@@ -248,6 +251,53 @@ export async function providersList(io: CliIO): Promise<number> {
   return EXIT.ok;
 }
 
+const chain = (v: string | readonly string[] | undefined): string =>
+  v === undefined ? '-' : typeof v === 'string' ? v : v.join(' → ');
+
+/**
+ * Bare `omnexx providers`: what is configured, which model each role uses, where keys come
+ * from (names and counts only, never values), and how to add one.
+ */
+export async function providersSummary(io: CliIO): Promise<number> {
+  const { config } = await loadConfig({ cwd: io.cwd, env: io.env });
+  const paths = resolvePaths(io.env);
+  const { keysEnvPath } = await import('../keys-env.js');
+  const out = (line: string): void => {
+    println(io.stdout, line);
+  };
+  const anthropic = await findProviderKey(paths, io.env, 'anthropic');
+  out('providers');
+  out(`  ${'anthropic'.padEnd(14)} built-in  ${anthropic ? 'key set' : 'no key'}`);
+  for (const [name, ep] of Object.entries(config.providers.endpoints)) {
+    const names = [ep.api_key_env, ...(ep.api_key_envs ?? [])].filter(
+      (n, i, all): n is string => n !== undefined && all.indexOf(n) === i,
+    );
+    const set = names.filter((n) => io.env[n]?.trim());
+    const stored = await findProviderKey(paths, io.env, name, ep.api_key_env);
+    const keys = ep.free
+      ? 'no key needed'
+      : set.length > 1
+        ? `key pool: ${set.length}/${names.length} set`
+        : set.length || stored
+          ? 'key set'
+          : names.length
+            ? `no key ($${names[0] ?? ''} unset)`
+            : 'no key';
+    out(`  ${name.padEnd(14)} ${ep.kind.padEnd(9)} ${ep.base_url}  ${keys}`);
+  }
+  out('roles');
+  out(`  planner        ${chain(config.models.planner)}`);
+  out(`  worker         ${chain(config.models.worker)}  (micro executor)`);
+  out(`  cheap          ${chain(config.models.cheap)}`);
+  const file = keysEnvPath(io.env);
+  const { existsSync } = await import('node:fs');
+  out(`keys.env         ${file}${existsSync(file) ? '' : ' (none)'}`);
+  out(
+    'add one:         omnexx providers add --url <base-url> [--key-pool PREFIX] [--role planner|micro|both]',
+  );
+  return EXIT.ok;
+}
+
 export async function providersRemove(io: CliIO, name: string): Promise<number> {
   const lower = name.toLowerCase();
   if (lower === 'anthropic') throw new UsageError('cannot remove anthropic', 'it is built in');
@@ -287,10 +337,18 @@ export const register: CommandRegistrar = (
   io: CliIO,
   setExit: (c: number) => void,
 ) => {
-  const p = program.command('providers').description('add, list, remove and test model providers');
+  const p = program
+    .command('providers')
+    .description('set up models: any endpoint by URL, key pools, planner / micro roles')
+    .action(async () => {
+      setExit(await providersSummary(io));
+    });
   p.command('add [name]')
-    .description('add a provider (interactive, or flags)')
-    .option('--base-url <url>', 'endpoint base URL')
+    .description('add a provider: --url detects its API, models and context windows')
+    .option('--url <url>', 'any base URL, e.g. http://localhost:8000/v1 (API flavor auto-detected)')
+    .option('--key-pool <PREFIX>', 'rotate PREFIX_API_KEY, PREFIX_API_KEY_1..n (shell or keys.env)')
+    .option('--role <role>', 'bind detected models: planner | micro | both')
+    .option('--base-url <url>', 'endpoint base URL (no detection)')
     .option('--key-env <var>', 'env var holding the key')
     .option('--free', 'no key needed (local models)')
     .option('--kind <kind>', 'openai|responses')
@@ -303,6 +361,9 @@ export const register: CommandRegistrar = (
       async (
         name: string | undefined,
         opts: {
+          url?: string;
+          keyPool?: string;
+          role?: string;
           baseUrl?: string;
           keyEnv?: string;
           free?: boolean;
@@ -310,9 +371,25 @@ export const register: CommandRegistrar = (
           test?: boolean;
         } & SmartAddOptions,
       ) => {
-        const n = name ?? 'custom';
         // Loaded lazily: providers-add → provider-setup → connect imports this module.
         const smart = await import('./providers-add.js');
+        if (opts.url || opts.keyPool || opts.role) {
+          const url = opts.url ?? opts.baseUrl;
+          if (!url) throw new UsageError('--key-pool and --role need --url <base-url>');
+          setExit(
+            await smart.providersAddUrl(io, name, {
+              url,
+              key: opts.key,
+              keyEnv: opts.keyEnv,
+              keyPool: opts.keyPool,
+              role: opts.role,
+              flavor: opts.flavor,
+              header: opts.header,
+            }),
+          );
+          return;
+        }
+        const n = name ?? 'custom';
         if (smart.wantsSmartAdd(n, opts) || (n === 'custom' && !opts.baseUrl && io.isTTY)) {
           setExit(await smart.providersAddSmart(io, n, opts));
           return;

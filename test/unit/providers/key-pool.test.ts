@@ -33,3 +33,42 @@ describe('ProviderKeyPool', () => {
     expect(keys).toEqual(['gsk_0', 'gsk_2', 'gsk_3', 'gsk_1']);
   });
 });
+
+describe('keys.env and pool names', () => {
+  it('parses dotenv lines: export, quotes, comments, junk', async () => {
+    const { parseKeysEnv } = await import('../../../src/providers/key-pool.js');
+    expect(
+      parseKeysEnv(
+        [
+          '# c',
+          'A=1',
+          'export B="two words"',
+          "C='x#y'",
+          'D=v # note',
+          'not a line',
+          '',
+          'E=',
+        ].join('\n'),
+      ),
+    ).toEqual({ A: '1', B: 'two words', C: 'x#y', D: 'v', E: '' });
+  });
+
+  it('keyEnvNames lists set names in rotation order, never values', async () => {
+    const { keyEnvNames, poolFromEnv } = await import('../../../src/providers/key-pool.js');
+    const env = {
+      X_API_KEY_10: 'j',
+      X_API_KEY: 'a',
+      X_API_KEY_2: 'c',
+      X_API_KEY_1: 'b',
+      X_API_KEY_3: '',
+    };
+    expect(keyEnvNames(env, 'X')).toEqual([
+      'X_API_KEY',
+      'X_API_KEY_1',
+      'X_API_KEY_2',
+      'X_API_KEY_10',
+    ]);
+    expect(keyEnvNames({}, 'X')).toEqual([]);
+    expect(poolFromEnv(env, 'X').size).toBe(4);
+  });
+});

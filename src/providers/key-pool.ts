@@ -31,8 +31,8 @@ export class ProviderKeyPool {
     if (n === 0) return undefined;
     for (let i = 0; i < n; i++) {
       const idx = (this.cursor + i) % n;
-      const entry = this.entries[idx]!;
-      if (entry.cooldownUntilMs <= nowMs) {
+      const entry = this.entries[idx];
+      if (entry && entry.cooldownUntilMs <= nowMs) {
         this.cursor = (idx + 1) % n;
         return entry.key;
       }
@@ -100,7 +100,7 @@ export function parseKeysEnv(text: string): Record<string, string> {
     const quoted = /^(['"])(.*)\1$/.exec(value);
     if (quoted) value = quoted[2] ?? '';
     else value = value.replace(/\s+#.*$/, '');
-    out[m[1]!] = value;
+    if (m[1]) out[m[1]] = value;
   }
   return out;
 }
