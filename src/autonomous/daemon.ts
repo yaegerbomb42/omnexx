@@ -51,6 +51,7 @@ import type { WorktreeManager } from './worktree-manager.js';
 import { TaskCircuitBreaker, WatchdogMonitor, type CircuitTrip } from './circuit-breaker.js';
 import { BudgetRefusalError } from './budget-gate.js';
 import { daemonContextPath, type DaemonBudgetGovernor } from '../core/budgetGovernor.js';
+import { OperatorPauseError, writeDaemonControlAck } from './pause-control.js';
 
 export type DaemonState =
   | 'idle'
@@ -104,6 +105,17 @@ export interface TaskExecutionPlan {
 }
 
 export const MAX_PLAN_FILES = 6;
+
+/**
+ * Bounded-heartbeat budgets per phase (see withBoundedHeartbeat): each
+ * mirrors the phase's own internal timeouts, so the watchdog only stalls
+ * a phase that has outlived every bound it sets for itself.
+ */
+const PREPARE_BUDGET_MS = 960_000; // baseline capture: suite 600s + lint 2×120s + slack
+const VERIFY_BUDGET_MS = 2_100_000; // pipeline stages: 120 + 900 + 300 + 300 + 300 + slack
+const EVOLUTION_BUDGET_MS = 660_000; // evolution gate full check: 600s + slack
+const SHIP_BUDGET_MS = 600_000; // commit + push + PR creation
+const LEARN_BUDGET_MS = 300_000; // receipts / pattern learning
 export const MAX_PLAN_SUB_STEPS = 5;
 
 /** Clamp a plan to the daemon's bounds (files ≤ 6, sub-steps ≤ 5). */
@@ -118,7 +130,11 @@ export function boundPlan(plan: TaskExecutionPlan): TaskExecutionPlan {
 
 /** Single-turn Architect prompt; injected (LLM-backed). */
 export interface ArchitectPlanner {
-  plan(task: QueuedTask, signal?: AbortSignal): Promise<TaskExecutionPlan>;
+  plan(
+    task: QueuedTask,
+    signal?: AbortSignal,
+    onProgress?: () => void,
+  ): Promise<TaskExecutionPlan>;
 }
 
 export interface ToolCallRecord {
@@ -191,9 +207,10 @@ export interface AutonomousDaemonOptions {
   daemonDir?: string | undefined;
   /**
    * Path to `.omnexx/daemon-control.json` (written by `daemon pause|resume|stop`).
-   * When set, the daemon polls it at IDLE sleep boundaries and while paused, so
-   * a pause/resume/stop takes effect even when the SIGSTOP/SIGCONT/SIGTERM
-   * never reaches the process. Unset: no polling (the signal path only).
+   * When set, the daemon polls it per turn, at phase boundaries, at IDLE
+   * sleep boundaries, and while paused — a pause parks the current task at
+   * a turn boundary (checkpoint + PAUSED_BUDGET + ack), no SIGSTOP needed.
+   * Unset: no polling (the pause()/resume() API still works in-process).
    */
   controlPath?: string | undefined;
   store: AutonomousStateStore;
@@ -234,6 +251,8 @@ export interface AutonomousDaemonOptions {
   headPollMs?: number | undefined;
   /** Watchdog stall threshold. Default 900_000 ms (15 min). */
   watchdogStallMs?: number | undefined;
+  /** Watchdog stall-check cadence. Default 30_000 ms. */
+  watchdogIntervalMs?: number | undefined;
   /**
    * Active task with no update for longer than this is a stale lease on boot.
    * The real store has no lease concept; staleness is judged by updatedAtMs.
@@ -422,6 +441,13 @@ export class AutonomousDaemon {
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
   private currentBreaker: TaskCircuitBreaker | undefined;
+  /** Per-task abort fired by the watchdog stall path (quarantine follows). */
+  private taskAbort: AbortController | undefined;
+  /** Per-task operator-pause abort: distinct from breaker trips (no strike). */
+  private pauseAbort: AbortController | undefined;
+  private pausePollTimer: ReturnType<typeof setInterval> | undefined;
+  /** Tasks parked by an operator pause in this process (resume requeues them). */
+  private readonly operatorPausedTaskIds = new Set<string>();
   /** Tasks already quarantined in this process — guards the watchdog/loop race. */
   private readonly quarantinedTaskIds = new Set<string>();
   private emptyStreak = 0;
@@ -473,6 +499,7 @@ export class AutonomousDaemon {
     this.shutdownGraceMs = options.shutdownGraceMs ?? 5_000;
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
+      intervalMs: options.watchdogIntervalMs ?? 30_000,
       onStall: async (info) => {
         this.logger.error(
           `[daemon] watchdog: no progress for ${Math.round(info.stalledForMs / 1000)}s` +
@@ -480,8 +507,11 @@ export class AutonomousDaemon {
             ' — aborting task, quarantining, forcing IDLE',
         );
         // Abort the current task's breaker, NOT the daemon's main controller:
-        // a stall forces IDLE, it does not stop the daemon.
+        // a stall forces IDLE, it does not stop the daemon. The task-level
+        // abort also releases phase awaits (PLAN) that race against it, so
+        // a hung planner cannot wedge the loop past the quarantine.
         this.currentBreaker?.abort('watchdog stall');
+        this.taskAbort?.abort(new Error('watchdog stall'));
         if (info.taskId) {
           const task = this.currentTask?.taskId === info.taskId ? this.currentTask : undefined;
           if (task) await this.quarantineTask(task, 'watchdog_stall');
@@ -647,7 +677,7 @@ export class AutonomousDaemon {
             // takes effect here even if SIGCONT/SIGTERM never arrived.
             const action = this.readControlAction();
             if (action === 'resume') {
-              this.resume();
+              await this.resume();
             } else if (action === 'stop') {
               this.abortController.abort(new Error('daemon stop requested via control file'));
             } else {
@@ -683,7 +713,13 @@ export class AutonomousDaemon {
     if (this.running || this.releaseLock) await this.shutdown();
   }
 
-  /** Pause at the next cycle boundary, checkpointing the current task. */
+  /**
+   * Pause at the next turn boundary: the in-flight turn is aborted through
+   * the dedicated pause signal, the task checkpoints to PAUSED_BUDGET (no
+   * tombstone strike), and the loop parks until {@link resume}. With no
+   * task in flight the daemon parks immediately. Either way the park is
+   * acked on the control channel once it has actually happened.
+   */
   pause(): void {
     this.paused = true;
     if (this.currentTask) {
@@ -695,13 +731,86 @@ export class AutonomousDaemon {
       } catch {
         // Best effort checkpoint.
       }
+      // Mid-task: abort the current turn via the pause signal; processTask
+      // parks the task at the boundary and writes the ack there.
+      this.pauseAbort?.abort(new OperatorPauseError());
+    } else {
+      this.writeControlAck('pause', 'parked', null);
     }
     this.logger.log('[daemon] paused');
   }
 
-  resume(): void {
+  /** Unpark: requeue operator-parked tasks and ack the resume. */
+  async resume(): Promise<void> {
     this.paused = false;
+    await this.requeueOperatorPausedTasks();
+    this.writeControlAck('resume', 'resumed', null);
     this.logger.log('[daemon] resumed');
+  }
+
+  private writeControlAck(
+    action: 'pause' | 'resume',
+    state: 'parked' | 'resumed',
+    taskId: string | null,
+  ): void {
+    if (!this.controlPath) return;
+    writeDaemonControlAck(this.controlPath, { action, state, taskId, at: this.clock.now() });
+  }
+
+  /** Whether an operator pause is in effect (API flag or control file). */
+  private operatorPauseRequested(): boolean {
+    return this.paused || this.readControlAction() === 'pause';
+  }
+
+  /**
+   * Park the current task for an operator pause: checkpoint via the budget
+   * freeze machinery (worktree + frozen conversation preserved, status
+   * PAUSED_BUDGET, NO tombstone strike), hold the daemon paused, and ack.
+   */
+  private async parkTaskForOperatorPause(task: QueuedTask): Promise<void> {
+    this.operatorPausedTaskIds.add(task.taskId);
+    await this.freezeTaskForBudget(task, {
+      code: 'OPERATOR_PAUSE',
+      detail: 'paused by operator at a turn boundary',
+    });
+    this.paused = true;
+    this.writeControlAck('pause', 'parked', task.taskId);
+  }
+
+  /**
+   * Phase-boundary pause check: parks the task and returns true when an
+   * operator pause is in effect.
+   */
+  private async operatorPauseBoundary(task: QueuedTask): Promise<boolean> {
+    if (!this.operatorPauseRequested()) return false;
+    await this.parkTaskForOperatorPause(task);
+    return true;
+  }
+
+  /** Requeue tasks an operator pause parked (frozen code OPERATOR_PAUSE). */
+  private async requeueOperatorPausedTasks(): Promise<void> {
+    for (const task of this.store.listTasks('PAUSED_BUDGET')) {
+      const frozen = this.budgetGovernor
+        ? await this.budgetGovernor.peekFrozenContext(
+            task.taskId,
+            daemonContextPath(this.repoRoot, task.taskId),
+          )
+        : undefined;
+      if (frozen?.budgetCode !== 'OPERATOR_PAUSE' && !this.operatorPausedTaskIds.has(task.taskId)) {
+        continue;
+      }
+      this.operatorPausedTaskIds.delete(task.taskId);
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      try {
+        this.store.recordStep(task.taskId, {
+          phase: 'budget_pause',
+          errorSignature: 'operator pause lifted; requeued',
+        });
+      } catch {
+        // Best effort.
+      }
+      this.logger.log(`[daemon] task ${task.taskId} operator pause lifted; requeued`);
+    }
   }
 
   private async shutdown(): Promise<void> {
@@ -745,6 +854,14 @@ export class AutonomousDaemon {
 
   async runCycle(): Promise<void> {
     this.transition('idle');
+
+    // Operator pause written while the daemon was between cycles (or
+    // before it started): park before picking up new work. The loop's
+    // paused branch then polls for resume/stop.
+    if (this.readControlAction() === 'pause') {
+      this.pause();
+      return;
+    }
 
     // Reclaim orphans left by an earlier cycle (e.g. a crash between cycles
     // or a task the daemon abandoned) before picking up new work. Skipped
@@ -836,17 +953,27 @@ export class AutonomousDaemon {
   // -------------------------------------------------------------------------
 
   /**
-   * Run an asynchronous action while emitting periodic watchdog progress heartbeats
-   * so long-running legitimate operations (like baseline test suite capture, LLM planning,
-   * or full verification) do not trip the stall watchdog.
+   * Run a long phase while keeping the watchdog fed ONLY within a bounded
+   * budget: progress is noted every 15 s until `budgetMs` elapses, then
+   * the notes stop and a phase that is still running is treated as hung
+   * (the watchdog stalls and quarantines). The old unconditional timer
+   * heartbeated forever — a hung planner/verify wedged the daemon
+   * permanently while appearing alive. Budgets mirror each phase's own
+   * internal timeouts (suite/stage/git bounds), so a phase making real
+   * progress inside its bounds never trips the watchdog, and one stuck
+   * past them always does. Phases with real progress events (PLAN
+   * attempts, VERIFY stages, IMPLEMENT tool calls) note progress from
+   * those events instead of this timer.
    */
-  private async withWatchdogHeartbeat<T>(
+  private async withBoundedHeartbeat<T>(
     taskId: string,
     fn: () => Promise<T>,
+    budgetMs: number,
     intervalMs = 15_000,
   ): Promise<T> {
+    const startedAt = Date.now();
     const timer = setInterval(() => {
-      this.watchdog.noteProgress(taskId);
+      if (Date.now() - startedAt < budgetMs) this.watchdog.noteProgress(taskId);
     }, intervalMs);
     timer.unref();
     try {
@@ -858,14 +985,72 @@ export class AutonomousDaemon {
     }
   }
 
+  /**
+   * Race a phase await against the task-level abort (watchdog stall): a
+   * phase whose underlying call ignores its AbortSignal (a hung provider)
+   * must not wedge processTask past the quarantine. The abandoned promise
+   * keeps a no-op rejection handler so a late settle never surfaces as an
+   * unhandled rejection.
+   */
+  private async raceTaskAbort<T>(promise: Promise<T>): Promise<T> {
+    const signal = this.taskAbort?.signal;
+    if (!signal) return promise;
+    if (signal.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('task aborted');
+    }
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () =>
+        reject(signal.reason instanceof Error ? signal.reason : new Error('task aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    promise.catch(() => undefined);
+    try {
+      return await Promise.race([promise, aborted]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   private async processTask(task: QueuedTask): Promise<void> {
     this.currentTask = task;
     this.watchdog.noteProgress(task.taskId);
+    // Per-task abort channels: `taskAbort` fires on a watchdog stall (the
+    // quarantine path), `pauseAbort` on an operator pause (the park path).
+    // Keeping them distinct is what lets a pause checkpoint without a
+    // tombstone strike while a stall still quarantines.
+    const taskAbort = new AbortController();
+    const pauseAbort = new AbortController();
+    this.taskAbort = taskAbort;
+    this.pauseAbort = pauseAbort;
+    // Poll the control file during the task so a pause written mid-turn
+    // aborts the turn promptly instead of waiting for the next boundary.
+    const poll = setInterval(() => {
+      if (this.operatorPauseRequested() && !pauseAbort.signal.aborted) {
+        pauseAbort.abort(new OperatorPauseError());
+      }
+    }, 200);
+    poll.unref();
+    this.pausePollTimer = poll;
     try {
-      const plan = await this.withWatchdogHeartbeat(task.taskId, () => this.planTask(task));
-      const worktree = await this.withWatchdogHeartbeat(task.taskId, () =>
-        this.prepareWorktree(task),
+      if (await this.operatorPauseBoundary(task)) return;
+      const planSignal = AbortSignal.any([
+        this.abortController.signal,
+        taskAbort.signal,
+        pauseAbort.signal,
+      ]);
+      const plan = await this.raceTaskAbort(
+        this.planTask(task, planSignal, () => this.watchdog.noteProgress(task.taskId)),
       );
+      if (taskAbort.signal.aborted) return; // stalled; onStall quarantined.
+      if (await this.operatorPauseBoundary(task)) return;
+      const worktree = await this.withBoundedHeartbeat(
+        task.taskId,
+        () => this.prepareWorktree(task),
+        PREPARE_BUDGET_MS,
+      );
+      if (taskAbort.signal.aborted) return;
+      if (await this.operatorPauseBoundary(task)) return;
       // IMPLEMENT → VERIFY loop: a REPAIR verdict sends the task back to
       // IMPLEMENT with the verification diagnostics as the opening nudge, up
       // to MAX_REPAIR_ROUNDS (the pipeline FAILs at that round, which ends
@@ -877,10 +1062,14 @@ export class AutonomousDaemon {
       let revertProof = false;
       for (;;) {
         const implemented = await this.implementTask(task, plan, worktree, repairNudge);
-        if (!implemented) return; // tripped / quarantined inside IMPLEMENT.
-        const verification = await this.withWatchdogHeartbeat(task.taskId, () =>
-          this.verifyTask(task, worktree, repairRound),
+        if (!implemented) return; // tripped / quarantined / parked inside IMPLEMENT.
+        if (await this.operatorPauseBoundary(task)) return;
+        const verification = await this.withBoundedHeartbeat(
+          task.taskId,
+          () => this.verifyTask(task, worktree, repairRound),
+          VERIFY_BUDGET_MS,
         );
+        if (taskAbort.signal.aborted) return;
         if (verification.outcome === 'PASS') {
           // Self-validation gate: a self-improvement change must pass the repo's
           // own full check before it ships. On gate failure the change is rolled
@@ -895,15 +1084,29 @@ export class AutonomousDaemon {
           `Verification failed (repair round ${repairRound} of ${MAX_REPAIR_ROUNDS}): ` +
           verification.diagnostics.join('; ');
       }
-      const shipResult = await this.withWatchdogHeartbeat(task.taskId, () =>
-        this.shipTask(task, plan, worktree, revertProof),
+      if (await this.operatorPauseBoundary(task)) return;
+      const shipResult = await this.withBoundedHeartbeat(
+        task.taskId,
+        () => this.shipTask(task, plan, worktree, revertProof),
+        SHIP_BUDGET_MS,
       );
       if (!shipResult) return;
-      await this.withWatchdogHeartbeat(task.taskId, () =>
-        this.learnTask(task, plan, worktree, shipResult),
+      await this.withBoundedHeartbeat(
+        task.taskId,
+        () => this.learnTask(task, plan, worktree, shipResult),
+        LEARN_BUDGET_MS,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (pauseAbort.signal.aborted || err instanceof OperatorPauseError) {
+        // Operator pause: checkpoint + park, no tombstone strike.
+        await this.parkTaskForOperatorPause(task);
+        return;
+      }
+      if (taskAbort.signal.aborted) {
+        // Watchdog stall: onStall already quarantined the task; just unwind.
+        return;
+      }
       if (err instanceof BudgetRefusalError) {
         // Budget refusal: freeze to PAUSED_BUDGET (checkpoint, no tombstone
         // strike, worktree preserved) instead of counting a task failure.
@@ -930,6 +1133,10 @@ export class AutonomousDaemon {
         await this.quarantineTask(task, 'task_error');
       }
     } finally {
+      clearInterval(poll);
+      if (this.pausePollTimer === poll) this.pausePollTimer = undefined;
+      if (this.taskAbort === taskAbort) this.taskAbort = undefined;
+      if (this.pauseAbort === pauseAbort) this.pauseAbort = undefined;
       this.currentTask = undefined;
       this.quarantinedTaskIds.delete(task.taskId);
       this.watchdog.clearTask();
@@ -937,13 +1144,17 @@ export class AutonomousDaemon {
   }
 
   /** PLAN: single-turn Architect prompt producing a bounded TaskExecutionPlan. */
-  private async planTask(task: QueuedTask): Promise<TaskExecutionPlan> {
+  private async planTask(
+    task: QueuedTask,
+    signal?: AbortSignal,
+    onProgress?: () => void,
+  ): Promise<TaskExecutionPlan> {
     this.transition('plan', task.taskId);
     const planner = this.planner;
     if (!planner) {
       throw new Error('autonomous daemon: Architect planner is not configured');
     }
-    const raw = await planner.plan(task, this.abortController.signal);
+    const raw = await planner.plan(task, signal, onProgress);
     const plan = boundPlan(raw);
     if (!plan.verificationCommand.trim()) {
       throw new Error(`plan for ${task.taskId} has no verification command`);
@@ -1069,8 +1280,21 @@ export class AutonomousDaemon {
     }
     let pendingNudge: string | undefined = initialNudge;
     let done = false;
+    // One turn signal for the executor: breaker trip, operator pause,
+    // watchdog stall, or daemon stop all cancel the in-flight turn; the
+    // catch below tells them apart (park vs quarantine vs unwind).
+    const turnSignal = AbortSignal.any([
+      breaker.signal,
+      ...(this.pauseAbort ? [this.pauseAbort.signal] : []),
+      ...(this.taskAbort ? [this.taskAbort.signal] : []),
+      this.abortController.signal,
+    ]);
     try {
       for (let turn = 1; turn <= this.maxTurnsPerTask; turn++) {
+        if (this.pauseAbort?.signal.aborted || this.operatorPauseRequested()) {
+          await this.parkTaskForOperatorPause(task);
+          return false;
+        }
         if (breaker.signal.aborted) break;
         // Re-check the budget gate per turn, not only per cycle: a window
         // can close (or the unproductive circuit open) mid-task, and the
@@ -1086,26 +1310,39 @@ export class AutonomousDaemon {
             return false;
           }
         }
-        const result = await executor.executeTurn(
-          task,
-          plan,
-          turn,
-          breaker.signal,
-          (call) => {
-            // Checkpoint every tool call to the step journal.
-            const step: {
-              phase: string;
-              toolName: string;
-              errorSignature?: string;
-            } = { phase: 'implement', toolName: call.toolName };
-            if (call.errorContent !== undefined) {
-              step.errorSignature = call.errorContent.slice(0, 500);
-            }
-            this.store.recordStep(task.taskId, step);
-            this.watchdog.noteProgress(task.taskId);
-          },
-          pendingNudge,
-        );
+        let result: TurnResult;
+        try {
+          result = await executor.executeTurn(
+            task,
+            plan,
+            turn,
+            turnSignal,
+            (call) => {
+              // Checkpoint every tool call to the step journal.
+              const step: {
+                phase: string;
+                toolName: string;
+                errorSignature?: string;
+              } = { phase: 'implement', toolName: call.toolName };
+              if (call.errorContent !== undefined) {
+                step.errorSignature = call.errorContent.slice(0, 500);
+              }
+              this.store.recordStep(task.taskId, step);
+              this.watchdog.noteProgress(task.taskId);
+            },
+            pendingNudge,
+          );
+        } catch (err) {
+          if (this.pauseAbort?.signal.aborted) {
+            // Operator pause aborted the turn: park (no strike), don't
+            // count the aborted turn against the breaker.
+            await this.parkTaskForOperatorPause(task);
+            return false;
+          }
+          if (this.taskAbort?.signal.aborted) return false; // stall quarantine owns it.
+          if (breaker.signal.aborted) break; // trip reason handled below.
+          throw err;
+        }
         if (result.childPgid !== undefined) {
           this.watchdog.registerChildProcessGroup(result.childPgid, task.taskId);
         }
@@ -1148,6 +1385,10 @@ export class AutonomousDaemon {
     if (!done) {
       // Daemon stopping: don't quarantine, just hand back to the shutdown path.
       if (this.abortController.signal.aborted) return false;
+      if (this.pauseAbort?.signal.aborted) {
+        await this.parkTaskForOperatorPause(task);
+        return false;
+      }
       // The breaker tripped outside evaluateTurn (the wall-clock lease timer
       // can fire before/between turns): quarantine with the real trip
       // reason, not a generic turn-ceiling misclassification.
@@ -1198,7 +1439,12 @@ export class AutonomousDaemon {
     if (typeof task.findingPayload === 'string') {
       verificationTask.finding = task.findingPayload;
     }
-    const result = await this.verifier.verify(verificationTask, worktree, { repairRound });
+    const result = await this.verifier.verify(verificationTask, worktree, {
+      repairRound,
+      // Stage transitions are real progress: feed the watchdog from them
+      // (the bounded heartbeat covers the inside of a long stage).
+      onStage: () => this.watchdog.noteProgress(task.taskId),
+    });
     this.store.recordStep(task.taskId, {
       phase: 'verify',
       errorSignature:
@@ -1252,8 +1498,10 @@ export class AutonomousDaemon {
     if (!touchesSelf) return true;
     if (!(await isOmnexxRepo(this.repoRoot))) return true;
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
-    const result = await this.withWatchdogHeartbeat(task.taskId, () =>
-      gate.check(worktree, baseSha),
+    const result = await this.withBoundedHeartbeat(
+      task.taskId,
+      () => gate.check(worktree, baseSha),
+      EVOLUTION_BUDGET_MS,
     );
     if (result.ok) return true;
     this.store.recordStep(task.taskId, {
@@ -1574,6 +1822,11 @@ export class AutonomousDaemon {
           )
         : undefined;
       if (frozen?.budgetCode === 'BUDGET_TASK_EXCEEDED') continue;
+      // Operator pauses resume only on an operator resume, never merely
+      // because the budget gate is open.
+      if (frozen?.budgetCode === 'OPERATOR_PAUSE' || this.operatorPausedTaskIds.has(task.taskId)) {
+        continue;
+      }
       if (frozen?.resumeAt !== undefined && frozen.resumeAt > now) continue;
       this.store.updateTaskStatus(task.taskId, 'QUEUED');
       try {

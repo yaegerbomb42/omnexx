@@ -166,9 +166,17 @@ export class LlmArchitectPlanner implements ArchitectPlanner {
         : 0;
   }
 
-  async plan(task: QueuedTask, signal?: AbortSignal): Promise<TaskExecutionPlan> {
+  async plan(
+    task: QueuedTask,
+    signal?: AbortSignal,
+    onProgress?: () => void,
+  ): Promise<TaskExecutionPlan> {
     let lastError = 'no attempts made';
     for (let attempt = 0; attempt < MAX_PLANNER_ATTEMPTS; attempt++) {
+      // Attempt boundaries are real progress for the watchdog: a planner
+      // making attempts is alive; one stuck inside an attempt is bounded
+      // by the per-attempt timeout below.
+      onProgress?.();
       const model = this.models[attempt % this.models.length] as ResolvedModel;
       const request = this.buildRequest(task, model, attempt, lastError);
       const inputEstimate = estimateTokens(JSON.stringify([request.system, request.messages]));
@@ -204,6 +212,7 @@ export class LlmArchitectPlanner implements ArchitectPlanner {
           });
         }
         const parsed = extractPlanJson(responseText(response));
+        onProgress?.();
         return boundPlan(validatePlan(parsed, task));
       } catch (err) {
         if (signal?.aborted) throw err;

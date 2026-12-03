@@ -10,7 +10,7 @@
  * (`.omnexx/daemon.lock`), the state DB and the control file, so they are honest
  * about a daemon that is not running.
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, openSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -35,6 +35,11 @@ import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
 import { ShippingController } from '../../autonomous/shipping.js';
 import type { AutonomousStateStore } from '../../autonomous/state-store.js';
 import { TriageEngine } from '../../autonomous/triage.js';
+import {
+  requestDaemonPause,
+  requestDaemonResume,
+  requestDaemonStop,
+} from '../../autonomous/pause-control.js';
 import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
@@ -55,7 +60,6 @@ import {
   readQueue,
   readReviewQueue,
   resolveAutonomousPaths,
-  writeDaemonControl,
   type AutonomousPaths,
 } from '../../autonomous/state.js';
 import { EXIT } from '../exit-codes.js';
@@ -65,15 +69,6 @@ import type { CommandRegistrar } from './extra/types.js';
 async function autonomousPaths(io: CliIO) {
   const { config } = await loadConfig({ cwd: io.cwd, env: io.env });
   return { config, paths: resolveAutonomousPaths(io.cwd, config.autonomous) };
-}
-
-function runGit(args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, timeout: 30_000 }, (err, stdout) => {
-      if (err) reject(err instanceof Error ? err : new Error('git failed'));
-      else resolve(stdout);
-    });
-  });
 }
 
 export async function daemonStatus(io: CliIO, json = false): Promise<number> {
@@ -441,69 +436,34 @@ export async function daemonStart(
 
 export async function daemonPause(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  if (lock === null) {
-    println(io.stderr, pc.yellow('daemon is not running'));
-    return EXIT.error;
+  // Turn-boundary pause (src/autonomous/pause-control.ts): control-file
+  // request → daemon checkpoints + parks + acks; SIGSTOP only as a
+  // verified-lock escalation. The old SIGSTOP-first flow froze the daemon
+  // mid-write and reported success even when the signal failed.
+  const result = await requestDaemonPause(paths);
+  if (result.outcome === 'parked') {
+    println(io.stdout, `daemon paused (${result.detail}; resume with \`omnexx daemon resume\`)`);
+    return EXIT.ok;
   }
-  const last = await readLastActivity(paths);
-  const active = last ? await findTask(paths, last.taskId) : null;
-  const activeTask =
-    active && ['PLANNING', 'IMPLEMENTING', 'VERIFYING'].includes(active.status) ? active : null;
-  writeDaemonControl(paths.controlPath, 'pause', activeTask?.id);
-  // Freeze the process now, and checkpoint the active task's worktree HEAD so the
-  // work survives a crash: refs/omnexx/wip/<task-id>.
-  try {
-    process.kill(lock.pid, 'SIGSTOP');
-  } catch {
-    println(io.stderr, pc.yellow(`could not SIGSTOP pid ${String(lock.pid)}`));
+  if (result.outcome === 'sigstop') {
+    println(io.stdout, pc.yellow(`daemon paused via escalation: ${result.detail}`));
+    return EXIT.ok;
   }
-  if (activeTask?.worktreePath) {
-    try {
-      const head = (await runGit(['rev-parse', 'HEAD'], activeTask.worktreePath)).trim();
-      await runGit(['update-ref', `refs/omnexx/wip/${activeTask.id}`, head], io.cwd);
-      println(io.stdout, `checkpointed ${activeTask.id} to refs/omnexx/wip/${activeTask.id}`);
-    } catch {
-      println(io.stdout, pc.yellow(`could not checkpoint ${activeTask.id} (no worktree HEAD)`));
-    }
-  } else if (activeTask) {
-    println(io.stdout, `active task ${activeTask.id} has no worktree to checkpoint`);
-  } else {
-    println(io.stdout, 'no active task to checkpoint');
-  }
-  println(io.stdout, 'daemon paused (SIGSTOP; resume with `omnexx daemon resume`)');
-  return EXIT.ok;
+  println(io.stderr, pc.yellow(result.detail));
+  return EXIT.error;
 }
 
 export async function daemonResume(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  writeDaemonControl(paths.controlPath, 'resume');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGCONT');
-    } catch {
-      println(io.stderr, pc.yellow(`could not SIGCONT pid ${String(lock.pid)}`));
-    }
-  }
-  println(io.stdout, 'resume requested');
+  const result = await requestDaemonResume(paths);
+  println(io.stdout, result.detail);
   return EXIT.ok;
 }
 
 export async function daemonStop(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  writeDaemonControl(paths.controlPath, 'stop');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGTERM');
-      println(io.stdout, `stop requested (SIGTERM to pid ${String(lock.pid)})`);
-    } catch {
-      println(io.stdout, 'stop requested (daemon pid already gone)');
-    }
-  } else {
-    println(io.stdout, 'stop requested (daemon was not running)');
-  }
+  const result = await requestDaemonStop(paths);
+  println(io.stdout, `stop requested (${result.detail})`);
   return EXIT.ok;
 }
 

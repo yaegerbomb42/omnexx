@@ -412,9 +412,10 @@ export function readDaemonLock(lockPath: string): DaemonLock | null {
 export type DaemonControlAction = 'pause' | 'resume' | 'stop';
 
 /**
- * Tell a running daemon what to do. The daemon has no control-file polling yet, so
- * pause/resume/stop also act on the process directly (SIGSTOP/SIGCONT/SIGTERM);
- * the file is the durable record for the polling the daemon worker adds later.
+ * Tell a running daemon what to do. The daemon polls the control file per
+ * turn and at phase boundaries: `pause` parks the current task at a turn
+ * boundary (checkpoint + ack, see pause-control.ts), `resume` unparks it,
+ * `stop` aborts the loop. Signals are only a verified-lock escalation.
  */
 export function writeDaemonControl(
   controlPath: string,
