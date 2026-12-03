@@ -21,14 +21,16 @@
  *   mirrored by `tombstoneCooldownMs` in circuit-breaker.ts for reporting.
  *   The store's ladder governs persistence.
  */
-import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { LockError } from '../errors.js';
 import { readBootId } from '../daemon/boot-id.js';
+import { sdNotify, shouldHeartbeat } from '../daemon/sd-notify.js';
 import { git } from '../git/git.js';
 import { clearStaleGitLocks } from '../git/locks.js';
+import { isAncestor, workingTreeDiff, workingTreeHash } from '../git/repo.js';
 import { blobsChanged } from './fingerprint.js';
 import { realClock, type Clock } from '../core/clock.js';
 import { isStale, lockSchema, pidAlive } from '../core/lock.js';
@@ -38,16 +40,22 @@ import type { DiscoveryOrchestrator } from './discovery/index.js';
 import { type RawFinding as DiscoveryRawFinding } from './discovery/index.js';
 import type { TriageEngine } from './triage.js';
 import { type FindingKind, type RawFinding as TriageRawFinding } from './triage.js';
-import type { QualityRatchet } from './quality-ratchet.js';
+import type { QualityRatchet, RepoHealthVector } from './quality-ratchet.js';
+import { BaselineCaptureError } from './quality-ratchet.js';
 import type { VerificationPipeline } from './verification-pipeline.js';
 import {
+  fingerprintWorktreeDiff,
+  formatVerificationReceipt,
   MAX_REPAIR_ROUNDS,
+  type CriticFn,
   type VerificationOutcome,
+  type VerificationResult,
   type VerificationTaskKind,
 } from './verification-pipeline.js';
 import type { ShippingController } from './shipping.js';
-import { collectChangeStats, type ChangeCategory } from './shipping.js';
+import { collectChangeStats, deriveChangeCategory, type ChangeCategory } from './shipping.js';
 import type { WorktreeManager } from './worktree-manager.js';
+import { NoChangesError } from './worktree-manager.js';
 import { TaskCircuitBreaker, WatchdogMonitor, type CircuitTrip } from './circuit-breaker.js';
 
 export type DaemonState =
@@ -85,6 +93,13 @@ const STATE_TO_TASK_STATUS: Partial<Record<DaemonState, TaskStatus>> = {
 
 /** Active statuses whose tasks are candidates for stale-lease reclaim on boot. */
 const ACTIVE_STATUSES: readonly TaskStatus[] = ['PLANNING', 'IMPLEMENTING', 'VERIFYING'];
+
+/** Re-verifications allowed when the worktree drifts between PASS and commit. */
+const MAX_DRIFT_REVERIFIES = 2;
+/** Baseline-capture failures tolerated (requeue) before quarantine. */
+const MAX_BASELINE_ATTEMPTS = 3;
+/** Rebase-onto-moved-target attempts before shipping as a PR instead. */
+const MAX_REBASE_ATTEMPTS = 2;
 
 // ---------------------------------------------------------------------------
 // Injected LLM-backed pieces (no sibling module owns these)
@@ -228,6 +243,26 @@ export interface AutonomousDaemonOptions {
    * the lock. Default 5_000 ms.
    */
   shutdownGraceMs?: number | undefined;
+  /**
+   * Stage 4 adversarial critic (verification pipeline). Built by the CLI
+   * from the configured provider; must fail closed on error. When omitted,
+   * Stage 4 is skipped (not blocking).
+   */
+  criticFn?: CriticFn | undefined;
+  /**
+   * Branch Tier 1 fast-forwards to; worktrees are based on its fetched tip.
+   * Default `omnexx/auto-main`. Must match the shipper's target branch.
+   */
+  targetBranch?: string | undefined;
+  /** Remote for fetch/push. Default `origin`. */
+  remote?: string | undefined;
+  /** Ships between macro-audits (E2E + bisect + revert). Default 10. */
+  macroAuditEveryShips?: number | undefined;
+  /**
+   * systemd notification sink (READY=1 / WATCHDOG=1). Defaults to the real
+   * sd_notify datagram when $NOTIFY_SOCKET is set; injectable for tests.
+   */
+  notify?: ((state: string) => void) | undefined;
 }
 
 /** Fail-closed stub for LLM-backed pieces not yet injected. */
@@ -340,14 +375,31 @@ async function acquireDaemonLock(
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
-    const parsed = await readFile(path, 'utf8').then(
+    let parsed = await readFile(path, 'utf8').then(
       (text) => lockSchema.safeParse(JSON.parse(text)),
       () => null,
     );
     if (!parsed?.success) {
-      // Unparseable lock: stale/corrupt; remove it and retry.
-      await rm(path, { force: true });
-      continue;
+      // Unparseable lock: could be corrupt, or another daemon caught
+      // mid-write (open 'wx' succeeded, writeFile not yet landed). Deleting
+      // it immediately would let two daemons run. Wait briefly and re-read;
+      // only remove a lock that is still unparseable AND old enough that no
+      // writer can still be mid-write.
+      await delay(150);
+      parsed = await readFile(path, 'utf8').then(
+        (text) => lockSchema.safeParse(JSON.parse(text)),
+        () => null,
+      );
+      if (!parsed?.success) {
+        const mtimeMs = await stat(path).then(
+          (s) => s.mtimeMs,
+          () => 0,
+        );
+        if (Date.now() - mtimeMs > 2_000) {
+          await rm(path, { force: true });
+        }
+        continue;
+      }
     }
     if (!isStale(parsed.data, { host: hostname(), bootId, isAlive: pidAlive })) {
       throw new LockError(
@@ -388,6 +440,11 @@ export class AutonomousDaemon {
   private readonly failureBackoffBaseMs: number;
   private readonly failureBackoffMaxMs: number;
   private readonly shutdownGraceMs: number;
+  private readonly criticFn?: CriticFn | undefined;
+  private readonly targetBranch: string;
+  private readonly remote: string;
+  private readonly macroAuditEveryShips: number;
+  private readonly notifyFn: (state: string) => void;
 
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
@@ -407,6 +464,25 @@ export class AutonomousDaemon {
   /** Consecutive task failures (quarantines/task errors), reset on a successful ship. */
   private consecutiveTaskFailures = 0;
   private shutdownDone = false;
+  private shutdownStepsDone = false;
+  /** Health baseline captured for the current task (wired into verification). */
+  private currentBaselineHealth: RepoHealthVector | undefined;
+  /**
+   * Task the watchdog wants quarantined. The watchdog only aborts + marks;
+   * processTask's finally performs the quarantine (worktree destroy) after
+   * the IMPLEMENT loop has unwound — destroying a worktree under a running
+   * executor turn is the race this defers.
+   */
+  private watchdogQuarantineTaskId: string | undefined;
+  /** Ships since the last macro-audit; the audit fires every N ships. */
+  private shipsSinceAudit = 0;
+  /** Target tip at the start of the current macro-audit epoch. */
+  private epochStartSha: string | undefined;
+  /** Per-test pass/fail observations feeding the store's flake quarantine. */
+  private readonly flakeObservations = new Map<string, { passes: number; fails: number }>();
+  /** Last loop-progress timestamp for the systemd watchdog heartbeat. */
+  private lastProgressAtMs = 0;
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: AutonomousDaemonOptions) {
     this.repoRoot = options.repoRoot;
@@ -436,22 +512,28 @@ export class AutonomousDaemon {
     this.failureBackoffBaseMs = options.failureBackoffBaseMs ?? 30_000;
     this.failureBackoffMaxMs = options.failureBackoffMaxMs ?? 3_600_000;
     this.shutdownGraceMs = options.shutdownGraceMs ?? 5_000;
+    this.criticFn = options.criticFn;
+    this.targetBranch = options.targetBranch ?? 'omnexx/auto-main';
+    this.remote = options.remote ?? 'origin';
+    this.macroAuditEveryShips = options.macroAuditEveryShips ?? 10;
+    this.notifyFn = options.notify ?? ((state: string) => sdNotify(state));
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
       onStall: async (info) => {
         this.logger.error(
           `[daemon] watchdog: no progress for ${Math.round(info.stalledForMs / 1000)}s` +
             (info.taskId ? ` on ${info.taskId}` : '') +
-            ' — aborting task, quarantining, forcing IDLE',
+            ' — aborting task; quarantine deferred to task teardown',
         );
         // Abort the current task's breaker, NOT the daemon's main controller:
-        // a stall forces IDLE, it does not stop the daemon.
+        // a stall forces IDLE, it does not stop the daemon. Kill the task's
+        // child process group so a hung turn unblocks. The quarantine itself
+        // (tombstone + worktree destroy) is deferred to processTask's
+        // finally: destroying the worktree here would race the executor
+        // turn still unwinding inside it.
         this.currentBreaker?.abort('watchdog stall');
-        if (info.taskId) {
-          const task = this.currentTask?.taskId === info.taskId ? this.currentTask : undefined;
-          if (task) await this.quarantineTask(task, 'watchdog_stall');
-        }
-        this.transition('idle');
+        this.watchdog.killChildProcessGroup();
+        if (info.taskId) this.watchdogQuarantineTaskId = info.taskId;
       },
     });
     this.onSignal = () => {
@@ -491,48 +573,65 @@ export class AutonomousDaemon {
 
     const now = this.clock.now();
 
-    // 2. Reclaim stale leases (see reclaimStaleLeases for why this runs
+    // 2. Ship-outcome reconciliation, BEFORE stale-lease reclaim: a task
+    //    that crashed between ship-push and markDone is still VERIFYING, and
+    //    reclaiming it would re-ship it (duplicate PR). Finish its
+    //    bookkeeping from the durable ship outcome (or the remote) instead.
+    await this.reconcileShipOutcomes();
+
+    // 3. Reclaim stale leases (see reclaimStaleLeases for why this runs
     //    here and at the top of every cycle, not just at boot).
     this.reclaimStaleLeases(now);
 
-    // 3. Verify each active task's worktree tree-hash against its step journal:
-    //    resume if clean, reset to the last checkpoint if corrupt.
+    // 4. Verify each active task's worktree tree-hash against its step
+    //    journal: resume if clean, reset to the last checkpoint if corrupt.
+    //    Hashes use workingTreeHash semantics (stageTree: read-tree base +
+    //    stageAll into a throwaway index) — the same semantics the executor
+    //    and the wip checkpoints record. (Plain `git write-tree` hashes the
+    //    real index, which almost never matches, so every restart used to
+    //    reset every worktree.) Per-task failures requeue the task; they
+    //    must never brick startup.
     for (const status of ACTIVE_STATUSES) {
       for (const task of this.store.listTasks(status)) {
         if (!task.worktreePath) continue;
-        const steps = this.store.getSteps(task.taskId);
-        const last = steps[steps.length - 1];
-        const treeHash = await this.worktreeTreeHash(task.worktreePath);
-        if (treeHash === undefined) {
-          // Worktree dir is gone: requeue from scratch.
-          this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
-          this.logger.warn(`[daemon] worktree for ${task.taskId} is gone; requeued`);
-          continue;
-        }
-        if (last?.gitTreeHash == null || last.gitTreeHash === treeHash) continue; // clean
-        this.logger.warn(
-          `[daemon] worktree for ${task.taskId} diverged from step journal ` +
-            `(journal ${last.gitTreeHash}, actual ${treeHash}); resetting to last checkpoint`,
-        );
-        if (this.worktrees && /^[0-9a-f]{40}$/.test(last.gitTreeHash)) {
-          await this.worktrees.resetToCheckpoint(task.taskId, last.gitTreeHash);
-          this.store.recordStep(task.taskId, {
-            phase: 'idle',
-            gitTreeHash: last.gitTreeHash,
-            errorSignature: 'worktree reset to last checkpoint tree',
-          });
-        } else {
-          // No checkpoint tree to trust: requeue from scratch.
-          this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
-          this.store.recordStep(task.taskId, {
-            phase: 'idle',
-            errorSignature: 'worktree corrupt with no checkpoint; requeued',
-          });
+        try {
+          await this.reconcileWorktree(task);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger.warn(
+            `[daemon] boot reconcile failed for ${task.taskId} (${message}); requeued`,
+          );
+          try {
+            this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
+            this.store.recordStep(task.taskId, {
+              phase: 'idle',
+              errorSignature: `boot reconcile failed (${message.slice(0, 200)}); requeued`,
+            });
+          } catch {
+            // Store write failed too; boot continues regardless.
+          }
         }
       }
     }
 
-    // 4. Prune done_set: drop entries whose target blobs have changed since
+    // 5. Sweep worktrees whose tasks are DONE / tombstoned / absent: their
+    //    rows are gone from work_queue, so nothing will ever release them.
+    if (this.worktrees) {
+      try {
+        for (const entry of await this.worktrees.list()) {
+          if (this.store.getTask(entry.taskId) === null) {
+            this.logger.log(`[daemon] sweeping orphaned worktree for ${entry.taskId}`);
+            await this.worktrees.destroy(entry.taskId).catch(() => undefined);
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `[daemon] worktree sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // 6. Prune done_set: drop entries whose target blobs have changed since
     //    the task shipped (the recorded work is stale; a similar finding may
     //    legitimately recur). Entries with no target files are never pruned.
     let pruned = 0;
@@ -543,11 +642,199 @@ export class AutonomousDaemon {
         pruned++;
       }
     }
-    this.logger.log(`[daemon] boot step 4: pruned ${pruned} stale done_set entries`);
+    this.logger.log(`[daemon] boot step 6: pruned ${pruned} stale done_set entries`);
 
     this.lastHead = await this.currentHead();
+    // Macro-audit epoch starts at the current target tip.
+    this.epochStartSha = (await this.fetchTargetTip()) ?? this.lastHead;
     this.booted = true;
+    this.noteProgress();
+    this.notifyFn('READY=1');
     this.logger.log('[daemon] boot reconciliation complete');
+  }
+
+  /**
+   * Boot step 2: finish VERIFYING tasks whose ship already landed. A
+   * recorded ship outcome is authoritative; without one, the remote is
+   * checked (task branch present, or the target already contains the
+   * worktree HEAD) before the task is left to the normal reclaim path.
+   */
+  private async reconcileShipOutcomes(): Promise<void> {
+    for (const task of this.store.listTasks('VERIFYING')) {
+      try {
+        const outcome = this.store.getShipOutcome(task.taskId);
+        if (outcome) {
+          const targetBlobHashes = task.worktreePath
+            ? await this.blobHashesForFiles(task.worktreePath, task.targetFiles)
+            : {};
+          this.store.markDone(task.taskId, {
+            ...(outcome.shippedCommitSha
+              ? { shippedCommitSha: outcome.shippedCommitSha }
+              : {}),
+            deliveryMode: outcome.deliveryMode,
+            targetBlobHashes,
+          });
+          await this.releaseWorktree(task).catch(() => undefined);
+          this.logger.log(
+            `[daemon] boot: task ${task.taskId} had shipped (${outcome.outcome}) before the crash; bookkeeping completed, not re-shipped`,
+          );
+          continue;
+        }
+        // No recorded outcome: the crash may have hit between push and the
+        // outcome write. Ask the remote before letting reclaim re-ship.
+        const branch = `omnexx/auto/${task.taskId}`;
+        const remoteBranch = await git(
+          this.repoRoot,
+          ['ls-remote', this.remote, `refs/heads/${branch}`],
+          { allowFailure: true },
+        );
+        const remoteSha = remoteBranch.stdout.trim().split(/\s+/)[0];
+        if (remoteSha) {
+          this.store.recordShipOutcome(task.taskId, {
+            outcome: 'branch_pushed_pr_failed',
+            tier: 2,
+            branch,
+            shippedCommitSha: remoteSha,
+            deliveryMode: 'auto:branch-only',
+          });
+          this.store.markDone(task.taskId, {
+            shippedCommitSha: remoteSha,
+            deliveryMode: 'auto:branch-only',
+            targetBlobHashes: task.worktreePath
+              ? await this.blobHashesForFiles(task.worktreePath, task.targetFiles)
+              : {},
+          });
+          await this.releaseWorktree(task).catch(() => undefined);
+          this.logger.log(
+            `[daemon] boot: task ${task.taskId} branch ${branch} already on remote; marked done (branch-only), not re-shipped`,
+          );
+          continue;
+        }
+        if (task.worktreePath) {
+          const head = await this.currentHead(task.worktreePath);
+          const targetTip = await this.fetchTargetTip();
+          if (head && targetTip && (await isAncestor(this.repoRoot, head, targetTip))) {
+            this.store.markDone(task.taskId, {
+              shippedCommitSha: head,
+              deliveryMode: 'auto',
+              targetBlobHashes: await this.blobHashesForFiles(
+                task.worktreePath,
+                task.targetFiles,
+              ),
+            });
+            await this.releaseWorktree(task).catch(() => undefined);
+            this.logger.log(
+              `[daemon] boot: task ${task.taskId} HEAD already on ${this.targetBranch}; marked done, not re-shipped`,
+            );
+          }
+        }
+      } catch (err) {
+        this.logger.warn(
+          `[daemon] boot ship reconciliation failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
+  /** Boot step 4 (one task): journal-vs-worktree tree-hash reconciliation. */
+  private async reconcileWorktree(task: QueuedTask): Promise<void> {
+    const worktreePath = task.worktreePath;
+    if (!worktreePath) return;
+    const steps = this.store.getSteps(task.taskId);
+    const last = steps[steps.length - 1];
+    const treeHash = await this.worktreeTreeHash(worktreePath, task.baseCommitSha ?? undefined);
+    if (treeHash === undefined) {
+      // Worktree dir is gone: requeue from scratch.
+      this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
+      this.logger.warn(`[daemon] worktree for ${task.taskId} is gone; requeued`);
+      return;
+    }
+    if (last?.gitTreeHash == null || last.gitTreeHash === treeHash) return; // clean
+    // Legacy tolerance: journals written before the same-semantics fix hold
+    // plain `git write-tree` hashes. If the legacy hash matches, the
+    // worktree is clean — record the new-semantics hash and move on.
+    const legacy = await git(worktreePath, ['write-tree'], { allowFailure: true });
+    if (legacy.exitCode === 0 && legacy.stdout.trim() === last.gitTreeHash) {
+      this.store.recordStep(task.taskId, {
+        phase: 'idle',
+        gitTreeHash: treeHash,
+        errorSignature: 'worktree clean under legacy tree hash; journal migrated',
+      });
+      return;
+    }
+    this.logger.warn(
+      `[daemon] worktree for ${task.taskId} diverged from step journal ` +
+        `(journal ${last.gitTreeHash}, actual ${treeHash}); resetting to last checkpoint`,
+    );
+    if (this.worktrees && /^[0-9a-f]{40}$/.test(last.gitTreeHash)) {
+      // Throws when the journal tree was GC-pruned (no wip ref pinned it);
+      // the caller's catch requeues instead of bricking startup.
+      await this.worktrees.resetToCheckpoint(task.taskId, last.gitTreeHash);
+      this.store.recordStep(task.taskId, {
+        phase: 'idle',
+        gitTreeHash: last.gitTreeHash,
+        errorSignature: 'worktree reset to last checkpoint tree',
+      });
+    } else {
+      // No checkpoint tree to trust: requeue from scratch.
+      this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
+      this.store.recordStep(task.taskId, {
+        phase: 'idle',
+        errorSignature: 'worktree corrupt with no checkpoint; requeued',
+      });
+    }
+  }
+
+  /**
+   * Fetch the target branch and resolve its tip: remote-tracking ref first,
+   * then the local branch. Best-effort — a failed fetch (offline, no
+   * remote) falls back to local refs; FF-only pushes keep shipping safe.
+   */
+  private async fetchTargetTip(): Promise<string | undefined> {
+    await git(this.repoRoot, ['fetch', this.remote, this.targetBranch], {
+      allowFailure: true,
+    }).catch(() => undefined);
+    for (const ref of [
+      `refs/remotes/${this.remote}/${this.targetBranch}`,
+      `refs/heads/${this.targetBranch}`,
+    ]) {
+      const r = await git(this.repoRoot, ['rev-parse', '--verify', '--quiet', ref], {
+        allowFailure: true,
+      });
+      const sha = r.stdout.trim();
+      if (r.exitCode === 0 && sha) return sha;
+    }
+    return undefined;
+  }
+
+  /**
+   * After a successful Tier-1 push, advance the local view of the target:
+   * the remote-tracking ref always; the local branch ref only when no
+   * worktree has it checked out (moving a checked-out branch under its
+   * checkout would desync the operator's tree).
+   */
+  private async advanceLocalTargetRef(shippedSha: string): Promise<void> {
+    await git(
+      this.repoRoot,
+      ['update-ref', `refs/remotes/${this.remote}/${this.targetBranch}`, shippedSha],
+      { allowFailure: true },
+    ).catch(() => undefined);
+    const list = await git(this.repoRoot, ['worktree', 'list', '--porcelain'], {
+      allowFailure: true,
+    });
+    const checkedOut = list.stdout
+      .split('\n')
+      .some((l) => l === `branch refs/heads/${this.targetBranch}`);
+    if (!checkedOut) {
+      await git(this.repoRoot, ['update-ref', `refs/heads/${this.targetBranch}`, shippedSha], {
+        allowFailure: true,
+      }).catch(() => undefined);
+    }
+  }
+
+  /** Loop-progress marker for the systemd watchdog heartbeat. */
+  private noteProgress(): void {
+    this.lastProgressAtMs = this.clock.now();
   }
 
   /**
@@ -598,6 +885,7 @@ export class AutonomousDaemon {
     await this.boot();
     this.running = true;
     this.watchdog.start();
+    this.startHeartbeat();
     process.once('SIGINT', this.onSignal);
     process.once('SIGTERM', this.onSignal);
     this.loopDone = (async () => {
@@ -608,6 +896,7 @@ export class AutonomousDaemon {
           (options.maxCycles === undefined || cycles < options.maxCycles)
         ) {
           if (this.paused) {
+            this.noteProgress();
             // Control-file polling: a `resume`/`stop` written while paused
             // takes effect here even if SIGCONT/SIGTERM never arrived.
             const action = this.readControlAction();
@@ -635,17 +924,61 @@ export class AutonomousDaemon {
     return this.loopDone;
   }
 
+  /**
+   * systemd watchdog heartbeat: WATCHDOG=1 every 30s, but only while the
+   * loop keeps making progress (progress = cycle boundaries, transitions,
+   * watchdog notes). A hung loop stops pinging and systemd restarts the
+   * service — the heartbeat timer alone must never keep a wedged daemon
+   * "alive".
+   */
+  private startHeartbeat(): void {
+    this.noteProgress();
+    this.heartbeatTimer = setInterval(() => {
+      if (shouldHeartbeat(this.lastProgressAtMs, this.clock.now(), 90_000)) {
+        this.notifyFn('WATCHDOG=1');
+      }
+    }, 30_000);
+    this.heartbeatTimer.unref();
+  }
+
   async stop(): Promise<void> {
     if (!this.abortController.signal.aborted) this.abortController.abort(new Error('daemon stop'));
-    // Wait for the loop to settle, but never hang forever: a hung provider call,
-    // tool child, or deadlocked turn must not block a clean exit. Force-release
-    // after the shutdown grace period.
+    // Wait for the loop to settle before releasing the daemon lock: a second
+    // daemon must never start while this loop still works. First wait the
+    // shutdown grace; if the loop is still settling, run the shutdown steps
+    // that do not release the lock (kill child groups, checkpoint), then
+    // keep waiting — bounded, so a truly hung loop still exits (the
+    // supervisor's control-group kill is the final backstop).
     const done = this.loopDone;
     if (done) {
-      await Promise.race([done.catch(() => undefined), delay(this.shutdownGraceMs)]);
+      const settled = await Promise.race([
+        done.then(
+          () => true,
+          () => true,
+        ),
+        delay(this.shutdownGraceMs).then(() => false),
+      ]);
+      if (!settled) {
+        this.logger.warn(
+          '[daemon] loop still settling after shutdown grace; holding the lock until it settles',
+        );
+        await this.shutdown({ releaseLock: false });
+        const settledLate = await Promise.race([
+          done.then(
+            () => true,
+            () => true,
+          ),
+          delay(this.shutdownGraceMs * 5).then(() => false),
+        ]);
+        if (!settledLate) {
+          this.logger.error(
+            '[daemon] loop did not settle; releasing the lock anyway (supervisor will reap the process group)',
+          );
+        }
+      }
     }
     // Release the lock even if start() was never called (boot() alone holds it).
-    if (this.running || this.releaseLock) await this.shutdown();
+    if (this.running || this.releaseLock || !this.shutdownDone) await this.shutdown();
   }
 
   /** Pause at the next cycle boundary, checkpointing the current task. */
@@ -669,39 +1002,53 @@ export class AutonomousDaemon {
     this.logger.log('[daemon] resumed');
   }
 
-  private async shutdown(): Promise<void> {
-    if (this.shutdownDone) return;
-    this.shutdownDone = true;
-    process.removeListener('SIGINT', this.onSignal);
-    process.removeListener('SIGTERM', this.onSignal);
-    this.watchdog.stop();
-    // Process-exit hygiene: kill any child process group the current task's work
-    // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
-    this.watchdog.killChildProcessGroup();
-    if (this.currentTask) {
+  /**
+   * Shutdown in two phases: the teardown steps (stop watchdog/heartbeat,
+   * kill child groups, checkpoint, clear git locks) run once; the lock
+   * release + store close run only when `releaseLock` is true. stop()
+   * uses the split to hold the daemon lock until the loop settles.
+   */
+  private async shutdown(opts: { releaseLock?: boolean } = {}): Promise<void> {
+    if (!this.shutdownStepsDone) {
+      this.shutdownStepsDone = true;
+      process.removeListener('SIGINT', this.onSignal);
+      process.removeListener('SIGTERM', this.onSignal);
+      this.watchdog.stop();
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = undefined;
+      }
+      // Process-exit hygiene: kill any child process group the current task's work
+      // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
+      this.watchdog.killChildProcessGroup();
+      if (this.currentTask) {
+        try {
+          this.store.recordStep(this.currentTask.taskId, {
+            phase: this.state,
+            errorSignature: 'daemon shutdown',
+          });
+        } catch {
+          // Best effort checkpoint.
+        }
+        // Automated git lock clearance: a killed git process may have left a stale
+        // lock in the task worktree; clear it so the next boot / human isn't wedged.
+        if (this.currentTask.worktreePath) {
+          await clearStaleGitLocks(this.currentTask.worktreePath).catch(() => undefined);
+        }
+      }
+    }
+    if ((opts.releaseLock ?? true) && !this.shutdownDone) {
+      this.shutdownDone = true;
+      await this.releaseLock?.().catch(() => undefined);
+      this.releaseLock = undefined;
       try {
-        this.store.recordStep(this.currentTask.taskId, {
-          phase: this.state,
-          errorSignature: 'daemon shutdown',
-        });
+        this.store.close();
       } catch {
-        // Best effort checkpoint.
+        // Store already closed.
       }
-      // Automated git lock clearance: a killed git process may have left a stale
-      // lock in the task worktree; clear it so the next boot / human isn't wedged.
-      if (this.currentTask.worktreePath) {
-        await clearStaleGitLocks(this.currentTask.worktreePath).catch(() => undefined);
-      }
+      this.booted = false;
+      this.logger.log('[daemon] stopped');
     }
-    await this.releaseLock?.().catch(() => undefined);
-    this.releaseLock = undefined;
-    try {
-      this.store.close();
-    } catch {
-      // Store already closed.
-    }
-    this.booted = false;
-    this.logger.log('[daemon] stopped');
   }
 
   // -------------------------------------------------------------------------
@@ -709,7 +1056,11 @@ export class AutonomousDaemon {
   // -------------------------------------------------------------------------
 
   async runCycle(): Promise<void> {
+    this.noteProgress();
     this.transition('idle');
+    // Fetch the target branch at cycle start: worktrees base on its tip, so
+    // the daemon never builds on a stale operator checkout.
+    await this.fetchTargetTip();
 
     // Reclaim orphans left by an earlier cycle (e.g. a crash between cycles
     // or a task the daemon abandoned) before picking up new work. Skipped
@@ -724,9 +1075,9 @@ export class AutonomousDaemon {
       if (!check.ok) {
         this.transition('budget_pause');
         this.logger.log(`[daemon] budget pause: ${check.reason ?? 'outside budget window'}`);
-        await this.clock
-          .sleep(this.idleSleepBaseMs, this.abortController.signal)
-          .catch(() => undefined);
+        // Chunked sleep (head-watch) so progress heartbeats keep flowing
+        // and control-file stop/pause is honored during the pause.
+        await this.sleepWithHeadWatch(this.idleSleepBaseMs);
         return;
       }
     }
@@ -808,14 +1159,17 @@ export class AutonomousDaemon {
   ): Promise<T> {
     const timer = setInterval(() => {
       this.watchdog.noteProgress(taskId);
+      this.noteProgress();
     }, intervalMs);
     timer.unref();
     try {
       this.watchdog.noteProgress(taskId);
+      this.noteProgress();
       return await fn();
     } finally {
       clearInterval(timer);
       this.watchdog.noteProgress(taskId);
+      this.noteProgress();
     }
   }
 
@@ -827,42 +1181,72 @@ export class AutonomousDaemon {
       const worktree = await this.withWatchdogHeartbeat(task.taskId, () =>
         this.prepareWorktree(task),
       );
-      // IMPLEMENT → VERIFY loop: a REPAIR verdict sends the task back to
-      // IMPLEMENT with the verification diagnostics as the opening nudge, up
-      // to MAX_REPAIR_ROUNDS (the pipeline FAILs at that round, which ends
-      // the loop via quarantine). Each repair round gets its own 25-turn
-      // circuit-breaker budget; the 30-min wall-clock lease still bounds the
-      // task as a whole.
+      // IMPLEMENT → VERIFY → SHIP loop:
+      // - REPAIR sends the task back to IMPLEMENT with the diagnostics as the
+      //   opening nudge, up to MAX_REPAIR_ROUNDS (the pipeline FAILs at that
+      //   round, which ends the loop via quarantine).
+      // - On PASS, the evolution gate runs, then the diff is re-collected
+      //   and its fingerprint must match the verified one (TOCTOU close):
+      //   drift re-verifies (bounded), persistent drift quarantines.
+      // - SHIP may find the target branch moved: it rebases and asks for a
+      //   re-verify on the new base (bounded); a rebase conflict ships as a
+      //   PR for a human instead.
       let repairRound = 0;
       let repairNudge: string | undefined;
-      let revertProof = false;
+      let rebaseAttempts = 0;
       for (;;) {
         const implemented = await this.implementTask(task, plan, worktree, repairNudge);
         if (!implemented) return; // tripped / quarantined inside IMPLEMENT.
-        const verification = await this.withWatchdogHeartbeat(task.taskId, () =>
-          this.verifyTask(task, worktree, repairRound),
-        );
-        if (verification.outcome === 'PASS') {
-          // Self-validation gate: a self-improvement change must pass the repo's
-          // own full check before it ships. On gate failure the change is rolled
-          // back, the failure is recorded, and the task is quarantined.
-          if (!(await this.runEvolutionCheck(task, plan, worktree))) return;
-          revertProof = verification.revertProof;
-          break;
+        repairNudge = undefined;
+        let verification: VerificationResult | undefined;
+        let revertProof = false;
+        let needsRepair = false;
+        for (let drift = 0; drift <= MAX_DRIFT_REVERIFIES; drift++) {
+          const v = await this.withWatchdogHeartbeat(task.taskId, () =>
+            this.verifyTask(task, plan, worktree, repairRound),
+          );
+          if (v.outcome === 'FAIL') return; // quarantined inside VERIFY.
+          if (v.outcome === 'REPAIR') {
+            repairRound++;
+            repairNudge =
+              `Verification failed (repair round ${repairRound} of ${MAX_REPAIR_ROUNDS}): ` +
+              v.diagnostics.join('; ');
+            needsRepair = true;
+            break;
+          }
+          // PASS: self-validation gate first (keyed off the actual diff),
+          // then the TOCTOU fingerprint re-check.
+          if (!(await this.runEvolutionCheck(task, v.result.verifiedFiles, worktree))) return;
+          if (await this.verifiedDiffStillCurrent(worktree, v.result)) {
+            verification = v.result;
+            revertProof = v.revertProof;
+            break;
+          }
+          this.logger.warn(
+            `[daemon] worktree for ${task.taskId} changed after verification PASS (drift ${drift + 1}); re-verifying`,
+          );
+          if (drift === MAX_DRIFT_REVERIFIES) {
+            await this.quarantineTask(task, 'verify_ship_mismatch');
+            return;
+          }
         }
-        if (verification.outcome === 'FAIL') return; // quarantined inside VERIFY.
-        repairRound++;
-        repairNudge =
-          `Verification failed (repair round ${repairRound} of ${MAX_REPAIR_ROUNDS}): ` +
-          verification.diagnostics.join('; ');
+        if (needsRepair || verification === undefined) continue;
+        const shipOutcome = await this.withWatchdogHeartbeat(task.taskId, () =>
+          this.shipTask(task, plan, worktree, verification, revertProof, rebaseAttempts),
+        );
+        if (shipOutcome.kind === 'failed') return;
+        if (shipOutcome.kind === 'needs-reverify') {
+          rebaseAttempts++;
+          repairNudge =
+            'The target branch moved while this task was in flight; the change was ' +
+            'rebased onto the new tip. Confirm the change is still complete and correct.';
+          continue;
+        }
+        await this.withWatchdogHeartbeat(task.taskId, () =>
+          this.learnTask(task, plan, worktree, shipOutcome.completion),
+        );
+        return;
       }
-      const shipResult = await this.withWatchdogHeartbeat(task.taskId, () =>
-        this.shipTask(task, plan, worktree, revertProof),
-      );
-      if (!shipResult) return;
-      await this.withWatchdogHeartbeat(task.taskId, () =>
-        this.learnTask(task, plan, worktree, shipResult),
-      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`[daemon] task ${task.taskId} failed: ${message}`);
@@ -874,9 +1258,14 @@ export class AutonomousDaemon {
       } catch {
         // Best effort.
       }
-      if (message.includes('not configured')) {
-        // Missing collaborator (planner/verifier/shipper): a config problem,
-        // not a task failure. Leave the task in place and fail closed.
+      if (err instanceof BaselineCaptureError) {
+        // The baseline suite could not be measured: abort and retry the
+        // task later rather than verifying against a zero-health baseline.
+        // Bounded: after MAX_BASELINE_ATTEMPTS the task quarantines.
+        await this.handleBaselineFailure(task, message);
+      } else if (message.includes('not configured')) {
+        // Missing collaborator (planner/verifier/shipper/worktrees): a
+        // config problem, not a task failure. Fail closed, task untouched.
         await this.releaseWorktree(task).catch(() => undefined);
         this.transition('idle', task.taskId);
       } else {
@@ -885,10 +1274,59 @@ export class AutonomousDaemon {
         await this.quarantineTask(task, 'task_error');
       }
     } finally {
+      // Deferred watchdog quarantine: the watchdog aborted the task and
+      // marked it; the IMPLEMENT loop has now unwound, so destroying the
+      // worktree is safe.
+      if (
+        this.watchdogQuarantineTaskId === task.taskId &&
+        !this.quarantinedTaskIds.has(task.taskId)
+      ) {
+        this.watchdogQuarantineTaskId = undefined;
+        await this.quarantineTask(task, 'watchdog_stall').catch(() => undefined);
+      }
       this.currentTask = undefined;
+      this.currentBaselineHealth = undefined;
       this.quarantinedTaskIds.delete(task.taskId);
       this.watchdog.clearTask();
     }
+  }
+
+  /** Baseline capture failed: requeue with an attempt bump, or quarantine when bounded out. */
+  private async handleBaselineFailure(task: QueuedTask, message: string): Promise<void> {
+    const attempts = task.attemptCount + 1;
+    await this.releaseWorktree(task).catch(() => undefined);
+    if (attempts >= MAX_BASELINE_ATTEMPTS) {
+      this.logger.warn(
+        `[daemon] baseline capture failed ${attempts} times for ${task.taskId}; quarantining`,
+      );
+      await this.quarantineTask(task, 'baseline_capture_failed');
+      return;
+    }
+    this.store.updateTaskStatus(task.taskId, 'QUEUED', {
+      worktreePath: null,
+      attemptCount: attempts,
+    });
+    task.attemptCount = attempts;
+    task.worktreePath = null;
+    this.store.recordStep(task.taskId, {
+      phase: 'plan',
+      errorSignature: `baseline capture failed (attempt ${attempts}); requeued: ${message.slice(0, 300)}`,
+    });
+    this.transition('idle', task.taskId);
+  }
+
+  /**
+   * TOCTOU re-check: re-collect the diff and require the same fingerprint
+   * verification judged. Tool output (coverage/) is excluded from
+   * collectDiff, so verification's own test runs cannot drift it.
+   */
+  private async verifiedDiffStillCurrent(
+    worktree: string,
+    result: VerificationResult,
+  ): Promise<boolean> {
+    if (!this.verifier) return false;
+    const diff = await this.verifier.collectDiff(worktree);
+    return fingerprintWorktreeDiff(diff) === result.verifiedDiffFingerprint;
   }
 
   /** PLAN: single-turn Architect prompt producing a bounded TaskExecutionPlan. */
@@ -920,40 +1358,42 @@ export class AutonomousDaemon {
   }
 
   /**
-   * Create the task worktree and record the baseline QualityRatchet metrics in
-   * it. Falls back to working in place (repoRoot) until a worktree manager is
-   * injected.
+   * Create the task worktree on the fetched target tip and capture the
+   * health baseline in it. Fails closed without a worktree manager: the
+   * daemon never edits the operator's primary checkout. Baseline capture
+   * fails closed too (BaselineCaptureError propagates; processTask
+   * requeues/retries) — a zero-health baseline would make every ratchet
+   * gate vacuous. The captured baseline is kept for verification.
    */
   private async prepareWorktree(task: QueuedTask): Promise<string> {
-    const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
-    const worktree = this.worktrees
-      ? (await this.worktrees.create(task.taskId, baseSha)).path
-      : this.repoRoot;
-    if (this.worktrees) {
-      this.store.updateTaskStatus(task.taskId, 'IMPLEMENTING', { worktreePath: worktree });
-      // The in-memory task is the snapshot popNextTask() returned: the DB row
-      // now knows the worktree, but this object does not. The executor reads
-      // task.worktreePath to root its tools — without this assignment it
-      // would edit the main repo instead of the worktree.
-      task.worktreePath = worktree;
+    if (!this.worktrees) {
+      throw new Error('autonomous daemon: worktree manager is not configured');
     }
+    // Base on the target tip (fetched), not the operator checkout's HEAD.
+    const targetTip = await this.fetchTargetTip();
+    const baseSha = targetTip ?? task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
+    if (task.baseCommitSha !== baseSha) {
+      this.store.updateTaskStatus(task.taskId, 'PLANNING', { baseCommitSha: baseSha });
+      task.baseCommitSha = baseSha;
+    }
+    const worktree = (await this.worktrees.create(task.taskId, baseSha)).path;
+    this.store.updateTaskStatus(task.taskId, 'IMPLEMENTING', { worktreePath: worktree });
+    // The in-memory task is the snapshot popNextTask() returned: the DB row
+    // now knows the worktree, but this object does not. The executor reads
+    // task.worktreePath to root its tools — without this assignment it
+    // would edit the main repo instead of the worktree.
+    task.worktreePath = worktree;
     if (this.qualityRatchet) {
-      const baseline = await this.qualityRatchet.captureBaseline(worktree).catch((err: unknown) => {
-        this.logger.warn(
-          `[daemon] quality baseline failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return undefined;
+      const baseline = await this.qualityRatchet.captureBaseline(worktree);
+      this.currentBaselineHealth = baseline;
+      this.store.recordStep(task.taskId, {
+        phase: 'plan',
+        errorSignature:
+          `baseline: ${baseline.testSuiteDurationMs}ms suite, ${baseline.passingTestCount} passing tests, ${baseline.lintErrorCount} lint errors`.slice(
+            0,
+            500,
+          ),
       });
-      if (baseline) {
-        this.store.recordStep(task.taskId, {
-          phase: 'plan',
-          errorSignature:
-            `baseline: ${baseline.testSuiteDurationMs}ms suite, ${baseline.lintErrorCount} lint errors`.slice(
-              0,
-              500,
-            ),
-        });
-      }
     }
     return worktree;
   }
@@ -1011,10 +1451,23 @@ export class AutonomousDaemon {
         if (result.childPgid !== undefined) {
           this.watchdog.registerChildProcessGroup(result.childPgid, task.taskId);
         }
-        // Checkpoint the turn's tree state (also the boot-reconciliation anchor).
-        const treeHash =
+        // Checkpoint the turn's tree state (also the boot-reconciliation
+        // anchor). With a worktree manager, pin the tree in a GC-reachable
+        // wip ref — a bare journal tree hash is prunable, and a pruned tree
+        // used to brick boot reconciliation. checkpointTree stages with the
+        // same semantics the journal/boot compare uses.
+        let treeHash: string | undefined;
+        if (result.mutatedFiles.length > 0 && this.worktrees) {
+          treeHash = await this.worktrees
+            .checkpointTree(task.taskId)
+            .then((c) => c.treeHash)
+            .catch(() => result.treeHash);
+        }
+        treeHash ??=
           result.treeHash ??
-          (result.mutatedFiles.length > 0 ? await this.worktreeTreeHash(worktree) : undefined);
+          (result.mutatedFiles.length > 0
+            ? await this.worktreeTreeHash(worktree, task.baseCommitSha ?? undefined)
+            : undefined);
         const step: {
           phase: string;
           gitTreeHash?: string;
@@ -1050,6 +1503,10 @@ export class AutonomousDaemon {
     if (!done) {
       // Daemon stopping: don't quarantine, just hand back to the shutdown path.
       if (this.abortController.signal.aborted) return false;
+      // Watchdog stall: it aborted the breaker and marked the task;
+      // processTask's finally performs the quarantine now that this loop
+      // has unwound (destroying the worktree mid-turn would race us).
+      if (this.watchdogQuarantineTaskId === task.taskId) return false;
       // Loop exhausted without done and without a trip (e.g. executor stopped
       // returning): treat as a turn-ceiling trip.
       await this.quarantineTask(task, 'turn_ceiling');
@@ -1062,13 +1519,22 @@ export class AutonomousDaemon {
    * VERIFY: verification pipeline (fail-closed when not configured). Returns
    * the pipeline outcome: PASS (with whether Stage 3 proved the fix),
    * REPAIR (diagnostics for the next IMPLEMENT round), or FAIL (the task was
-   * quarantined here).
+   * quarantined here). All pipeline inputs are wired: the captured health
+   * baseline (ratchet gate), quarantined flakes from the store, the Stage 4
+   * critic, recent blob history (oscillation), the plan's file scope, and
+   * the ratchet's duration history.
    */
   private async verifyTask(
     task: QueuedTask,
+    plan: TaskExecutionPlan,
     worktree: string,
     repairRound = 0,
-  ): Promise<{ outcome: VerificationOutcome; revertProof: boolean; diagnostics: string[] }> {
+  ): Promise<{
+    outcome: VerificationOutcome;
+    revertProof: boolean;
+    diagnostics: string[];
+    result: VerificationResult;
+  }> {
     this.transition('verify', task.taskId);
     if (!this.verifier) {
       this.store.recordStep(task.taskId, {
@@ -1077,7 +1543,22 @@ export class AutonomousDaemon {
       });
       await this.releaseWorktree(task);
       this.transition('idle', task.taskId);
-      return { outcome: 'FAIL', revertProof: false, diagnostics: ['no verification pipeline'] };
+      return {
+        outcome: 'FAIL',
+        revertProof: false,
+        diagnostics: ['no verification pipeline'],
+        result: {
+          outcome: 'FAIL',
+          repairRound,
+          stages: [],
+          diagnostics: ['no verification pipeline'],
+          bloatNeedsHumanReview: false,
+          netLoc: 0,
+          verifiedDiffFingerprint: '',
+          verifiedFiles: [],
+          failedTestIds: [],
+        },
+      };
     }
     const kind = FINDING_KIND_TO_VERIFICATION_KIND[findingKindOf(task)];
     const verificationTask: {
@@ -1093,7 +1574,19 @@ export class AutonomousDaemon {
     if (typeof task.findingPayload === 'string') {
       verificationTask.finding = task.findingPayload;
     }
-    const result = await this.verifier.verify(verificationTask, worktree, { repairRound });
+    const result = await this.verifier.verify(verificationTask, worktree, {
+      repairRound,
+      baselineHealth: this.currentBaselineHealth,
+      quarantinedFlakes: this.quarantinedFlakeIds(),
+      criticFn: this.criticFn,
+      recentBlobHistory: this.recentBlobHistory(),
+      planFiles: plan.filesToTouch,
+      durationHistory: this.qualityRatchet?.getDurationHistory(),
+    });
+    if (result.health) {
+      this.qualityRatchet?.recordDuration(result.health.testSuiteDurationMs);
+    }
+    this.observeFlakes(result);
     this.store.recordStep(task.taskId, {
       phase: 'verify',
       errorSignature:
@@ -1103,14 +1596,19 @@ export class AutonomousDaemon {
     if (result.outcome === 'REPAIR') {
       // Not a failure yet: the caller sends the task back to IMPLEMENT with
       // these diagnostics as the repair nudge.
-      return { outcome: 'REPAIR', revertProof: false, diagnostics: result.diagnostics };
+      return {
+        outcome: 'REPAIR',
+        revertProof: false,
+        diagnostics: result.diagnostics,
+        result,
+      };
     }
     if (result.outcome !== 'PASS') {
       // FAIL (after the pipeline's repair rounds): a genuine task failure.
       // Tombstone it so it is never silently stuck in VERIFYING and never
       // retried until the cooldown lapses.
       await this.quarantineTask(task, 'verify_failed');
-      return { outcome: 'FAIL', revertProof: false, diagnostics: result.diagnostics };
+      return { outcome: 'FAIL', revertProof: false, diagnostics: result.diagnostics, result };
     }
     if (result.bloatNeedsHumanReview) {
       // PASS still holds, but the daemon must not auto-merge a bloated diff.
@@ -1119,10 +1617,60 @@ export class AutonomousDaemon {
         errorSignature: 'bloat cap tripped: needs human review, not auto-shipping',
       });
       await this.quarantineTask(task, 'verify_bloat');
-      return { outcome: 'FAIL', revertProof: false, diagnostics: result.diagnostics };
+      return { outcome: 'FAIL', revertProof: false, diagnostics: result.diagnostics, result };
     }
     const revertProof = result.stages.some((s) => s.stage === 3 && s.status === 'pass');
-    return { outcome: 'PASS', revertProof, diagnostics: result.diagnostics };
+    return { outcome: 'PASS', revertProof, diagnostics: result.diagnostics, result };
+  }
+
+  /** Test ids the store has quarantined as flakes (excluded from Stage 2's gate). */
+  private quarantinedFlakeIds(): Set<string> {
+    return new Set(
+      this.store
+        .getFlakyTests()
+        .filter((f) => f.quarantinedAtMs !== null)
+        .map((f) => f.testId),
+    );
+  }
+
+  /**
+   * Blob SHAs recorded by recent completed tasks (their shipped
+   * targetBlobHashes). Restoring one is cross-task oscillation; Stage 0
+   * flags it. Newest 20 done entries, capped at 200 blobs.
+   */
+  private recentBlobHistory(): string[] {
+    const done = this.store.listDone().slice(-20);
+    const blobs = new Set<string>();
+    for (const entry of done) {
+      for (const sha of Object.values(entry.targetBlobHashes)) blobs.add(sha);
+    }
+    return [...blobs].slice(-200);
+  }
+
+  /**
+   * Feed Stage 2 outcomes into the store's flake tracking: a test that
+   * fails in one verification and passes in another (≥3 observations, both
+   * outcomes seen) gets a flake rate recorded; the store quarantines at
+   * ≥30%. Observations are per-process; the store record is durable.
+   */
+  private observeFlakes(result: VerificationResult): void {
+    const failedNow = new Set(result.failedTestIds);
+    for (const id of failedNow) {
+      const obs = this.flakeObservations.get(id) ?? { passes: 0, fails: 0 };
+      obs.fails++;
+      this.flakeObservations.set(id, obs);
+    }
+    if (result.outcome === 'PASS') {
+      for (const [id, obs] of this.flakeObservations) {
+        if (!failedNow.has(id)) obs.passes++;
+      }
+    }
+    for (const [id, obs] of this.flakeObservations) {
+      const total = obs.passes + obs.fails;
+      if (total >= 3 && obs.passes > 0 && obs.fails > 0) {
+        this.store.recordFlakyTest(id, obs.fails / total);
+      }
+    }
   }
 
   /**
@@ -1134,7 +1682,7 @@ export class AutonomousDaemon {
    */
   private async runEvolutionCheck(
     task: QueuedTask,
-    plan: TaskExecutionPlan,
+    verifiedFiles: readonly string[],
     worktree: string,
   ): Promise<boolean> {
     const gate = this.evolutionGate;
@@ -1142,8 +1690,10 @@ export class AutonomousDaemon {
     // The evolution gate guards self-improvement of Omnexx's own engine: only
     // run it when the change touches this repo's source AND this repo is
     // Omnexx itself. A generic repository a daemon improves is not self-evolution
-    // and must not be held to Omnexx's own full test suite.
-    const touchesSelf = plan.filesToTouch.some((f) => f.startsWith('src/'));
+    // and must not be held to Omnexx's own full test suite. Keyed off the
+    // actual verified diff, not the plan: a plan that omits src/ must not
+    // smuggle a self-change past the gate.
+    const touchesSelf = verifiedFiles.some((f) => f.startsWith('src/'));
     if (!touchesSelf) return true;
     if (!(await isOmnexxRepo(this.repoRoot))) return true;
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
@@ -1184,10 +1734,16 @@ export class AutonomousDaemon {
    */
   private async shipTask(
     task: QueuedTask,
-    plan: TaskExecutionPlan,
+    _plan: TaskExecutionPlan,
     worktree: string,
+    verification: VerificationResult,
     revertProof: boolean,
-  ): Promise<ShipCompletion | undefined> {
+    rebaseAttempts: number,
+  ): Promise<
+    | { kind: 'shipped'; completion: ShipCompletion }
+    | { kind: 'needs-reverify' }
+    | { kind: 'failed' }
+  > {
     this.transition('ship', task.taskId);
     if (!this.shipper) {
       this.store.recordStep(task.taskId, {
@@ -1196,39 +1752,118 @@ export class AutonomousDaemon {
       });
       await this.releaseWorktree(task);
       this.transition('idle', task.taskId);
-      return undefined;
+      return { kind: 'failed' };
+    }
+    if (!this.worktrees) {
+      throw new Error('autonomous daemon: worktree manager is not configured');
     }
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
     const stats = await collectChangeStats(worktree, baseSha);
-    if (this.worktrees) {
-      try {
-        await this.worktrees.commit(
-          task.taskId,
-          `daemon: ${task.sourceCollector}:${task.fingerprint.slice(0, 12)}`,
-        );
-      } catch (err) {
-        // Nothing to commit: verification passed on an empty diff (e.g. the
-        // finding was already fixed). Nothing shippable — quarantine so the
-        // task is visible and tombstoned instead of silently stuck.
-        this.logger.warn(
-          `[daemon] task ${task.taskId} has nothing to ship: ${err instanceof Error ? err.message : String(err)}`,
-        );
+
+    // Risk category from the actual diff (exported-symbol change ⇒
+    // public-api; any src change ⇒ not test-only), falling back to the
+    // finding kind only when the diff says nothing stronger.
+    const headContents = new Map<string, string | undefined>();
+    for (const file of verification.verifiedFiles) {
+      const head = await git(worktree, ['show', `${baseSha}:${file}`], { allowFailure: true });
+      headContents.set(file, head.exitCode === 0 ? head.stdout : undefined);
+    }
+    const category = deriveChangeCategory(
+      verification.verifiedFiles,
+      (f) => headContents.get(f),
+      (f) => {
+        try {
+          return readFileSync(join(worktree, f), 'utf8');
+        } catch {
+          return undefined;
+        }
+      },
+      FINDING_KIND_TO_CHANGE_CATEGORY[findingKindOf(task)],
+    );
+
+    // Commit exactly the verified file set. NoChangesError is the only
+    // "empty diff" outcome; any other commit failure (the manager already
+    // cleared locks and retried once) quarantines with its real reason.
+    let commitSha: string;
+    try {
+      commitSha = await this.worktrees.commit(
+        task.taskId,
+        `daemon: ${task.sourceCollector}:${task.fingerprint.slice(0, 12)}`,
+        verification.verifiedFiles,
+      );
+    } catch (err) {
+      if (err instanceof NoChangesError) {
+        this.logger.warn(`[daemon] task ${task.taskId} has nothing to ship: empty diff`);
         await this.quarantineTask(task, 'empty_diff');
-        return undefined;
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`[daemon] commit failed for ${task.taskId}: ${message}`);
+        await this.quarantineTask(task, `commit_failed: ${message}`.slice(0, 500));
+      }
+      return { kind: 'failed' };
+    }
+
+    // Moved target: if the target tip advanced past our base and our commit
+    // does not contain it, rebase onto the tip and re-verify on the new
+    // base. A rebase conflict ships as a PR instead (human resolves).
+    // Pushes stay fast-forward-only throughout.
+    let forceTier: 2 | undefined;
+    const targetTip = await this.fetchTargetTip();
+    if (targetTip && targetTip !== baseSha && !(await isAncestor(worktree, targetTip, commitSha))) {
+      if (rebaseAttempts < MAX_REBASE_ATTEMPTS) {
+        const rebased = await this.worktrees.rebaseOnto(task.taskId, targetTip);
+        if (rebased.ok) {
+          await this.worktrees.resetMixedTo(task.taskId, targetTip);
+          this.store.updateTaskStatus(task.taskId, 'VERIFYING', { baseCommitSha: targetTip });
+          task.baseCommitSha = targetTip;
+          this.store.recordStep(task.taskId, {
+            phase: 'ship',
+            errorSignature: `target moved ${baseSha.slice(0, 12)} → ${targetTip.slice(0, 12)}; rebased, re-verifying`,
+          });
+          this.logger.log(
+            `[daemon] target ${this.targetBranch} moved for ${task.taskId}; rebased onto ${targetTip.slice(0, 12)}, re-verifying`,
+          );
+          return { kind: 'needs-reverify' };
+        }
+        this.logger.warn(
+          `[daemon] rebase onto moved target conflicted for ${task.taskId}; shipping as PR`,
+        );
+        forceTier = 2;
+      } else {
+        this.logger.warn(
+          `[daemon] target kept moving for ${task.taskId} (${rebaseAttempts} rebases); shipping as PR`,
+        );
+        forceTier = 2;
       }
     }
+
     const result = await this.shipper.ship({
       ...stats,
-      category: FINDING_KIND_TO_CHANGE_CATEGORY[findingKindOf(task)],
+      category,
       revertProof,
       taskId: task.taskId,
       worktreePath: worktree,
       baseSha,
       title: `${task.sourceCollector}:${task.fingerprint.slice(0, 12)}`,
-      verificationReceipt: `verification: ${plan.verificationCommand}`,
+      verificationReceipt: formatVerificationReceipt(verification),
+      ...(forceTier ? { forceTier } : {}),
     });
-    // Shipped commit: the worktree HEAD at ship time (merge commit / PR head).
-    const shippedCommitSha = (await this.currentHead(worktree)) ?? baseSha;
+    const shippedCommitSha = result.shippedSha ?? commitSha;
+    // Durably record the ship outcome NOW, before learn/markDone: a crash
+    // in between is recovered at boot from this record, never re-shipped.
+    if (result.outcome !== 'push_failed') {
+      this.store.recordShipOutcome(task.taskId, {
+        outcome: result.outcome,
+        tier: result.tier,
+        branch: result.branch,
+        shippedCommitSha,
+        prUrl: result.prUrl,
+        deliveryMode: result.outcome === 'branch_pushed_pr_failed' ? 'auto:branch-only' : 'auto',
+      });
+    }
+    if (result.outcome === 'merged') {
+      await this.advanceLocalTargetRef(shippedCommitSha);
+    }
     this.store.recordStep(task.taskId, {
       phase: 'ship',
       errorSignature:
@@ -1240,7 +1875,10 @@ export class AutonomousDaemon {
     switch (result.outcome) {
       case 'merged':
       case 'pr_created':
-        return { shippedCommitSha, deliveryMode: 'auto', branch: result.branch };
+        return {
+          kind: 'shipped',
+          completion: { shippedCommitSha, deliveryMode: 'auto', branch: result.branch },
+        };
       case 'branch_pushed_pr_failed':
         // Branch is on the remote and the review queue already holds the
         // entry; only the PR is missing. Done-with-caveat, not VERIFYING.
@@ -1250,10 +1888,13 @@ export class AutonomousDaemon {
             ' — marking done (branch-only)',
         );
         return {
-          shippedCommitSha,
-          deliveryMode: 'auto:branch-only',
-          branch: result.branch,
-          ...(result.prBodyPath ? { prBodyPath: result.prBodyPath } : {}),
+          kind: 'shipped',
+          completion: {
+            shippedCommitSha,
+            deliveryMode: 'auto:branch-only',
+            branch: result.branch,
+            ...(result.prBodyPath ? { prBodyPath: result.prBodyPath } : {}),
+          },
         };
       case 'push_failed':
         // Nothing reached the remote; the PR body is on disk for a human.
@@ -1262,7 +1903,7 @@ export class AutonomousDaemon {
           task,
           `ship_push_failed: ${result.note ?? 'branch push failed'}`.slice(0, 500),
         );
-        return undefined;
+        return { kind: 'failed' };
     }
   }
 
@@ -1316,6 +1957,65 @@ export class AutonomousDaemon {
       `[daemon] task ${task.taskId} done (${worktree})` +
         (caveat ? ` — branch-only ship on ${ship.branch}` : ''),
     );
+    // Macro-audit cadence: every N ships, run E2E over the epoch; a
+    // double-probed failure bisects and reverts the first bad commit.
+    this.shipsSinceAudit++;
+    if (this.shipsSinceAudit >= this.macroAuditEveryShips) {
+      await this.withWatchdogHeartbeat(task.taskId, () => this.runMacroAuditCycle());
+    }
+  }
+
+  /**
+   * Run the quality ratchet's macro-audit on a dedicated worktree at the
+   * target tip. A revert lands as a fast-forward push to the target (never
+   * forced); a failed push leaves the revert for a human. Best-effort: an
+   * audit failure is logged, never fatal to the loop.
+   */
+  private async runMacroAuditCycle(): Promise<void> {
+    this.shipsSinceAudit = 0;
+    if (!this.qualityRatchet || !this.worktrees) return;
+    const auditTaskId = 'macro-audit';
+    try {
+      const targetTip = (await this.fetchTargetTip()) ?? this.epochStartSha;
+      if (!targetTip) return;
+      const epochStart = this.epochStartSha ?? targetTip;
+      const auditWorktree = (await this.worktrees.create(auditTaskId, targetTip)).path;
+      try {
+        const result = await this.qualityRatchet.runMacroAudit({
+          worktreePath: auditWorktree,
+          epochStartCommit: epochStart,
+          tombstonePath: join(this.daemonDir, 'macro-audit-tombstones.json'),
+        });
+        this.logger.log(`[daemon] macro-audit: ${result.details}`);
+        if (result.reverted && result.offendingCommit) {
+          const head = await this.currentHead(auditWorktree);
+          if (head) {
+            const push = await git(
+              auditWorktree,
+              ['push', '-q', this.remote, `${head}:refs/heads/${this.targetBranch}`],
+              { allowFailure: true },
+            );
+            if (push.exitCode === 0) {
+              await this.advanceLocalTargetRef(head);
+              this.logger.warn(
+                `[daemon] macro-audit reverted ${result.offendingCommit} on ${this.targetBranch}`,
+              );
+            } else {
+              this.logger.error(
+                `[daemon] macro-audit revert push failed (non-FF?): ${push.stderr.trim().slice(0, 200)} — revert commit ${head} needs a human`,
+              );
+            }
+          }
+        }
+      } finally {
+        await this.worktrees.destroy(auditTaskId).catch(() => undefined);
+      }
+      this.epochStartSha = (await this.fetchTargetTip()) ?? targetTip;
+    } catch (err) {
+      this.logger.error(
+        `[daemon] macro-audit failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1335,7 +2035,9 @@ export class AutonomousDaemon {
     if (this.quarantinedTaskIds.has(task.taskId)) return;
     this.quarantinedTaskIds.add(task.taskId);
     this.consecutiveTaskFailures++;
-    const treeHash = task.worktreePath ? await this.worktreeTreeHash(task.worktreePath) : undefined;
+    const treeHash = task.worktreePath
+      ? await this.worktreeTreeHash(task.worktreePath, task.baseCommitSha ?? undefined)
+      : undefined;
     try {
       const failure: {
         failureStage: DaemonState;
@@ -1370,6 +2072,12 @@ export class AutonomousDaemon {
     } catch {
       // The tombstone already deleted the task row; the step may fail. Best effort.
     }
+    // Archive the quarantined diff before destroying the worktree: the
+    // tombstone keeps hashes, but a human debugging the quarantine needs
+    // the actual change.
+    if (task.worktreePath) {
+      await this.archiveQuarantineDiff(task).catch(() => undefined);
+    }
     await this.releaseWorktree(task).catch(() => undefined);
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);
@@ -1379,6 +2087,33 @@ export class AutonomousDaemon {
   private async releaseWorktree(task: QueuedTask): Promise<void> {
     if (this.worktrees) await this.worktrees.destroy(task.taskId);
     // Minimal stub (no worktree manager): work was done in place; nothing to release.
+  }
+
+  /**
+   * Write the task's diff to `<daemonDir>/quarantine/<taskId>.diff` before
+   * the worktree is destroyed. Retention: newest 50 archives kept.
+   */
+  private async archiveQuarantineDiff(task: QueuedTask): Promise<void> {
+    if (!task.worktreePath) return;
+    const dir = join(this.daemonDir, 'quarantine');
+    await mkdir(dir, { recursive: true });
+    const base = task.baseCommitSha ?? 'HEAD';
+    const diff = await workingTreeDiff(task.worktreePath, base).catch(() => undefined);
+    if (!diff) return;
+    await writeFile(join(dir, `${task.taskId}.diff`), diff.patch, 'utf8');
+    const names = await readdir(dir).catch(() => [] as string[]);
+    if (names.length > 50) {
+      const withTimes = await Promise.all(
+        names.map(async (name) => ({
+          name,
+          mtimeMs: (await stat(join(dir, name)).catch(() => undefined))?.mtimeMs ?? 0,
+        })),
+      );
+      withTimes.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of withTimes.slice(50)) {
+        await rm(join(dir, stale.name), { force: true }).catch(() => undefined);
+      }
+    }
   }
 
   /** Blob SHAs of files in a worktree (done_set / tombstone target identity). */
@@ -1394,11 +2129,22 @@ export class AutonomousDaemon {
     return hashes;
   }
 
-  /** `git write-tree` hash of a worktree; undefined when it is not a git tree. */
-  private async worktreeTreeHash(worktree: string): Promise<string | undefined> {
-    const result = await git(worktree, ['write-tree'], { allowFailure: true });
-    if (result.exitCode !== 0) return undefined;
-    return result.stdout.trim() || undefined;
+  /**
+   * Tree hash of a worktree's current state with stageTree semantics
+   * (read-tree base + stageAll into a throwaway index) — the same semantics
+   * the executor's turn hashes and the wip checkpoints record, so journal
+   * comparisons compare like with like. Undefined when the worktree is
+   * gone or not a git tree.
+   */
+  private async worktreeTreeHash(
+    worktree: string,
+    baseSha?: string,
+  ): Promise<string | undefined> {
+    try {
+      return await workingTreeHash(worktree, baseSha ?? 'HEAD');
+    } catch {
+      return undefined;
+    }
   }
 
   private async currentHead(cwd: string = this.repoRoot): Promise<string | undefined> {
@@ -1414,6 +2160,7 @@ export class AutonomousDaemon {
       const chunk = Math.min(remaining, this.headPollMs);
       await this.clock.sleep(chunk, this.abortController.signal).catch(() => undefined);
       remaining -= chunk;
+      this.noteProgress();
       // Control-file polling: a `pause` written while idling pauses at this
       // boundary; a `stop` aborts the loop. Cheap (one small JSON read per
       // chunk) and best-effort — an unreadable file just means "no intent".
@@ -1472,6 +2219,7 @@ export class AutonomousDaemon {
       }
     }
     this.watchdog.noteProgress(id);
+    this.noteProgress();
     this.onStateChange?.(from, to, id);
     this.logger.log(`[daemon] ${from} → ${to}${id ? ` (${id})` : ''}`);
   }

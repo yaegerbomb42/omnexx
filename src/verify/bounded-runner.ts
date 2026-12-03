@@ -92,11 +92,17 @@ export async function runBounded(
   let forceKillTimer: NodeJS.Timeout | null = null;
 
   return new Promise<BoundedRunnerResult>((resolve) => {
-    const execOptions: ExecFileOptions = {
+    // `detached` is honored by execFile at runtime (the child becomes a
+    // process-group leader) but is missing from ExecFileOptions in the
+    // bundled types — hence the intersection.
+    const execOptions: ExecFileOptions & { detached: true } = {
       cwd: opts.cwd ?? process.cwd(),
       env,
       maxBuffer,
       timeout: 0, // We handle timeout via process-group killGroup
+      // The child must lead its own process group, or killGroup(-pid) targets the
+      // wrong group (the daemon's) and grandchildren survive the kill.
+      detached: true,
       ...(opts.signal ? { signal: opts.signal } : {}),
       shell: false, // Strictly false: never invoke a shell
     };

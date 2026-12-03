@@ -22,6 +22,12 @@ export interface GateResult {
   logFile: string;
   /** Ran only the tests related to the changed files (a red loop check settled early). */
   narrowed?: boolean;
+  /**
+   * The gate did not run at all (e.g. its required start script does not exist
+   * yet). A skipped result is not evidence: it must not count as a pass with
+   * 0 tests, nor as a test-count drop against the baseline.
+   */
+  skipped?: boolean;
 }
 
 export interface GateRunContext {
@@ -150,7 +156,12 @@ async function runServedBrowserGate(gate: GateConfig, ctx: GateRunContext): Prom
   });
   if (gate.requires_script && !(await hasNpmScript(ctx.cwd, gate.requires_script))) {
     await writeFile(logFile, `skipped: no "${gate.requires_script}" script yet\n`);
-    return result(0, [], { total: 0, passed: 0, failed: 0, skipped: 0 });
+    // Skipped, not passed: exit 0 with an explicit skipped verdict so the
+    // ratchet and anti-cheat never read "0 tests" as a passing gate.
+    return {
+      ...result(0, [], { total: 0, passed: 0, failed: 0, skipped: 0 }),
+      skipped: true,
+    };
   }
   const reserved = await pickHighPort();
   const port = reserved.port;

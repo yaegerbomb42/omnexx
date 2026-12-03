@@ -32,7 +32,14 @@ import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
 import { ShippingController } from '../../autonomous/shipping.js';
 import type { AutonomousStateStore } from '../../autonomous/state-store.js';
 import { TriageEngine } from '../../autonomous/triage.js';
-import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
+import {
+  CRITIC_SYSTEM,
+  VerificationPipeline,
+  type CriticFn,
+} from '../../autonomous/verification-pipeline.js';
+import { usageTokenTotals } from '../../autonomous/budget-gate.js';
+import { createRotatingFileLogger, rotateIfNeeded, teeLoggers } from '../../daemon/log-rotation.js';
+import { costUsd, resolveChain } from '../../providers/pricing.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
 import type { OmnexxConfig } from '../../config/schema.js';
@@ -178,6 +185,10 @@ export interface DaemonCollaborators {
   governor: DaemonBudgetGovernor;
   /** Autonomous self-validation gate (typecheck + full test suite). */
   evolutionGate: EvolutionGate;
+  /** Stage 4 adversarial critic (bounded provider call, fails closed). */
+  criticFn: CriticFn;
+  /** Target branch the daemon bases worktrees on and Tier 1 pushes to. */
+  targetBranch: string;
 }
 
 export interface BuildDaemonCollaboratorsOptions {
@@ -195,6 +206,80 @@ export interface BuildDaemonCollaboratorsOptions {
   plannerFactory?: PlannerFactory;
   executorFactory?: ExecutorFactory;
   logger?: DaemonLogger;
+}
+
+/**
+ * The Stage 4 adversarial critic: a bounded, zero-history provider call on
+ * the planner model chain. Fails closed — transport errors, timeouts, and
+ * unparseable replies all surface as a throw or an unusable grade, which
+ * Stage 4 turns into a stage failure, never a silent pass. Usage is priced
+ * into the budget ledger like every other daemon model call.
+ */
+export function createCriticFn(opts: {
+  provider: Provider;
+  config: OmnexxConfig;
+  onUsage?: DaemonUsageRecorder;
+  timeoutMs?: number;
+}): CriticFn {
+  const models = resolveChain(opts.config.models.planner, opts.config);
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  return async (input) => {
+    if (models.length === 0) throw new Error('critic: no planner models configured');
+    const userText = [
+      `Task: ${input.task.title} (${input.task.kind})`,
+      ...(input.task.finding ? [`Finding: ${input.task.finding}`] : []),
+      ...(input.task.acceptance?.length
+        ? [`Acceptance:\n${input.task.acceptance.map((a) => `- ${a}`).join('\n')}`]
+        : []),
+      '',
+      'Repo rules:',
+      input.rules || '(none provided)',
+      '',
+      'Diff:',
+      input.diff,
+    ].join('\n');
+    let lastError = 'no attempts made';
+    for (const model of models) {
+      try {
+        const response = await opts.provider.complete({
+          model: model.id,
+          route: model.provider,
+          system: [{ text: CRITIC_SYSTEM }],
+          tools: [],
+          messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }],
+          maxTokens: 1024,
+          messageBreakpoints: [],
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const totals = usageTokenTotals(response.usage);
+        opts.onUsage?.({
+          taskId: input.task.id,
+          inputTokens: totals.inputTokens,
+          outputTokens: totals.outputTokens,
+          usd: costUsd(response.usage, model.price),
+        });
+        const text = response.content
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n')
+          .trim();
+        const start = text.indexOf('{');
+        const end = text.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+          try {
+            return JSON.parse(text.slice(start, end + 1)) as unknown;
+          } catch {
+            // Unparseable JSON: fall through to the raw text, which the
+            // pipeline's gradeCritic rejects (fail closed).
+          }
+        }
+        return text;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    throw new Error(`critic: all models failed (last: ${lastError})`);
+  };
 }
 
 /**
@@ -281,7 +366,45 @@ export async function buildDaemonCollaborators(
     budget,
     governor,
     evolutionGate: createEvolutionGate(repoRoot),
+    criticFn: createCriticFn({ provider, config, onUsage }),
+    targetBranch,
   };
+}
+
+/**
+ * Poll a detached daemon child until it holds the daemon lock, exits, or the
+ * window lapses. Exit during the window is a failed start; still-alive at
+ * the deadline counts as started (boot reconciliation can outlast it).
+ */
+async function waitForDaemonReady(
+  child: ReturnType<typeof spawn>,
+  lockPath: string,
+  timeoutMs: number,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const deadline = Date.now() + timeoutMs;
+  let exitInfo: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  child.once('exit', (code, signal) => {
+    exitInfo = { code, signal };
+  });
+  for (;;) {
+    if (exitInfo) {
+      return {
+        ok: false,
+        reason:
+          exitInfo.code !== null
+            ? `child exited with code ${exitInfo.code} during boot`
+            : `child was killed by ${exitInfo.signal ?? 'a signal'} during boot`,
+      };
+    }
+    const lock = readDaemonLock(lockPath);
+    if (lock && lock.pid === child.pid) return { ok: true };
+    if (Date.now() >= deadline) {
+      return child.exitCode === null
+        ? { ok: true }
+        : { ok: false, reason: `child exited with code ${child.exitCode} during boot` };
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 export async function daemonStart(
@@ -315,7 +438,11 @@ export async function daemonStart(
       return EXIT.error;
     }
     mkdirSync(dirname(paths.logPath), { recursive: true });
-    const logFd = openSync(paths.logPath, 'a');
+    // Rotate before handing the fd to the child; the child's own rotating
+    // logger keeps the file bounded from then on. 0o600: daemon logs can
+    // carry task details.
+    rotateIfNeeded(paths.logPath);
+    const logFd = openSync(paths.logPath, 'a', 0o600);
     const args = [...entry, 'daemon', 'start'];
     if (opts.maxCostDay) args.push('--max-cost-day', opts.maxCostDay);
     if (opts.targetBranch) args.push('--target-branch', opts.targetBranch);
@@ -325,6 +452,20 @@ export async function daemonStart(
       cwd: io.cwd,
       env: io.env,
     });
+    // Readiness: poll for the daemon lock (written at boot) and child
+    // liveness briefly. A child that dies during boot (bad config, lock
+    // held) must be reported as a failed start, not a cheerful pid.
+    const ready = await waitForDaemonReady(child, paths.lockPath, 5_000);
+    if (!ready.ok) {
+      println(io.stderr, pc.red(`daemon failed to start: ${ready.reason}`));
+      const tail = readLogTail(paths.logPath, 20);
+      if (tail?.length) {
+        println(io.stderr, 'last log lines:');
+        for (const line of tail) println(io.stderr, `  ${line}`);
+      }
+      println(io.stderr, `logs: ${paths.logPath}`);
+      return EXIT.error;
+    }
     child.unref();
     println(io.stdout, `daemon started detached (pid ${String(child.pid ?? '?')})`);
     println(io.stdout, `logs: ${paths.logPath}`);
@@ -368,10 +509,19 @@ export async function daemonStart(
     store.close();
     return EXIT.error;
   }
+  // Size-rotated file logger (10MB × 5, 0o600) so `daemon logs` works in
+  // foreground mode too and the log stays bounded under any supervisor.
+  // Tee to the terminal only when stdout is a TTY; under systemd/launchd
+  // the file is the log (journald/stdout files stay near-empty).
+  const fileLogger = createRotatingFileLogger(paths.logPath);
+  const logger: DaemonLogger = process.stdout.isTTY
+    ? teeLoggers(fileLogger, console)
+    : fileLogger;
   const daemon = new AutonomousDaemon({
     repoRoot: io.cwd,
     store,
     controlPath: paths.controlPath,
+    logger,
     discovery: collaborators.discovery,
     triage: collaborators.triage,
     planner: collaborators.planner,
@@ -382,6 +532,8 @@ export async function daemonStart(
     qualityRatchet: collaborators.qualityRatchet,
     budget: collaborators.budget,
     evolutionGate: collaborators.evolutionGate,
+    criticFn: collaborators.criticFn,
+    targetBranch: collaborators.targetBranch,
     maxTurnsPerTask: config.autonomous.circuit_breakers.max_turns_per_task,
     idleSleepBaseMs: config.autonomous.discovery.interval_sec * 1000,
     idleSleepMaxMs: config.autonomous.discovery.max_backoff_sec * 1000,

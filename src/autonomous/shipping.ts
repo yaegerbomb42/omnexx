@@ -1,9 +1,16 @@
 import { execa } from 'execa';
+import { readdir, rm, stat } from 'node:fs/promises';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { writeJsonAtomic } from '../core/atomic.js';
+import { killGroup } from '../core/exec.js';
 import { git } from '../git/git.js';
 import { workingTreeDiff } from '../git/repo.js';
+import { matchesAny } from '../security/glob.js';
+import { TEST_FILE_PATTERNS } from '../verify/anticheat.js';
+import { analyzeFile, exportedSymbolsChanged } from './ast-analysis.js';
+import { listFilesRecursive } from './quality-ratchet.js';
+import { normalizeModulePath, resolveTestImport } from './verification-pipeline.js';
 
 /**
  * Shipping controller for the 24/7 autonomous daemon.
@@ -66,17 +73,99 @@ export function computeRiskScore(input: RiskInputs): RiskScore {
 }
 
 /**
- * Diff stats for a finished task, collected from the worktree against its base.
- * `maxInboundImports` is caller-supplied (a repo-wide import scan); default 0.
+ * Most inbound imports any single changed file receives from elsewhere in the
+ * repo: scan src/** + test/** relative imports (including re-exports),
+ * resolve each to a module path, and count edges per module. A change to a
+ * widely-imported module is riskier than one to a leaf, and the risk model
+ * must see the real number — it previously defaulted to 0.
+ */
+export function computeMaxInboundImports(
+  worktreePath: string,
+  changedFiles: readonly string[],
+): number {
+  if (changedFiles.length === 0) return 0;
+  const changedModules = new Map<string, string>(); // module key → changed file
+  for (const f of changedFiles) changedModules.set(normalizeModulePath(f), f);
+  const counts = new Map<string, number>();
+  const repoFiles = [
+    ...listFilesRecursive(join(worktreePath, 'src'), ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs']),
+    ...listFilesRecursive(join(worktreePath, 'test'), ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs']),
+  ];
+  for (const abs of repoFiles) {
+    const rel = abs.slice(worktreePath.length + 1).replace(/\\/g, '/');
+    for (const spec of analyzeFile(abs).relativeImports) {
+      const resolved = resolveTestImport(rel, spec);
+      if (resolved === null) continue;
+      const target = changedModules.get(resolved);
+      if (target === undefined || target === rel) continue; // not changed, or self-import
+      counts.set(resolved, (counts.get(resolved) ?? 0) + 1);
+    }
+  }
+  let max = 0;
+  for (const n of counts.values()) max = Math.max(max, n);
+  return max;
+}
+
+/**
+ * Diff stats for a finished task, collected from the worktree against its
+ * base, including the real max inbound-import count for the changed files.
  */
 export async function collectChangeStats(
   worktreePath: string,
   baseSha: string,
-  maxInboundImports = 0,
 ): Promise<Omit<RiskInputs, 'category' | 'revertProof'>> {
   const diff = await workingTreeDiff(worktreePath, baseSha);
   const netLoCChanged = diff.changes.reduce((s, c) => s + c.added + c.removed, 0);
-  return { filesChanged: diff.changes.length, netLoCChanged, maxInboundImports };
+  const changedFiles = diff.changes.map((c) => c.path);
+  return {
+    filesChanged: diff.changes.length,
+    netLoCChanged,
+    maxInboundImports: computeMaxInboundImports(worktreePath, changedFiles),
+  };
+}
+
+const MANIFEST_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lockb',
+]);
+
+/**
+ * Derive the change category from the actual diff, not the finding kind: a
+ * "bugfix" that rewrites a public export is a public-api change and must be
+ * scored as one. Rules: all test files ⇒ test-only; manifests/lockfiles only
+ * ⇒ dep-update; any changed code file whose exported-symbol set changed ⇒
+ * public-api; otherwise the finding-kind fallback.
+ */
+export function deriveChangeCategory(
+  changedFiles: readonly string[],
+  readHead: (file: string) => string | undefined,
+  readCurrent: (file: string) => string | undefined,
+  fallback: ChangeCategory,
+): ChangeCategory {
+  if (changedFiles.length === 0) return fallback;
+  const isTest = (f: string): boolean => matchesAny(f, TEST_FILE_PATTERNS) !== undefined;
+  if (changedFiles.every(isTest)) return 'test-only';
+  if (changedFiles.every((f) => MANIFEST_FILES.has(f.split('/').pop() ?? f))) return 'dep-update';
+  for (const file of changedFiles) {
+    if (isTest(file)) continue;
+    if (!/\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/.test(file)) continue;
+    const before = readHead(file) ?? '';
+    const after = readCurrent(file) ?? '';
+    if (exportedSymbolsChanged(before, after, file)) return 'public-api';
+  }
+  // The diff contradicts a low-risk fallback: a "test-only" or "dep-update"
+  // finding that changed real source files is at least a bug-fix-level
+  // change and must be scored as one.
+  const hasSourceChange = changedFiles.some(
+    (f) => !isTest(f) && !MANIFEST_FILES.has(f.split('/').pop() ?? f),
+  );
+  if (hasSourceChange && (fallback === 'test-only' || fallback === 'dep-update')) {
+    return 'bug-fix';
+  }
+  return fallback;
 }
 
 export interface ShipTask extends RiskInputs {
@@ -86,6 +175,12 @@ export interface ShipTask extends RiskInputs {
   title: string;
   /** Verification receipt (gates, tests) pasted into the PR body. */
   verificationReceipt: string;
+  /**
+   * Force the PR path even when the risk score earns Tier 1 (e.g. the target
+   * branch moved and the rebase conflicted — a human resolves it in the PR).
+   * Never forces Tier 1: forcing only ever routes to a human-merged PR.
+   */
+  forceTier?: 2;
 }
 
 export interface ReviewQueueEntry {
@@ -112,6 +207,8 @@ export interface ShipResult {
    * and the other shipped nothing. Every return below sets this explicitly.
    */
   outcome: ShipOutcome;
+  /** The commit that was shipped (worktree HEAD at ship time), when anything shipped. */
+  shippedSha?: string | undefined;
   prUrl?: string | undefined;
   /** Written when `gh` is unavailable: the PR body for a human to open by hand. */
   prBodyPath?: string | undefined;
@@ -150,17 +247,44 @@ export interface ShippingControllerOptions {
   now?: () => number;
 }
 
+/** Run `gh` in its own process group with a wall-clock limit; timeout kills the group. */
+async function runGhBounded(
+  args: string[],
+  timeoutMs: number,
+  input?: string,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const child = execa('gh', args, {
+    reject: false,
+    detached: true,
+    ...(input !== undefined ? { input } : { stdin: 'ignore' }),
+    env: { GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+  });
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer = setTimeout(() => {
+    if (child.pid === undefined) return;
+    const pid = child.pid;
+    graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), 5_000);
+    graceTimer.unref();
+    killGroup(pid, 'SIGTERM');
+  }, timeoutMs);
+  const r = await child.catch((err: unknown) => ({
+    exitCode: -1,
+    stdout: '',
+    stderr: (err as Error).message,
+  }));
+  clearTimeout(timer);
+  if (graceTimer) clearTimeout(graceTimer);
+  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
+  return { exitCode: r.exitCode ?? -1, stdout: r.stdout, stderr: r.stderr };
+}
+
 async function defaultGhAvailable(): Promise<boolean> {
-  const r = await execa('gh', ['--version'], { reject: false }).catch(() => undefined);
-  return r?.exitCode === 0;
+  const r = await runGhBounded(['--version'], 15_000);
+  return r.exitCode === 0;
 }
 
 async function defaultRunGh(args: string[], input?: string): Promise<{ ok: boolean; out: string }> {
-  const r = await execa('gh', args, {
-    reject: false,
-    ...(input !== undefined ? { input } : { stdin: 'ignore' }),
-    env: { GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
-  }).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: (err as Error).message }));
+  const r = await runGhBounded(args, 120_000, input);
   return { ok: r.exitCode === 0, out: `${r.stdout}${r.stderr ? `\n${r.stderr}` : ''}`.trim() };
 }
 
@@ -187,18 +311,19 @@ export class ShippingController {
   async ship(task: ShipTask): Promise<ShipResult> {
     const risk = computeRiskScore(task);
     const branch = `omnexx/auto/${task.taskId}`;
+    const tier = task.forceTier ?? risk.tier;
     const base: ShipResult = {
       taskId: task.taskId,
-      tier: risk.tier,
+      tier,
       riskScore: risk.score,
       branch,
       merged: false,
       // Default; every return below overrides it with the real outcome.
       outcome: 'push_failed',
-      needsHumanApproval: risk.tier === 3,
+      needsHumanApproval: tier === 3,
     };
 
-    if (risk.tier === 1) {
+    if (tier === 1) {
       // Fast-forward-only push of the worktree HEAD onto the autonomous branch.
       // A non-FF target is rejected by the server, never forced: fall back to a PR.
       // The destination must be fully qualified (refs/heads/...): the source
@@ -210,15 +335,39 @@ export class ShippingController {
         ['push', '-q', this.remote, `${head}:refs/heads/${this.targetBranch}`],
         { allowFailure: true },
       );
-      if (push.exitCode === 0) return { ...base, merged: true, outcome: 'merged' };
+      if (push.exitCode === 0)
+        return { ...base, merged: true, outcome: 'merged', shippedSha: head };
       // Non-FF (or unreachable remote): ship as a Tier 2 PR instead.
       return this.openPr({ ...base, tier: 2 }, task, branch);
     }
     return this.openPr(base, task, branch);
   }
 
+  /** URL of an existing open PR for `branch`, when `gh` can see one. */
+  private async findExistingPr(branch: string): Promise<string | undefined> {
+    if (!(await this.ghAvailable())) return undefined;
+    const listed = await this.runGh([
+      'pr',
+      'list',
+      '--head',
+      branch,
+      '--json',
+      'url,state',
+      '--limit',
+      '5',
+    ]);
+    if (!listed.ok) return undefined;
+    try {
+      const parsed = JSON.parse(listed.out) as { url?: string; state?: string }[];
+      return parsed.find((p) => p.state === 'OPEN' && p.url)?.url;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async openPr(base: ShipResult, task: ShipTask, branch: string): Promise<ShipResult> {
     const head = (await git(task.worktreePath, ['rev-parse', 'HEAD'])).stdout.trim();
+    base = { ...base, shippedSha: head };
     // Fully-qualified destination: the source is a raw SHA (see Tier 1 above).
     const push = await git(
       task.worktreePath,
@@ -229,14 +378,37 @@ export class ShippingController {
     );
     const body = this.prBody(task, base);
     if (push.exitCode !== 0) {
-      // Cannot even push the branch: leave the PR body on disk for a human.
-      const prBodyPath = await this.writePrBody(task.taskId, body);
-      return {
-        ...base,
-        outcome: 'push_failed',
-        prBodyPath,
-        note: `branch push failed (${push.stderr.trim().slice(0, 200)}); branch + PR body left on disk`,
-      };
+      // Idempotency: a previous ship attempt (crash after push, before the
+      // outcome was recorded) may have already pushed this exact head, or
+      // even opened the PR. Reuse what exists instead of failing non-FF.
+      const remoteHead = await git(
+        task.worktreePath,
+        ['ls-remote', this.remote, `refs/heads/${branch}`],
+        { allowFailure: true },
+      );
+      const remoteSha = remoteHead.stdout.trim().split(/\s+/)[0];
+      if (remoteSha !== head) {
+        const existingPr = await this.findExistingPr(branch);
+        if (existingPr) {
+          const result: ShipResult = {
+            ...base,
+            outcome: 'pr_created',
+            prUrl: existingPr,
+            note: 'reused existing PR from a previous ship attempt',
+          };
+          await this.enqueue(result);
+          return result;
+        }
+        // Cannot even push the branch: leave the PR body on disk for a human.
+        const prBodyPath = await this.writePrBody(task.taskId, body);
+        return {
+          ...base,
+          outcome: 'push_failed',
+          prBodyPath,
+          note: `branch push failed (${push.stderr.trim().slice(0, 200)}); branch + PR body left on disk`,
+        };
+      }
+      // Remote branch already carries this head: fall through to the PR step.
     }
     if (!(await this.ghAvailable())) {
       const prBodyPath = await this.writePrBody(task.taskId, body);
@@ -247,6 +419,20 @@ export class ShippingController {
         prBodyPath,
         note: 'gh CLI unavailable; branch pushed, PR body written to disk',
       };
+    }
+    // Idempotency: a previous attempt may have opened the PR already (crash
+    // between `gh pr create` and recording the outcome). Reuse it — a second
+    // `gh pr create` would fail and misreport the ship as branch-only.
+    const existingPr = await this.findExistingPr(branch);
+    if (existingPr) {
+      const result: ShipResult = {
+        ...base,
+        outcome: 'pr_created',
+        prUrl: existingPr,
+        note: 'reused existing PR from a previous ship attempt',
+      };
+      await this.enqueue(result);
+      return result;
     }
     const args = [
       'pr',
@@ -302,7 +488,28 @@ export class ShippingController {
     await mkdir(this.prBodiesDir, { recursive: true });
     const path = join(this.prBodiesDir, `${taskId}.md`);
     await writeFile(path, body, 'utf8');
+    await this.prunePrBodies();
     return path;
+  }
+
+  /** Retention cap: keep the newest PR bodies (a 24/7 daemon ships forever). */
+  private async prunePrBodies(keep = 100): Promise<void> {
+    try {
+      const names = await readdir(this.prBodiesDir);
+      if (names.length <= keep) return;
+      const withTimes = await Promise.all(
+        names.map(async (name) => {
+          const s = await stat(join(this.prBodiesDir, name)).catch(() => undefined);
+          return { name, mtimeMs: s?.mtimeMs ?? 0 };
+        }),
+      );
+      withTimes.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of withTimes.slice(keep)) {
+        await rm(join(this.prBodiesDir, stale.name), { force: true }).catch(() => undefined);
+      }
+    } catch {
+      // Retention is best-effort; never fail a ship over it.
+    }
   }
 
   /** Append an entry to the VS Code review queue (`.omnexx/review-queue.json`). */
@@ -325,6 +532,17 @@ export class ShippingController {
       needsHumanApproval: result.needsHumanApproval,
       createdAt: this.now(),
     });
+    // Retention cap: keep the newest entries (Tier 3 approvals are never
+    // dropped — they wait for a human by design).
+    const MAX_QUEUE_ENTRIES = 200;
+    if (queue.length > MAX_QUEUE_ENTRIES) {
+      const approvals = queue.filter((e) => e.needsHumanApproval);
+      const rest = queue
+        .filter((e) => !e.needsHumanApproval)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, Math.max(0, MAX_QUEUE_ENTRIES - approvals.length));
+      queue = [...approvals, ...rest].sort((a, b) => a.createdAt - b.createdAt);
+    }
     await mkdir(dirname(this.reviewQueuePath), { recursive: true });
     await writeJsonAtomic(this.reviewQueuePath, queue);
   }

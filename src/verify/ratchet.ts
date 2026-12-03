@@ -28,6 +28,14 @@ export function judgeGate(result: GateResult, baseline: Baseline | undefined): G
     fixed,
   });
   if (result.timedOut) return verdict(false, 'timed out');
+  // A skipped gate verified nothing: it neither passes nor fails the ratchet,
+  // and its zero test tally must never read as evidence either way.
+  if (result.skipped) return verdict(true, 'skipped (gate did not run)');
+  // Unstructured output with a non-zero exit cannot prove "no new failures":
+  // the failure ids the ratchet compares were never parsed. Fail closed
+  // regardless of the baseline.
+  if (!result.structured && result.exitCode !== 0)
+    return verdict(false, `exit ${result.exitCode} with unstructured output`);
   if (result.level === 'must-pass' || !base) {
     return result.exitCode === 0 ? verdict(true) : verdict(false, `exit ${result.exitCode}`);
   }

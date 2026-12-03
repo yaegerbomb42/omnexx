@@ -8,7 +8,7 @@ import { git } from '../git/git.js';
 import { matchesAny } from '../security/glob.js';
 import { scanPatchForSecrets } from '../security/secret-scan.js';
 import { clipDiff } from '../verify/review.js';
-import { TEST_FILE_PATTERNS } from '../verify/anticheat.js';
+import { isSnapshotFile, scanSuppressionMarkers, TEST_FILE_PATTERNS } from '../verify/anticheat.js';
 import {
   analyzeSourceText,
   countAssertionsInFiles,
@@ -17,11 +17,13 @@ import {
   maxComplexityInFiles,
   type ExpectedAssertion,
   type RunCommand,
+  type RunCommandResult,
 } from './ast-analysis.js';
 import {
   assertNonDegradationPure,
   BLOAT_NET_LOC_CAP,
   checkBloat,
+  detectVitestProjectArgs,
   listFilesRecursive,
   type RepoHealthVector,
 } from './quality-ratchet.js';
@@ -49,6 +51,25 @@ const BLOAT_EXEMPT_NAMES = new Set([
   'pnpm-lock.yaml',
   'bun.lockb',
 ]);
+
+/** Per-file cap on synthetic (untracked-file) diff content folded into the diff string. */
+const MAX_SYNTHETIC_DIFF_BYTES = 256 * 1024;
+
+/**
+ * Untracked paths that are tool output, not part of the change: test/coverage
+ * artifacts and daemon state. Excluded from collectDiff so verification's own
+ * test runs cannot change the diff fingerprint between PASS and commit.
+ */
+function isToolOutputPath(filePath: string): boolean {
+  const first = filePath.replace(/\\/g, '/').split('/')[0] ?? '';
+  return (
+    first === 'coverage' ||
+    first === '.nyc_output' ||
+    first === '.omnexx' ||
+    first === '.vitest' ||
+    first === 'node_modules'
+  );
+}
 
 function isBloatExempt(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, '/');
@@ -116,6 +137,16 @@ export interface VerificationResult {
   /** Net-LoC cap tripped: PASS still holds, but the daemon must not auto-merge. */
   bloatNeedsHumanReview: boolean;
   netLoc: number;
+  /**
+   * Fingerprint of the diff this verification judged. On PASS the daemon
+   * re-collects the diff before committing and requires the same fingerprint,
+   * closing the verify→ship TOCTOU window.
+   */
+  verifiedDiffFingerprint: string;
+  /** The exact file set this verification judged (the ship commit stages only these). */
+  verifiedFiles: string[];
+  /** Blocking test failures from Stage 2's suite run (feeds flake tracking). */
+  failedTestIds: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +171,12 @@ export interface DiffHygieneInput {
    * below cannot compare, so they are skipped — `runStage0` always provides it.
    */
   readHeadFile?: (relPath: string) => string | undefined;
+  /**
+   * Files the approved plan allows the task to touch. When provided, Stage 0
+   * asserts every changed file is in scope (new test files, their snapshots,
+   * and a lockfile riding with an in-scope manifest are allowed).
+   */
+  planFiles?: readonly string[] | undefined;
 }
 
 export interface DiffHygieneResult {
@@ -166,7 +203,7 @@ export interface ChangedAssertion {
 }
 
 /** Module path with its code extension (and a trailing `/index`) stripped, so `src/adder.ts` matches an import of `../src/adder.js`. */
-function normalizeModulePath(file: string): string {
+export function normalizeModulePath(file: string): string {
   return file.replace(/\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/, '').replace(/\/index$/, '');
 }
 
@@ -290,6 +327,12 @@ export function checkDiffHygiene(input: DiffHygieneInput): DiffHygieneResult {
     violations.push(`secret in ${f.file}:${f.line} — ${f.reason}`);
   }
 
+  // Suppression directives (@ts-ignore, eslint-disable, …) silence the very
+  // checks Stage 1 runs — adding one is gaming, not fixing.
+  for (const hit of scanSuppressionMarkers(input.diff)) {
+    violations.push(`suppression directive added in ${hit.file}: ${hit.label} — ${hit.line}`);
+  }
+
   if (input.recentBlobHistory?.length && input.blobShas) {
     const history = new Set(input.recentBlobHistory);
     for (const [file, sha] of input.blobShas) {
@@ -359,6 +402,66 @@ export function checkDiffHygiene(input: DiffHygieneInput): DiffHygieneResult {
         `test-only diff rewrites ${weakenedCount} existing test expectation(s) without changing any source file — a fix must change source (adding new tests is allowed; changing existing expectations is not)`,
       );
     }
+
+    // Snapshot rewrites: updating an existing snapshot without changing the
+    // source under test blesses whatever the code now does — the same gaming
+    // as rewriting an expectation. New snapshot files (no HEAD version) are
+    // additions and pass.
+    for (const file of input.changedFiles) {
+      if (!isSnapshotFile(file)) continue;
+      const head = input.readHeadFile(file);
+      if (head === undefined) continue; // new snapshot: pure addition
+      const current = input.readFile?.(file);
+      if (current !== undefined && current === head) continue; // unchanged content
+      // Source under test: the sibling test file's imports (strip `.snap`
+      // and the `__snapshots__/` segment to find it).
+      const sibling = file.replace(/__snapshots__\//, '').replace(/\.snap$/, '');
+      const siblingText = input.readFile?.(sibling);
+      const imports = new Set<string>();
+      if (siblingText !== undefined) {
+        for (const spec of analyzeSourceText(siblingText, sibling).relativeImports) {
+          const resolved = resolveTestImport(sibling, spec);
+          if (resolved !== null) imports.add(resolved);
+        }
+      }
+      const sourceUnderTestChanged =
+        imports.size > 0
+          ? [...imports].some((imp) => changedSourceModules.has(imp))
+          : changedSourceFiles.length > 0;
+      if (!sourceUnderTestChanged) {
+        violations.push(
+          `snapshot updated without a source change: ${file} — snapshots must not be rewritten to bless new output unless the source under test changed too`,
+        );
+      }
+    }
+
+    // Plan scope: the diff must stay within the approved plan's file set.
+    // Allowed beyond the plan: new test files (pure additions), snapshot
+    // files belonging to an in-scope or new test, and a lockfile riding
+    // with an in-scope package.json.
+    if (input.planFiles) {
+      const scope = new Set(input.planFiles);
+      const isNewTestFile = (f: string): boolean =>
+        isAnyTestFile(f) && !isSnapshotFile(f) && input.readHeadFile?.(f) === undefined;
+      for (const file of input.changedFiles) {
+        if (scope.has(file)) continue;
+        if (isNewTestFile(file)) continue;
+        if (isSnapshotFile(file)) {
+          const sibling = file.replace(/__snapshots__\//, '').replace(/\.snap$/, '');
+          if (scope.has(sibling) || isNewTestFile(sibling)) continue;
+        }
+        const base = file.split('/').pop() ?? file;
+        if (
+          (base === 'package-lock.json' || base === 'pnpm-lock.yaml' || base === 'yarn.lock') &&
+          scope.has(file.replace(/[^/]+$/, 'package.json'))
+        ) {
+          continue;
+        }
+        violations.push(
+          `file outside plan scope: ${file} — the approved plan allows only ${[...scope].join(', ') || '(no files)'}`,
+        );
+      }
+    }
   }
 
   return { clean: violations.length === 0, violations, assertionCount, changedTestFiles };
@@ -408,38 +511,69 @@ export function gradeCritic(raw: unknown): CriticGrade | undefined {
 
 export interface VerificationOptions {
   /** Health baseline captured before IMPLEMENT (enables the ratchet gate). */
-  baselineHealth?: RepoHealthVector;
+  baselineHealth?: RepoHealthVector | undefined;
   /** Blob SHAs replaced by recent autonomous tasks (oscillation check). */
-  recentBlobHistory?: readonly string[];
+  recentBlobHistory?: readonly string[] | undefined;
   /** Test ids already quarantined as flakes — excluded from the blocking gate. */
-  quarantinedFlakes?: ReadonlySet<string>;
+  quarantinedFlakes?: ReadonlySet<string> | undefined;
   /** Fresh zero-history critic. When omitted, Stage 4 is skipped (not blocking). */
-  criticFn?: CriticFn;
+  criticFn?: CriticFn | undefined;
   /** 0-based repair round the daemon is verifying (max 2 rounds → then FAIL). */
-  repairRound?: number;
+  repairRound?: number | undefined;
   /** Repo rules for the critic; defaults to CLAUDE.md in the worktree. */
-  claudeMdRules?: string;
-  /** Force Stage 3 on/off. Default: on for test_runner / self_review / coverage_gap. */
-  runStage3?: boolean;
+  claudeMdRules?: string | undefined;
+  /**
+   * Files the approved plan allows the task to touch. Stage 0 asserts the
+   * diff stays within this scope (new test files, their snapshots, and a
+   * lockfile riding with an in-scope manifest are allowed).
+   */
+  planFiles?: readonly string[] | undefined;
+  /** Recent suite durations (ms) for the ratchet's duration-regression gate. */
+  durationHistory?: readonly number[] | undefined;
+  /**
+   * Force Stage 3 on/off. Default: on for test_runner / self_review /
+   * coverage_gap / bugfix, and in any repair round whose diff touches tests.
+   */
+  runStage3?: boolean | undefined;
   /** Command runner (injectable for tests). */
-  runCommand?: RunCommand;
-  timeouts?: {
-    staticMs?: number;
-    relatedMs?: number;
-    suiteMs?: number;
-    revertProofMs?: number;
-  };
+  runCommand?: RunCommand | undefined;
+  timeouts?:
+    | {
+        staticMs?: number;
+        relatedMs?: number;
+        suiteMs?: number;
+        revertProofMs?: number;
+      }
+    | undefined;
 }
 
 export const MAX_REPAIR_ROUNDS = 2;
 
-interface WorktreeDiff {
+export interface WorktreeDiff {
   files: string[];
-  /** Map of file → 'A' (added) | 'M' (modified) | 'D' (deleted). */
+  /** Map of file → 'A' (added) | 'M' (modified) | 'D' (deleted) | 'R' (renamed) | 'C' (copied). */
   status: Map<string, string>;
+  /** Renamed/copied files: new path → old path (the path at HEAD). */
+  renames: Map<string, string>;
   diff: string;
   linesAdded: number;
   linesDeleted: number;
+}
+
+/**
+ * Canonical fingerprint of a collected diff: file set with statuses, rename
+ * pairs, and the diff text. Two collections of the same worktree state
+ * fingerprint identically; any content change changes the fingerprint. The
+ * daemon compares this between verification PASS and commit to close the
+ * verify→ship TOCTOU window.
+ */
+export function fingerprintWorktreeDiff(diff: WorktreeDiff): string {
+  const canonical = JSON.stringify({
+    files: [...diff.status.entries()].sort(([a], [b]) => (a < b ? -1 : 1)),
+    renames: [...diff.renames.entries()].sort(([a], [b]) => (a < b ? -1 : 1)),
+    diff: diff.diff,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 interface VitestReport {
@@ -487,6 +621,9 @@ export class VerificationPipeline {
         `net-LoC bloat: +${bloat.netLoc} lines exceeds ${BLOAT_NET_LOC_CAP} cap — human review required`,
       );
     }
+    const verifiedDiffFingerprint = fingerprintWorktreeDiff(diff);
+    const verifiedFiles = [...diff.files];
+    let failedTestIds: string[] = [];
 
     const failImmediately = (health?: RepoHealthVector): VerificationResult => ({
       outcome: 'FAIL',
@@ -496,6 +633,9 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      verifiedDiffFingerprint,
+      verifiedFiles,
+      failedTestIds,
     });
 
     // -- Stage 0: Diff Hygiene -------------------------------------------
@@ -518,13 +658,17 @@ export class VerificationPipeline {
         undefined, // no health vector yet — Stage 2 hasn't run
         bloatNeedsHumanReview,
         netLoc,
-      );
+        verifiedDiffFingerprint,
+        verifiedFiles,
+        failedTestIds,
+        );
     }
 
     // -- Stage 2: Tests ----------------------------------------------------
     const stage2 = await this.runStage2(root, diff, task, options, stage1.metrics);
     stages.push(stage2);
     const health = stage2.health;
+    failedTestIds = stage2.failedTestIds ?? [];
     if (stage2.status === 'fail') {
       diagnostics.push(...stage2.diagnostics);
       return this.finishRepairOrFail(
@@ -534,12 +678,19 @@ export class VerificationPipeline {
         health,
         bloatNeedsHumanReview,
         netLoc,
-      );
+        verifiedDiffFingerprint,
+        verifiedFiles,
+        failedTestIds,
+        );
     }
 
     // Ratchet gate on the measured vector (Stage 2 produced it).
     if (options.baselineHealth && health) {
-      const ratchet = assertNonDegradationPure(options.baselineHealth, health);
+      const ratchet = assertNonDegradationPure(
+        options.baselineHealth,
+        health,
+        options.durationHistory,
+      );
       if (!ratchet.ok) {
         const messages = ratchet.violations.map((v) => v.message);
         stages.push({
@@ -558,15 +709,25 @@ export class VerificationPipeline {
           health,
           bloatNeedsHumanReview,
           netLoc,
-        );
+          verifiedDiffFingerprint,
+          verifiedFiles,
+          failedTestIds,
+          );
       }
     }
 
     // -- Stage 3: Revert-Test Proof ----------------------------------------
+    // Bugfixes prove their regression tests too, and any repair round whose
+    // diff touches tests re-runs the proof: a repair that changed tests
+    // invalidates the previous round's revert proof.
+    const repairTouchedTests =
+      repairRound > 0 && diff.files.some((f) => isAnyTestFile(f) && !isSnapshotFile(f));
     const wantStage3 =
-      options.runStage3 ?? ['test_runner', 'self_review', 'coverage_gap'].includes(task.kind);
+      options.runStage3 ??
+      (['test_runner', 'self_review', 'coverage_gap', 'bugfix'].includes(task.kind) ||
+        repairTouchedTests);
     if (wantStage3) {
-      const stage3 = await this.runStage3(root, diff);
+      const stage3 = await this.runStage3(root, diff, options);
       stages.push(stage3);
       if (stage3.status === 'fail') {
         diagnostics.push(...stage3.diagnostics);
@@ -577,7 +738,10 @@ export class VerificationPipeline {
           health,
           bloatNeedsHumanReview,
           netLoc,
-        );
+          verifiedDiffFingerprint,
+          verifiedFiles,
+          failedTestIds,
+          );
       }
     } else {
       stages.push({
@@ -602,7 +766,10 @@ export class VerificationPipeline {
         health,
         bloatNeedsHumanReview,
         netLoc,
-      );
+        verifiedDiffFingerprint,
+        verifiedFiles,
+        failedTestIds,
+        );
     }
 
     return {
@@ -613,6 +780,9 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      verifiedDiffFingerprint,
+      verifiedFiles,
+      failedTestIds,
     };
   }
 
@@ -623,7 +793,13 @@ export class VerificationPipeline {
     health: RepoHealthVector | undefined,
     bloatNeedsHumanReview: boolean,
     netLoc: number,
+    _verifiedDiffFingerprint: string,
+    _verifiedFiles: string[],
+    failedTestIds: string[],
   ): VerificationResult {
+    // A non-PASS result must never carry a "verified" fingerprint or file
+    // set: nothing was verified, and a caller that keys off the fingerprint
+    // instead of the outcome would ship an unverified diff.
     return {
       outcome: repairRound >= MAX_REPAIR_ROUNDS ? 'FAIL' : 'REPAIR',
       repairRound,
@@ -632,59 +808,105 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      verifiedDiffFingerprint: undefined,
+      verifiedFiles: undefined,
+      failedTestIds,
     };
   }
 
   // -- Diff collection ------------------------------------------------------
 
-  /** Tracked diff vs HEAD plus synthetic unified diffs for untracked files. */
+  /**
+   * Tracked diff vs HEAD plus synthetic unified diffs for untracked files.
+   * Name-status/numstat are parsed in `-z` form so renames (old/new path
+   * pairs) and paths with spaces or special characters survive intact — the
+   * tab-split parse garbled both, silently skipping those files in every
+   * downstream check. Untracked tool output (coverage/, .omnexx/, …) is not
+   * part of the change and is excluded, so the fingerprint is stable across
+   * the test runs verification itself performs.
+   */
   async collectDiff(worktreePath: string): Promise<WorktreeDiff> {
     const root = resolve(worktreePath);
     const status = new Map<string, string>();
-    const nameStatus = await git(root, ['diff', 'HEAD', '--name-status'], { allowFailure: true });
-    for (const line of nameStatus.stdout.split('\n')) {
-      const [code, file] = line.split('\t');
-      if (code && file) status.set(file, code.slice(0, 1));
-    }
-    const untracked = await git(root, ['ls-files', '--others', '--exclude-standard'], {
+    const renames = new Map<string, string>();
+    // -M30%: a test file renamed AND weakened can fall below git's 50%
+    // default similarity; at 50% it would look brand-new and skip the
+    // expectation-weakening checks. A lower threshold errs toward treating
+    // delete+add pairs as renames, which only makes the checks stricter.
+    const nameStatus = await git(root, ['diff', 'HEAD', '--name-status', '-z', '-M30%'], {
       allowFailure: true,
     });
+    const fields = nameStatus.stdout.split('\0');
+    for (let i = 0; i < fields.length; i++) {
+      const code = fields[i];
+      if (!code) continue;
+      const kind = code.slice(0, 1);
+      if (kind === 'R' || kind === 'C') {
+        const oldPath = fields[++i];
+        const newPath = fields[++i];
+        if (oldPath && newPath) {
+          status.set(newPath, kind);
+          renames.set(newPath, oldPath);
+        }
+      } else {
+        const file = fields[++i];
+        if (file) status.set(file, kind);
+      }
+    }
+    const untracked = await git(root, ['ls-files', '--others', '--exclude-standard', '-z'], {
+      allowFailure: true,
+    });
+    const untrackedFiles = untracked.stdout
+      .split('\0')
+      .filter(Boolean)
+      .filter((f) => !isToolOutputPath(f));
     const files: string[] = [...status.keys()];
     let diff = '';
     const tracked = await git(root, ['diff', 'HEAD'], { allowFailure: true });
     diff += tracked.stdout;
-    for (const file of untracked.stdout.split('\n').filter(Boolean)) {
+    let untrackedLines = 0;
+    for (const file of untrackedFiles) {
       status.set(file, 'A');
       files.push(file);
       try {
         const content = await readFile(join(root, file), 'utf8');
+        if (!isBloatExempt(file)) untrackedLines += content.split('\n').length;
         diff += `\ndiff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n`;
-        for (const line of content.split('\n')) diff += `+${line}\n`;
+        if (content.includes('\0')) {
+          diff += `+<binary file, ${content.length} bytes>\n`;
+        } else if (content.length > MAX_SYNTHETIC_DIFF_BYTES) {
+          const clipped = content.slice(0, MAX_SYNTHETIC_DIFF_BYTES);
+          for (const line of clipped.split('\n')) diff += `+${line}\n`;
+          diff += `+<truncated: file is ${content.length} bytes>\n`;
+        } else {
+          for (const line of content.split('\n')) diff += `+${line}\n`;
+        }
       } catch {
         // Unreadable untracked file (binary, deleted mid-run): skip its content.
       }
     }
-    const numstat = await git(root, ['diff', 'HEAD', '--numstat'], { allowFailure: true });
+    const numstat = await git(root, ['diff', 'HEAD', '--numstat', '-z', '-M30%'], {
+      allowFailure: true,
+    });
     let linesAdded = 0;
     let linesDeleted = 0;
-    for (const line of numstat.stdout.split('\n')) {
-      const parts = line.split('\t');
+    const numFields = numstat.stdout.split('\0');
+    for (let i = 0; i < numFields.length; i++) {
+      const entry = numFields[i];
+      if (!entry) continue;
+      const parts = entry.split('\t');
       if (parts.length < 3) continue;
       const [added, deleted, filePath] = parts;
-      if (filePath && isBloatExempt(filePath.trim())) continue;
+      // Rename/copy entries carry an empty path field; old and new paths follow.
+      const effectivePath = filePath ? filePath : (numFields[i + 2] ?? '');
+      if (!filePath) i += 2;
+      if (effectivePath && isBloatExempt(effectivePath)) continue;
       linesAdded += Number.parseInt(added ?? '0', 10) || 0;
       linesDeleted += Number.parseInt(deleted ?? '0', 10) || 0;
     }
-    // Untracked files count toward the bloat cap too.
-    for (const file of untracked.stdout.split('\n').filter(Boolean)) {
-      if (isBloatExempt(file.trim())) continue;
-      try {
-        linesAdded += (await readFile(join(root, file), 'utf8')).split('\n').length;
-      } catch {
-        // ignore
-      }
-    }
-    return { files, status, diff, linesAdded, linesDeleted };
+    // Untracked files count toward the bloat cap too (counted above).
+    linesAdded += untrackedLines;
+    return { files, status, renames, diff, linesAdded, linesDeleted };
   }
 
   // -- Stage 0 --------------------------------------------------------------
@@ -699,6 +921,7 @@ export class VerificationPipeline {
     const diagnostics: string[] = [];
 
     // Baseline assertion count from the HEAD versions of the changed test files.
+    // Renamed test files keep their HEAD content under the old path.
     let baselineAssertionCount: number | undefined;
     const headContents = new Map<string, string>();
     const testFiles = diff.files.filter(isAnyTestFile);
@@ -706,7 +929,8 @@ export class VerificationPipeline {
       let baseline = 0;
       let sawHeadVersion = false;
       for (const file of testFiles) {
-        const head = await git(root, ['show', `HEAD:${file}`], { allowFailure: true });
+        const headPath = diff.renames.get(file) ?? file;
+        const head = await git(root, ['show', `HEAD:${headPath}`], { allowFailure: true });
         if (head.exitCode === 0) {
           sawHeadVersion = true;
           baseline += analyzeSourceText(head.stdout, file).assertionCount;
@@ -739,6 +963,7 @@ export class VerificationPipeline {
         }
       },
       readHeadFile: (relPath) => headContents.get(relPath),
+      planFiles: options.planFiles,
     });
     diagnostics.push(...hygiene.violations);
     return {
@@ -862,7 +1087,7 @@ export class VerificationPipeline {
     task: VerificationTask,
     options: VerificationOptions,
     priorLint?: { lintErrors?: number; lintWarnings?: number },
-  ): Promise<StageResult & { health?: RepoHealthVector }> {
+  ): Promise<StageResult & { health?: RepoHealthVector; failedTestIds?: string[] }> {
     const started = Date.now();
     const root = resolve(worktreePath);
     const diagnostics: string[] = [];
@@ -892,30 +1117,42 @@ export class VerificationPipeline {
     }
 
     // Full suite with coverage; JSON report to a temp file for counts.
+    // Pin to the fast projects when the repo defines vitest projects: a bare
+    // `vitest run` would drag e2e and autonomous soak suites into every
+    // verification. A stale coverage summary from an earlier run must not be
+    // read as this run's result, so delete it before the suite starts.
+    await rm(join(root, 'coverage', 'coverage-summary.json'), { force: true }).catch(
+      () => undefined,
+    );
     const tmpDir = await mkdtemp(join(tmpdir(), 'omnexx-verify-'));
     const reportPath = join(tmpDir, 'vitest.json');
-    const suite = await this.runCommand(
-      'npx',
-      [
-        'vitest',
-        'run',
-        '--coverage',
-        '--coverage.reporter=json-summary',
-        '--reporter=json',
-        `--outputFile=${reportPath}`,
-      ],
-      { cwd: root, timeoutMs },
-    );
-
+    let suite: RunCommandResult;
     let report: VitestReport = {};
     try {
-      report = JSON.parse(await readFile(reportPath, 'utf8')) as VitestReport;
-    } catch {
-      const errDetail = (suite.stderr || suite.stdout).trim();
-      const snippet = errDetail ? `: ${errDetail.slice(-500)}` : '';
-      diagnostics.push(
-        `vitest JSON report missing/unparsable — full suite result unknown${snippet}`,
+      suite = await this.runCommand(
+        'npx',
+        [
+          'vitest',
+          'run',
+          ...detectVitestProjectArgs(root),
+          '--coverage',
+          '--coverage.reporter=json-summary',
+          '--reporter=json',
+          `--outputFile=${reportPath}`,
+        ],
+        { cwd: root, timeoutMs },
       );
+      try {
+        report = JSON.parse(await readFile(reportPath, 'utf8')) as VitestReport;
+      } catch {
+        const errDetail = (suite.stderr || suite.stdout).trim();
+        const snippet = errDetail ? `: ${errDetail.slice(-500)}` : '';
+        diagnostics.push(
+          `vitest JSON report missing/unparsable — full suite result unknown${snippet}`,
+        );
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
     const failedIds: string[] = [];
     for (const fileResult of report.testResults ?? []) {
@@ -1041,6 +1278,7 @@ export class VerificationPipeline {
         `, line ${lineCoveragePct}%, branch ${branchCoveragePct}%`,
       diagnostics,
       health,
+      failedTestIds: blockingFailures,
     };
   }
 
@@ -1052,16 +1290,33 @@ export class VerificationPipeline {
    * restore the patch and confirm they pass. Proves the test isn't
    * tautological. File-level backup/restore (no `git stash`, so staged state
    * and untracked files are untouched).
+   *
+   * Restore discipline (critical): every backed-up file is restored
+   * unconditionally (copy-over, hash-verified) on EVERY exit path — pass,
+   * fail, timeout, throw — before the stage returns. The backup directory is
+   * deleted only after the restore verifies; if restore fails, the backup
+   * is kept and the stage fails loudly. A previous version restored only
+   * missing files in `finally`, so a tautology failure left the src files
+   * reverted to HEAD, destroyed the implementation, and let the repair
+   * loop ship a gamed test-only fix.
    */
-  async runStage3(worktreePath: string, diff: WorktreeDiff): Promise<StageResult> {
+  async runStage3(
+    worktreePath: string,
+    diff: WorktreeDiff,
+    options: VerificationOptions = {},
+  ): Promise<StageResult> {
     const started = Date.now();
     const root = resolve(worktreePath);
     const diagnostics: string[] = [];
+    const timeoutMs = options.timeouts?.revertProofMs ?? 300_000;
 
     const srcFiles = diff.files.filter(
       (f) => (f.startsWith('src/') || f.startsWith('test/')) && !isAnyTestFile(f),
     );
-    const testFiles = diff.files.filter(isAnyTestFile);
+    // Runnable test files only: snapshots are artifacts, not tests to execute.
+    const testFiles = diff.files.filter(
+      (f) => isAnyTestFile(f) && !isSnapshotFile(f) && existsSync(join(root, f)),
+    );
     if (!testFiles.length) {
       return {
         stage: 3,
@@ -1082,7 +1337,8 @@ export class VerificationPipeline {
       const rewritten: string[] = [];
       for (const file of testFiles) {
         if (diff.status.get(file) === 'A') continue; // new test file: pure addition
-        const head = await git(root, ['show', `HEAD:${file}`], { allowFailure: true });
+        const headPath = diff.renames.get(file) ?? file;
+        const head = await git(root, ['show', `HEAD:${headPath}`], { allowFailure: true });
         if (head.exitCode !== 0) continue;
         let current: string;
         try {
@@ -1118,18 +1374,73 @@ export class VerificationPipeline {
     }
 
     const backupDir = await mkdtemp(join(tmpdir(), 'omnexx-revert-proof-'));
+    const backedUp: { file: string; hash: string }[] = [];
+    let restoreError: string | undefined;
+
+    // Restore EVERY backed-up file unconditionally (copy over whatever the
+    // revert left), verify by hash, and re-apply deletions/renames the diff
+    // made. Idempotent: safe to call twice (patched-run restore + finally).
+    const restoreAll = async (): Promise<boolean> => {
+      let ok = true;
+      for (const { file, hash } of backedUp) {
+        const backup = join(backupDir, file);
+        const dest = join(root, file);
+        try {
+          await mkdir(dirname(dest), { recursive: true });
+          await copyFile(backup, dest);
+          const now = createHash('sha256').update(await readFile(dest)).digest('hex');
+          if (now !== hash) {
+            ok = false;
+            restoreError = `restore verification failed for ${file} (hash mismatch)`;
+          }
+        } catch (err) {
+          ok = false;
+          restoreError = `failed to restore ${file}: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+      // Files the diff deleted: the revert recreated them from HEAD; the
+      // original state had them absent.
+      for (const file of srcFiles) {
+        if (diff.status.get(file) === 'D') {
+          await rm(join(root, file), { force: true }).catch(() => undefined);
+        }
+        // Renamed files: the revert recreated the old path; remove it again.
+        const oldPath = diff.renames.get(file);
+        if (oldPath) await rm(join(root, oldPath), { force: true }).catch(() => undefined);
+      }
+      return ok;
+    };
+
+    const stageResult = (status: 'pass' | 'fail', details: string): StageResult => ({
+      stage: 3,
+      name: 'Revert-Test Proof',
+      status,
+      durationMs: Date.now() - started,
+      details,
+      diagnostics,
+    });
+
+    let result: StageResult | undefined;
     try {
-      // Back up current src files, then revert them to HEAD (delete added ones).
+      // Back up current src files (hash-recorded), then revert them to HEAD:
+      // added files are deleted, renames revert to the old path, everything
+      // else checks out its HEAD version.
       for (const file of srcFiles) {
         const abs = join(root, file);
         if (!existsSync(abs)) continue;
         const backup = join(backupDir, file);
         await mkdir(dirname(backup), { recursive: true });
         await copyFile(abs, backup);
+        const hash = createHash('sha256').update(await readFile(backup)).digest('hex');
+        backedUp.push({ file, hash });
       }
       for (const file of srcFiles) {
+        const oldPath = diff.renames.get(file);
         if (diff.status.get(file) === 'A') {
           await rm(join(root, file), { force: true });
+        } else if (oldPath) {
+          await rm(join(root, file), { force: true });
+          await git(root, ['checkout', 'HEAD', '--', oldPath], { allowFailure: true });
         } else {
           await git(root, ['checkout', 'HEAD', '--', file], { allowFailure: true });
         }
@@ -1137,61 +1448,69 @@ export class VerificationPipeline {
 
       const unpatched = await this.runCommand('npx', ['vitest', 'run', ...testFiles], {
         cwd: root,
-        timeoutMs: 300_000,
+        timeoutMs,
       });
-      if (unpatched.exitCode === 0) {
+      if (unpatched.timedOut) {
+        // A timeout is not proof the tests fail without the patch.
+        diagnostics.push(
+          'revert-test proof INCONCLUSIVE: the unpatched run timed out — a timeout does not prove the tests fail without the src patch',
+        );
+        result = stageResult('fail', 'unpatched run timed out (inconclusive)');
+      } else if (unpatched.exitCode === 0) {
         diagnostics.push(
           `revert-test proof FAILED: new/modified tests pass on unpatched src — they are tautological (${testFiles.join(', ')})`,
         );
-        return {
-          stage: 3,
-          name: 'Revert-Test Proof',
-          status: 'fail',
-          durationMs: Date.now() - started,
-          details: 'tests pass without the src patch',
-          diagnostics,
-        };
-      }
-
-      // Restore the patch and confirm the tests pass with it.
-      for (const file of srcFiles) {
-        const backup = join(backupDir, file);
-        if (!existsSync(backup)) continue;
-        await copyFile(backup, join(root, file));
-      }
-      const patched = await this.runCommand('npx', ['vitest', 'run', ...testFiles], {
-        cwd: root,
-        timeoutMs: 300_000,
-      });
-      if (patched.exitCode !== 0) {
-        diagnostics.push(`tests fail even with the src patch applied (exit ${patched.exitCode})`);
-        return {
-          stage: 3,
-          name: 'Revert-Test Proof',
-          status: 'fail',
-          durationMs: Date.now() - started,
-          details: 'tests fail with patch applied',
-          diagnostics,
-        };
-      }
-      return {
-        stage: 3,
-        name: 'Revert-Test Proof',
-        status: 'pass',
-        durationMs: Date.now() - started,
-        details: `tests fail on unpatched src and pass with the patch (${testFiles.length} file(s))`,
-        diagnostics,
-      };
-    } finally {
-      // Never leave the worktree reverted, even when the proof itself errors.
-      for (const file of srcFiles) {
-        const backup = join(backupDir, file);
-        if (existsSync(backup) && !existsSync(join(root, file))) {
-          await copyFile(backup, join(root, file)).catch(() => undefined);
+        result = stageResult('fail', 'tests pass without the src patch');
+      } else {
+        // Restore the patch and confirm the tests pass with it.
+        const restored = await restoreAll();
+        if (!restored) {
+          diagnostics.push(
+            `revert-test proof FAILED: could not restore src files after the revert (${restoreError ?? 'unknown error'}); backup kept at ${backupDir}`,
+          );
+          result = stageResult('fail', 'src restore failed after revert');
+        } else {
+          const patched = await this.runCommand('npx', ['vitest', 'run', ...testFiles], {
+            cwd: root,
+            timeoutMs,
+          });
+          if (patched.timedOut) {
+            diagnostics.push(
+              'revert-test proof INCONCLUSIVE: the patched run timed out — cannot confirm the tests pass with the patch',
+            );
+            result = stageResult('fail', 'patched run timed out (inconclusive)');
+          } else if (patched.exitCode !== 0) {
+            diagnostics.push(
+              `tests fail even with the src patch applied (exit ${patched.exitCode})`,
+            );
+            result = stageResult('fail', 'tests fail with patch applied');
+          } else {
+            result = stageResult(
+              'pass',
+              `tests fail on unpatched src and pass with the patch (${testFiles.length} file(s))`,
+            );
+          }
         }
       }
-      await rm(backupDir, { recursive: true, force: true });
+    } catch (err) {
+      diagnostics.push(
+        `revert-test proof errored: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      result = stageResult('fail', 'revert-test proof errored');
+    } finally {
+      // Never leave the worktree reverted, on any path. The backup is
+      // deleted only after the restore verifies.
+      const restored = await restoreAll();
+      if (restored) {
+        await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+      } else {
+        diagnostics.push(
+          `CRITICAL: src restore after revert-test proof failed (${restoreError ?? 'unknown error'}); original files preserved at ${backupDir} for manual recovery`,
+        );
+        result = stageResult('fail', 'src restore failed after revert');
+      }
     }
+    return result ?? stageResult('fail', 'revert-test proof did not complete');
   }
 
   // -- Stage 4 --------------------------------------------------------------
@@ -1223,11 +1542,27 @@ export class VerificationPipeline {
       }
     }
     const clipped = clipDiff(diff.diff, 30_000);
-    const raw = await options.criticFn({
-      task,
-      rules,
-      diff: clipped,
-    });
+    let raw: unknown;
+    try {
+      raw = await options.criticFn({
+        task,
+        rules,
+        diff: clipped,
+      });
+    } catch (err) {
+      // A critic that errors (provider down, timeout, malformed transport)
+      // fails closed: the stage fails, it never silently passes.
+      return {
+        stage: 4,
+        name: 'Adversarial Critic',
+        status: 'fail',
+        durationMs: Date.now() - started,
+        details: 'critic call failed — stage fails closed',
+        diagnostics: [
+          `critic call failed: ${err instanceof Error ? err.message : String(err)} — treat as REJECT`,
+        ],
+      };
+    }
     const grade = gradeCritic(raw);
     if (!grade) {
       return {
@@ -1256,4 +1591,24 @@ export class VerificationPipeline {
 /** Deterministic fingerprint of a diff, for tombstones / oscillation history. */
 export function diffFingerprint(diff: string): string {
   return createHash('sha256').update(diff).digest('hex');
+}
+
+/**
+ * Human-readable verification receipt for PR bodies: one line per stage
+ * (name, status, duration, details) plus the measured health vector, so a
+ * reviewer sees exactly what was proven without opening the daemon log.
+ */
+export function formatVerificationReceipt(result: VerificationResult): string {
+  const lines: string[] = [`verification: ${result.outcome} (repair round ${result.repairRound})`];
+  for (const s of result.stages) {
+    lines.push(`- Stage ${s.stage} ${s.name}: ${s.status} (${s.durationMs}ms) — ${s.details}`);
+  }
+  if (result.health) {
+    const h = result.health;
+    lines.push(
+      `- Health: tsc errors ${h.tscErrorCount}, lint errors ${h.lintErrorCount}, lint warnings ${h.lintWarningCount}, passing tests ${h.passingTestCount}, assertions ${h.totalAssertionCount}, line coverage ${h.lineCoveragePct}%, branch coverage ${h.branchCoveragePct}%, max complexity ${h.maxCyclomaticComplexity}, suite ${h.testSuiteDurationMs}ms`,
+    );
+  }
+  lines.push(`- Verified diff fingerprint: ${result.verifiedDiffFingerprint.slice(0, 16)}…`);
+  return lines.join('\n');
 }
