@@ -28,7 +28,7 @@ export const SKIP_DIRS = new Set([
 const schema = z.strictObject({
   pattern: z
     .string()
-    .describe('Regex (ripgrep); empty lists files'),
+    .describe('Regex; empty lists files'),
   glob: z.string().optional().describe('Glob, e.g. "src/**/*.ts"'),
   path: z.string().optional().describe('Directory to search'),
 });
@@ -246,7 +246,7 @@ let searchExecutions = 0;
 
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep), grouped by file; many files → counts. Scope with path/glob.`,
+  description: `Regex search (ripgrep), grouped by file; many files → counts. Scope via path/glob.`,
   schema,
   readOnly: true,
   concurrent: true,

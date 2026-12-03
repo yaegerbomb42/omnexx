@@ -36,12 +36,12 @@ const schema = z.strictObject({
     .min(1)
     .max(MAX_BATCH)
     .optional()
-    .describe(`Several names, one call (max ${String(MAX_BATCH)})`),
+    .describe(`Names in one call (max ${String(MAX_BATCH)})`),
   path: z.string().optional().describe('Disambiguates same-name definitions'),
   depth: z
     .union([z.literal(0), z.literal(1), z.literal(2)])
     .optional()
-    .describe('1: caller/callee signatures; 2: callee bodies + call sites'),
+    .describe('1: signatures; 2: callee bodies + call sites'),
 });
 
 const refLine = (r: SymbolRef): string => `  ${r.file}:${String(r.line)}  ${r.text}`;
@@ -303,7 +303,7 @@ export async function lookupSymbol(
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
   description:
-    'Read a symbol by name: definition, line numbers, signature types; depth 2 packs callee bodies + call sites.',
+    'Read a symbol by name: definition, line numbers, signature types; depth 2: callee bodies + call sites.',
   schema,
   readOnly: true,
   concurrent: true,

@@ -45,8 +45,9 @@ describe('search replay', () => {
     expect(third.content).toBe(second.content);
     // Three identical searches, one execution: 2 of 3 rg runs avoided.
     expect(_internal.executions()).toBe(1);
-    // The replay pays a stat walk, not a content scan.
-    expect(t2 - t1).toBeLessThan(t1 - t0);
+    // The replay pays a stat walk, not a content scan. Wall-clock ratios flake under
+    // parallel load, so allow slack; the execution count above is the hard invariant.
+    expect(t2 - t1).toBeLessThan((t1 - t0) * 1.5 + 10);
   });
 
   it('an edit busts the replay and the fresh result reflects it, staged or not', async () => {

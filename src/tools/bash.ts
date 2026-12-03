@@ -213,7 +213,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Shell command in a persistent named session ('main'/'test'/'repl'); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo, outside paths need the person's OK.",
+    "Shell command in a persistent named session ('main'/'test'/'repl'); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo need the person's OK.",
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -390,14 +390,14 @@ const readLogSchema = z.strictObject({
     .describe('Log id from a bash result'),
   start: z.number().int().positive().optional(),
   end: z.number().int().positive().optional(),
-  match: z.string().min(1).optional().describe('Regex; matching lines only'),
+  match: z.string().min(1).optional().describe('Regex filter'),
   context: z
     .number()
     .int()
     .min(0)
     .max(10)
     .optional()
-    .describe('Context lines per match (2)'),
+    .describe('Context lines (2)'),
 });
 
 /** Matches one read_log call shows; the rest are counted, recoverable by narrowing. */
@@ -473,7 +473,7 @@ function renderLogMatches(
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
   description:
-    'Page a command/gate log (400 lines); match returns only matching lines.',
+    'Page a command/gate log (400 lines); match filters lines.',
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,
