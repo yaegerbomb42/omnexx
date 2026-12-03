@@ -27,6 +27,7 @@ import {
   canHedgePair,
   completeWithHedge,
   DEFAULT_HEDGE_DELAY_MS,
+  WARM_HEDGE_DELAY_MS,
 } from '../providers/hedge.js';
 import { isQuotaError } from '../providers/sticky.js';
 import { ProviderError } from '../errors.js';
@@ -630,6 +631,7 @@ export async function runAgentLoop(
   let cacheMisses = 0;
   let cycleTokens = 0;
   let consecutiveStalls = 0;
+  let lastWarmRef: string | undefined;
   const loopStartedAt = deps.clock.now();
   // Counterfactual negative-constraint cache: exact failing read/edit calls never re-run until a mutation succeeds.
   const failedDeterministicCalls = new Map<string, string>();
@@ -986,26 +988,45 @@ export async function runAgentLoop(
               turnModels = deps.hamiltonian.plannerModels;
             }
           }
-          const order = callOrder(turnModels, deps.strategy);
+          const rawOrder = callOrder(turnModels, deps.strategy);
           // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
           // failure) are skipped while another model can take the call; when none can, they are
           // tried anyway: one real retry beats sitting out the window with nothing to call (each
           // cost minutes a run). Hard blocks (a spending cap) always hold.
-          const blockOf = (m: (typeof order)[number]): string | undefined =>
+          const blockOf = (m: (typeof rawOrder)[number]): string | undefined =>
             deps.providerBlocked?.(m.provider);
           const cooling = (b: string | undefined): boolean =>
             b?.startsWith('cooling down') === true;
-          const benched = (m: (typeof order)[number]): boolean =>
+          const benched = (m: (typeof rawOrder)[number]): boolean =>
             skipsOutModels(deps.strategy) &&
             deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
-          const soft = (m: (typeof order)[number]): boolean => benched(m) || cooling(blockOf(m));
-          const hard = (m: (typeof order)[number]): boolean => {
+          const soft = (m: (typeof rawOrder)[number]): boolean => benched(m) || cooling(blockOf(m));
+          const hard = (m: (typeof rawOrder)[number]): boolean => {
             const b = blockOf(m);
             return b !== undefined && !cooling(b);
           };
-          const anyFree = order.some((m) => !soft(m) && !hard(m));
-          const hedgeMs =
-            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+          const anyFree = rawOrder.some((m) => !soft(m) && !hard(m));
+          // Float the warm KV-cached winner to index 0 within the selected tier until it fails or escalates.
+          const warmMatch = lastWarmRef
+            ? rawOrder.find(
+                (m) => `${m.provider}:${m.id}` === lastWarmRef && !hard(m) && !(anyFree && soft(m)),
+              )
+            : undefined;
+          const order = warmMatch
+            ? [warmMatch, ...rawOrder.filter((m) => m !== warmMatch)]
+            : rawOrder;
+          const warmPrimary = Boolean(
+            lastWarmRef &&
+              order[0] &&
+              `${order[0].provider}:${order[0].id}` === lastWarmRef &&
+              lastPreviousPrompt >= 3_000,
+          );
+          const baseHedgeMs =
+            deps.hedgeDelayMs ??
+            (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+          const hedgeMs = warmPrimary
+            ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
+            : baseHedgeMs;
           let hedgedThisAttempt = false;
           const hedgedTried = new Set<(typeof order)[number]>();
           for (let orderIdx = 0; orderIdx < order.length; orderIdx++) {
@@ -1090,9 +1111,9 @@ export async function runAgentLoop(
                 fraction: checked.tb.warning.fraction,
                 cycle: deps.cycle?.(),
               });
-            const backupEntry =
+            const eligibleBackups =
               !deps.onDelta && !hedgedThisAttempt && hedgeMs > 0
-                ? order.slice(orderIdx + 1).find((cand) => {
+                ? order.slice(orderIdx + 1).filter((cand) => {
                     if (hard(cand) || (anyFree && soft(cand)) || !canHedgePair(m, cand, hedgeMs)) {
                       return false;
                     }
@@ -1100,12 +1121,32 @@ export async function runAgentLoop(
                     const bChk = checkBudget(cand, bReq);
                     return bChk.pf.ok && (!bChk.tb || bChk.tb.allowed);
                   })
-                : undefined;
+                : [];
+            // Prefer hedging onto a distinct provider before adding duplicate concurrency to the primary endpoint.
+            const backupEntry =
+              eligibleBackups.find((cand) => cand.provider !== m.provider) ?? eligibleBackups[0];
             triedAny = true;
             attempted = { provider: m.provider, id: m.id };
             const ref = `${m.provider}:${m.id}`;
             const sentAt = deps.clock.now();
             deps.onRequest?.({ model: ref, inputTokens: estimate });
+            const coolFailedCandidate = (cand: (typeof order)[number], err: unknown): void => {
+              if (!shouldFailover(err)) return;
+              if (deps.markExhausted && isQuotaError(err))
+                deps.markExhausted(`${cand.provider}:${cand.id}`);
+              else if (!err.contentFilter)
+                deps.coolProvider?.(cand.provider, err.retryable ? 60_000 : 30 * 60_000);
+              if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
+                deps.markRateLimited?.(`${cand.provider}:${cand.id}`, RATE_LIMITED_FOR_MS);
+              deps.events.emit('provider.failover', {
+                provider: cand.provider,
+                model: cand.id,
+                error: err.message,
+                status: err.status,
+                purpose: deps.purpose ?? 'main',
+                estimatedInputTokens: lastEstimate,
+              });
+            };
             try {
               if (backupEntry) {
                 hedgedThisAttempt = true;
@@ -1116,6 +1157,9 @@ export async function runAgentLoop(
                   delayMs: hedgeMs,
                   ...(deps.signal ? { signal: deps.signal } : {}),
                   canFailover: shouldFailover,
+                  onAttemptError: (cand, err) => {
+                    coolFailedCandidate(cand, err);
+                  },
                   now: () => deps.clock.now(),
                   run: async (cand, sig) => {
                     const cReq = cand === m ? req : buildReq(cand);
@@ -1341,6 +1385,7 @@ export async function runAgentLoop(
     }
     const model = chosen ?? deps.models[0];
     if (!model) throw new ProviderError('empty model chain', { retryable: false });
+    lastWarmRef = `${model.provider}:${model.id}`;
     turns++;
     deps.toolCtx.turn = turns;
     const cost = costUsd(res.usage, model.price);
@@ -1759,7 +1804,16 @@ export async function runAgentLoop(
     for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
     if (calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true)) changedSomething = true;
     const lone = calls.length === 1 ? calls[0] : undefined;
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name)) {
+    const isBatchedCall = (c: (typeof calls)[number]): boolean => {
+      if (typeof c.input !== 'object' || c.input === null) return false;
+      const inp = c.input as Record<string, unknown>;
+      if (c.name === 'read' && Array.isArray(inp.files) && inp.files.length > 1) return true;
+      if (c.name === 'outline' && Array.isArray(inp.paths) && inp.paths.length > 1) return true;
+      if (c.name === 'search' && typeof inp.pattern === 'string' && /[^\\]\|/.test(inp.pattern))
+        return true;
+      return false;
+    };
+    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });
@@ -1795,11 +1849,29 @@ export async function runAgentLoop(
       if (rolled.rolledBack) continue;
     }
 
-    const anyTurnToolError = results.some((b) => b.type === 'tool_result' && b.isError === true);
+    const isCleanEmptySearchError = (idx: number): boolean => {
+      const b = results[idx];
+      const call = calls[idx];
+      if (b?.type !== 'tool_result' || !b.isError || call?.name !== 'bash') return false;
+      const cmd =
+        typeof call.input === 'object' && call.input !== null
+          ? (call.input as { command?: unknown }).command
+          : undefined;
+      if (typeof cmd !== 'string' || !/^\s*(?:grep|rg)\b/.test(cmd)) return false;
+      const nonHeaderLines = b.content
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('[exit 1'));
+      return /^\[exit 1\b/.test(b.content) && nonHeaderLines.length === 0;
+    };
+    const anyTurnToolError = results.some(
+      (b, idx) => b.type === 'tool_result' && b.isError === true && !isCleanEmptySearchError(idx),
+    );
     const anyTurnMutated = calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true);
-    if (anyTurnToolError || !anyTurnMutated) {
+    // Clean Turn-1 read-only orientation is expected, not a stall; only Turn 2+ without edits or any tool error stalls.
+    if (anyTurnToolError || (!anyTurnMutated && turns > 1)) {
       consecutiveStalls += 1;
-    } else {
+    } else if (anyTurnMutated) {
       consecutiveStalls = 0;
     }
 

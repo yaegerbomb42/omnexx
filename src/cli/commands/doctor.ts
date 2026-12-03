@@ -5,10 +5,12 @@ import pc from 'picocolors';
 import { findAnthropicKey, maskKey } from '../../auth/keys.js';
 import type { OmnexxConfig } from '../../config/schema.js';
 import { readEvents } from '../../core/events.js';
+import { listRunIds } from '../../core/run-store.js';
 import { resolvePaths, runDir, type OmnexxPaths } from '../../core/paths.js';
 import { UsageError } from '../../errors.js';
 import { diagnoseRun, findingsJson, formatFindings } from '../../telemetry/run-diagnosis.js';
 import { println, type CliIO } from '../io.js';
+import { knownRunsHint } from './control.js';
 
 /** Is `version` (e.g. "v24.1.0") at or above the dotted minimum `min`? Unparseable → false. */
 export function versionAtLeast(version: string, min: readonly number[]): boolean {
@@ -218,7 +220,11 @@ export async function loadRunEvents(spec: string, paths: OmnexxPaths) {
     return readEvents(file);
   }
   const file = await existingEventsFile(join(runDir(paths, trimmed), 'events.jsonl'));
-  if (!file) throw new UsageError(`no events for run ${trimmed}`, '`omnexx runs` lists them');
+  if (!file)
+    throw new UsageError(
+      `no events for run ${trimmed}`,
+      knownRunsHint(await listRunIds(paths)),
+    );
   return readEvents(file);
 }
 

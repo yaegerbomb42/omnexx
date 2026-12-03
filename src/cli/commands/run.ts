@@ -25,8 +25,10 @@ import {
   resolveTrajectory,
   TRAJECTORY_FILE,
   trajectoryEnv,
+  withResolvedTrajectory,
   type TrajectoryChoice,
 } from './run-trajectory.js';
+import { describeTrajectory, resolveTrajectorySettings } from '../../config/trajectory.js';
 import { resolveRunDeps } from '../run-deps.js';
 import { EXIT } from '../exit-codes.js';
 import { bootstrapEmptyProject, isEmptyProject, projectFolderFor } from '../bootstrap.js';
@@ -214,8 +216,15 @@ export async function runPlanOnly(
   goal: string,
   flags: FullRunFlags,
 ): Promise<number> {
-  const io = withTrajectory(callerIo, resolveTrajectory({ ...flags }));
-  const { paths, clock, deps } = await resolveRunDeps(io, io.cwd, flagsToConfig(flags));
+  const overrides = flagsToConfig(flags);
+  // flag > OMNEXX_TRAJECTORY_* env > [trajectory] table: the planner sees the same toggles a run would.
+  const { io } = await withResolvedTrajectory(
+    callerIo,
+    callerIo.cwd,
+    resolveTrajectory({ ...flags }),
+    overrides,
+  );
+  const { paths, clock, deps } = await resolveRunDeps(io, io.cwd, overrides);
   const store = await createRun({
     paths,
     cwd: io.cwd,
@@ -270,7 +279,7 @@ export async function runCommand(
 ): Promise<number> {
   const folder = await projectFolderFor(callerIo.cwd, goal);
   const trajectory = resolveTrajectory({ ...flags });
-  const io: CliIO = { ...withTrajectory(callerIo, trajectory), cwd: folder.dir };
+  let io: CliIO = { ...withTrajectory(callerIo, trajectory), cwd: folder.dir };
   if (folder.created)
     println(io.stderr, `started from ${callerIo.cwd}: working in a new folder, ${folder.dir}`);
   const overrides = flagsToConfig(flags);
@@ -288,6 +297,15 @@ export async function runCommand(
       'not a git repository: started one (git init, a .gitignore, a first commit) so every change can be undone',
     );
   const { config, paths, clock } = await resolveRunDeps(io, io.cwd, overrides);
+  // flag > OMNEXX_TRAJECTORY_* env > [trajectory] table > default; only explicit values pin the router.
+  const resolvedTrajectory = resolveTrajectorySettings({
+    flags: trajectory,
+    env: callerIo.env,
+    file: config.trajectory,
+  });
+  io = { ...io, env: { ...io.env, ...trajectoryEnv(resolvedTrajectory.explicit) } };
+  const trajectoryLine = describeTrajectory(resolvedTrajectory);
+  if (trajectoryLine) println(io.stderr, `trajectory: ${trajectoryLine}`);
   const writing = resolveWriting(config, goal);
   if (!config.gates.length)
     println(
