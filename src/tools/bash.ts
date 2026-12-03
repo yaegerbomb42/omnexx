@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { z } from 'zod';
 import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
@@ -82,16 +82,16 @@ export function splitHeredoc(command: string): { command: string; stdin: string 
 const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
-  command: z.string().min(1).describe('Shell command, run in a persistent named session'),
-  timeout: z.string().optional().describe('Default 2m, max 10m; a bare number is ms'),
+  command: z.string().min(1).describe('Shell command'),
+  timeout: z.string().optional().describe('Default 2m, max 10m; bare number = ms'),
   session: z
     .enum(SESSION_NAMES)
     .optional()
-    .describe('Named persistent shell session ("main" default, "test", or "repl")'),
+    .describe('Named session ("main" default, "test", "repl")'),
   reset_session: z
     .boolean()
     .optional()
-    .describe('Reset the persistent session back to a clean repo root shell before running'),
+    .describe('Reset session to a clean repo-root shell first'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;
@@ -211,7 +211,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Run a shell command in a persistent named session ('main', 'test', 'repl') that preserves cwd, virtualenvs, and exported variables across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo and outside paths need the person's OK; unattended runs refuse them.",
+    "Shell command in a persistent named session ('main'/'test'/'repl'); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo, outside paths need the person's OK.",
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -272,8 +272,16 @@ export const bashTool: Tool<typeof schema> = {
       }
     }
 
+    // An attached sandbox session wins over the host executor: attaching one
+    // is how a run (the daemon always does) opts into sandboxed execution,
+    // and the always-present `ctx.exec` must not shadow it. The interactive
+    // path sets no session unless a sandbox runtime is configured, so host
+    // execution there is unchanged. A configured-but-unavailable runtime
+    // throws out of `execute` (fail closed) and propagates — never a silent
+    // downgrade to the host.
+    const logPath = join(ctx.store.logsDir, `${id}.log`);
     let executor = ctx.exec;
-    if (!executor && ctx.sandbox) {
+    if (ctx.sandbox) {
       const sandbox = ctx.sandbox;
       executor = async (cmd, opts) => {
         const start = Date.now();
@@ -282,13 +290,31 @@ export const bashTool: Tool<typeof schema> = {
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          allowNetwork: ctx.policy.allowNetwork,
+          // Live child tracking: forward the sandbox child's process group
+          // to the daemon watchdog at spawn time (and clear it at exit), so
+          // a hung command is group-killable while it runs — not after the
+          // turn. Wired here rather than through ExecOptions, which carries
+          // no spawn hooks.
+          ...(ctx.onChildSpawn ? { onSpawn: ctx.onChildSpawn } : {}),
+          ...(ctx.onChildExit ? { onExit: ctx.onChildExit } : {}),
         });
-        const output = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const raw = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const output = opts.redact ? opts.redact(raw) : raw;
+        // Mirror runShell: the full (redacted) output lands in the command
+        // log so read_log works the same on the sandbox path.
+        if (opts.logPath) {
+          await mkdir(dirname(opts.logPath), { recursive: true }).catch(() => undefined);
+          await writeFile(opts.logPath, output, { mode: 0o600 }).catch(() => undefined);
+        }
         return {
           exitCode: res.exitCode,
           output,
           durationMs: res.durationMs || Date.now() - start,
           timedOut: res.timedOut,
+          ...(res.aborted ? { aborted: true } : {}),
           cwd: opts.cwd,
         };
       };
@@ -299,7 +325,7 @@ export const bashTool: Tool<typeof schema> = {
       cwd: ctx.jail.root,
       env: execEnv,
       timeoutMs,
-      logPath: join(ctx.store.logsDir, `${id}.log`),
+      logPath,
       redact: (s) => ctx.redactor.text(s),
       session: sessionName,
       ...(input.reset_session ? { resetSession: true } : {}),
@@ -330,7 +356,7 @@ const readLogSchema = z.strictObject({
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
   description:
-    'Page through the full output of an earlier command or gate run, 400 lines at a time.',
+    "Page an earlier command's full output, 400 lines at a time.",
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,

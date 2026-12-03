@@ -6,7 +6,14 @@ import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
-import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import {
+  guardPreWriteDiagnostics,
+  preWriteSyntaxCheck,
+  renderAnchoredSnippet,
+  renderBlockingDiags,
+  renderGuardRejection,
+} from './post-edit.js';
+import type { Diag } from './ts-check.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -96,7 +103,46 @@ function ambiguous(
   };
 }
 
-/** Apply edits in order to an in-memory copy; nothing is written unless every edit applies and passes the <5ms AST gate. */
+/**
+ * Apply edits to in-memory text with the edit tools' match semantics (exact unique, else unique
+ * whitespace-insensitive). No I/O: the live path and the candidate tournament both validate the
+ * result (syntax, then pre-write diagnostics) before any byte reaches disk. `altText` is the
+ * verbatim-indent variant, present only when a fuzzy match re-indented.
+ */
+export function applyEditsToText(
+  path: string,
+  text: string,
+  edits: readonly z.infer<typeof editSchema>[],
+):
+  | { text: string; altText?: string; notes: string[]; focusLine: number; fuzzyCount: number }
+  | { error: string; miss?: true } {
+  let current = text;
+  let altText: string | undefined;
+  const notes: string[] = [];
+  let focusLine = 1;
+  let fuzzyCount = 0;
+  for (let i = 0; i < edits.length; i++) {
+    const e = edits[i] as z.infer<typeof editSchema>;
+    const r = applyOne(current, e, i + 1, path);
+    if ('error' in r) return { error: r.error, ...(r.miss ? { miss: true } : {}) };
+    if (i === 0) focusLine = r.focusLine;
+    current = r.text;
+    if (r.altText !== undefined) altText = r.altText;
+    if (r.note) {
+      notes.push(r.note);
+      fuzzyCount++;
+    }
+  }
+  return {
+    text: current,
+    ...(altText !== undefined ? { altText } : {}),
+    notes,
+    focusLine,
+    fuzzyCount,
+  };
+}
+
+/** Apply edits in order to an in-memory copy; nothing is written unless every edit applies, passes the <5ms AST gate, and introduces no new type errors in the file. */
 async function applyEdits(
   path: string,
   edits: readonly z.infer<typeof editSchema>[],
@@ -115,21 +161,13 @@ async function applyEdits(
     if (!check.ok) return fail(check.error ?? 'edit rejected by contract gate');
   }
   const before = text;
-  let altCandidate: string | null = null;
-  const notes: string[] = [];
-  let primaryFocusLine = 1;
-
-  for (const [i, e] of edits.entries()) {
-    const r = applyOne(text, e, i + 1, path);
-    if ('error' in r)
-      return r.miss ? { content: r.error, isError: true, miss: true } : fail(r.error);
-    if (i === 0) primaryFocusLine = r.focusLine;
-    if (r.altText !== undefined && edits.length === 1) {
-      altCandidate = r.altText;
-    }
-    text = r.text;
-    if (r.note) notes.push(r.note);
-  }
+  const applied = applyEditsToText(path, text, edits);
+  if ('error' in applied)
+    return applied.miss ? { content: applied.error, isError: true, miss: true } : fail(applied.error);
+  text = applied.text;
+  const notes = applied.notes;
+  const primaryFocusLine = applied.focusLine;
+  const altCandidate = edits.length === 1 ? (applied.altText ?? null) : null;
 
   let syntaxCheck = await preWriteSyntaxCheck(ctx, abs, text);
 
@@ -144,6 +182,12 @@ async function applyEdits(
   }
 
   if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+
+  // Pre-write diagnostic guard: a patch that introduces type errors in this file never reaches
+  // disk. The rejection carries the diagnostics and fix directions, so the model repairs the
+  // edit in the same turn instead of discovering the breakage at verify time.
+  const guard = await guardPreWriteDiagnostics(ctx, abs, before, text);
+  if (guard.blocking.length) return fail(renderGuardRejection(path, guard.blocking, text));
 
   await writeFile(abs, text);
   recordEdit(ctx, abs);
@@ -180,8 +224,11 @@ export interface TournamentWinner {
 
 /**
  * Evaluate multiple candidate patch sets in memory without mutating disk.
- * Filters out patch misses and <5ms AST syntax failures, scores survivors by net-new diagnostics
- * and fuzzy drift, and writes only the winning candidate atomically.
+ * Filters out patch misses, <5ms AST syntax failures, and candidates that introduce new type
+ * errors in the file (pre-write diagnostic guard); scores survivors by non-blocking diagnostics
+ * and fuzzy drift, and writes only the winning candidate. When nothing survives, the rejection
+ * carries every candidate's diagnostics plus a recovery hint from the closest one — disk is
+ * untouched either way until a winner is written.
  */
 export async function runCandidateTournament(
   path: string,
@@ -200,6 +247,16 @@ export async function runCandidateTournament(
       evaluated: 0,
     };
   }
+  if (ctx.contractGate) {
+    const check = ctx.contractGate.validateEdit(path);
+    if (!check.ok) {
+      return {
+        winnerId: 'none',
+        output: fail(check.error ?? 'edit rejected by contract gate'),
+        evaluated: 0,
+      };
+    }
+  }
 
   interface ScoredCandidate {
     id: string;
@@ -211,55 +268,74 @@ export async function runCandidateTournament(
     diffSize: number;
   }
 
+  interface RejectedCandidate {
+    id: string;
+    reason: string;
+    /** Present when the diagnostic guard rejected it: enables the recovery hint. */
+    blocking?: readonly Diag[];
+    text?: string;
+  }
+
   const survivors: ScoredCandidate[] = [];
-  const errors: string[] = [];
+  const rejected: RejectedCandidate[] = [];
 
   for (const cand of candidates) {
-    let current = before;
-    const notes: string[] = [];
-    let focusLine = 1;
-    let fuzzyCount = 0;
-    let failed = false;
+    const applied = applyEditsToText(path, before, cand.edits);
+    if ('error' in applied) {
+      rejected.push({ id: cand.id, reason: applied.error });
+      continue;
+    }
+    let current = applied.text;
+    const notes = [...applied.notes];
 
-    for (const [i, e] of cand.edits.entries()) {
-      const r = applyOne(current, e, i + 1, path);
-      if ('error' in r) {
-        errors.push(`[${cand.id}] ${r.error}`);
-        failed = true;
-        break;
-      }
-      if (i === 0) focusLine = r.focusLine;
-      current = r.text;
-      if (r.note) {
-        notes.push(r.note);
-        fuzzyCount++;
+    let syntax = await preWriteSyntaxCheck(ctx, abs, current);
+    if (!syntax.ok && applied.altText !== undefined && cand.edits.length === 1) {
+      const altCheck = await preWriteSyntaxCheck(ctx, abs, applied.altText);
+      if (altCheck.ok) {
+        current = applied.altText;
+        syntax = altCheck;
+        notes.push('selected verbatim-indent candidate via AST gate');
       }
     }
-    if (failed) continue;
-
-    const syntax = await preWriteSyntaxCheck(ctx, abs, current);
     if (!syntax.ok) {
-      errors.push(`[${cand.id}] ${syntax.error}`);
+      rejected.push({ id: cand.id, reason: syntax.error });
       continue;
     }
 
-    const diags = await diagnoseInMemory(ctx, abs, before, current);
+    const guard = await guardPreWriteDiagnostics(ctx, abs, before, current);
+    if (guard.blocking.length) {
+      rejected.push({
+        id: cand.id,
+        reason: renderBlockingDiags(guard.blocking),
+        blocking: guard.blocking,
+        text: current,
+      });
+      continue;
+    }
+
     survivors.push({
       id: cand.id,
       text: current,
       notes,
-      focusLine,
-      fuzzyCount,
-      newDiagCount: diags.length,
+      focusLine: applied.focusLine,
+      fuzzyCount: applied.fuzzyCount,
+      newDiagCount: guard.warnings.length,
       diffSize: Math.abs(current.length - before.length),
     });
   }
 
   if (survivors.length === 0) {
+    const closest = rejected
+      .filter((r) => r.blocking?.length)
+      .sort((a, b) => (a.blocking?.length ?? 0) - (b.blocking?.length ?? 0))[0];
+    const hint =
+      closest?.blocking && closest.text
+        ? `\n\nClosest candidate "${closest.id}" — fix this and re-issue:\n${renderGuardRejection(path, closest.blocking, closest.text)}`
+        : '';
     return {
       winnerId: 'none',
       output: fail(
-        `All ${candidates.length} edit candidates failed validation:\n${errors.join('\n---\n')}`,
+        `All ${candidates.length} edit candidates were rejected before writing; ${path} on disk is unchanged:\n${rejected.map((r) => `[${r.id}] ${r.reason}`).join('\n---\n')}${hint}`,
       ),
       evaluated: candidates.length,
     };
@@ -295,12 +371,22 @@ export async function runCandidateTournament(
   const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
   const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
+  const rejectedNote = rejected.length
+    ? `; rejected before writing: ${rejected
+        .map((r) => {
+          const first = r.blocking?.[0];
+          return first
+            ? `${r.id} (${first.code} line ${String(first.line)})`
+            : `${r.id} (${r.reason.split('\n')[0]?.slice(0, 60) ?? 'rejected'})`;
+        })
+        .join(', ')}`
+    : '';
 
   return {
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${echo}`,
+      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed syntax + type checks${how})${rejectedNote}${tail}\n\n${echo}`,
     ),
   };
 }
@@ -310,8 +396,15 @@ const strReplaceSchema = z.strictObject({
   old_str: z
     .string()
     .min(1)
-    .describe('Text to replace; must occur once (whitespace/indent drift is tolerated)'),
+    .describe('Text to replace; must occur once (indent drift tolerated)'),
   new_str: z.string(),
+  alternatives: z
+    .array(z.string())
+    .max(3)
+    .optional()
+    .describe(
+      'Alternative new_str values, tried after new_str; first passing syntax + type checks is written, type-error candidates never touch disk.',
+    ),
 });
 
 /** Names models use for an edit's old and new text, mapped to old_str / new_str. */
@@ -334,7 +427,8 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
-  description: 'Replace one exact, unique snippet in a file. Prefer this over rewriting files.',
+  description:
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix direction — repair in the same turn. alternatives races plausible replacements; first type-clean wins.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -351,46 +445,93 @@ export const strReplaceTool: Tool<typeof strReplaceSchema> = {
         .map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]),
     );
   },
-  run: (input, ctx) => applyEdits(input.path, [input], ctx),
+  run: async (input, ctx) => {
+    const primary = { old_str: input.old_str, new_str: input.new_str };
+    const alts = input.alternatives ?? [];
+    if (!alts.length) return applyEdits(input.path, [primary], ctx);
+    const result = await runCandidateTournament(
+      input.path,
+      [
+        { id: 'primary', edits: [primary] },
+        ...alts.map((new_str, i) => ({
+          id: `alt-${String(i + 1)}`,
+          edits: [{ old_str: input.old_str, new_str }],
+        })),
+      ],
+      ctx,
+    );
+    return result.output;
+  },
 };
 
-const multiSchema = z.strictObject({ path: z.string(), edits: z.array(editSchema).min(1).max(30) });
+const multiSchema = z.strictObject({
+  path: z.string(),
+  edits: z.array(editSchema).min(1).max(30),
+  candidates: z
+    .array(z.array(editSchema).min(1).max(30))
+    .max(3)
+    .optional()
+    .describe(
+      'Alternative edit sets for the same change, tried after edits: the first set that passes syntax + type checks is written atomically; sets introducing type errors are rejected before touching disk.',
+    ),
+});
 
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
-  description: 'Apply several str_replace edits to one file atomically (all or nothing), in order.',
+  description:
+    'Apply several str_replace edits to one file atomically, in order. Same pre-write type guard as str_replace. candidates races alternative edit sets — first passing set wins.',
   schema: multiSchema,
   readOnly: false,
   // Models often repeat `path` inside each edit instead of once at the top: hoist it.
   normalize: (input) => {
     if (typeof input !== 'object' || input === null) return input;
-    const i = input as { path?: unknown; edits?: unknown };
+    const i = input as { path?: unknown; edits?: unknown; candidates?: unknown };
     if (!Array.isArray(i.edits)) return input;
     const inner = i.edits.find(
       (e): e is { path: string } =>
         typeof e === 'object' && e !== null && typeof (e as { path?: unknown }).path === 'string',
     );
+    const aliasEdit = (e: unknown): unknown => {
+      if (typeof e !== 'object' || e === null) return e;
+      return Object.fromEntries(
+        Object.entries(e)
+          .filter(([k]) => k !== 'path')
+          .map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]),
+      );
+    };
     return {
       ...i,
       path: i.path ?? inner?.path,
-      edits: i.edits.map((e: unknown) => {
-        if (typeof e !== 'object' || e === null) return e;
-        return Object.fromEntries(
-          Object.entries(e)
-            .filter(([k]) => k !== 'path')
-            .map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]),
-        );
-      }),
+      edits: i.edits.map(aliasEdit),
+      ...(Array.isArray(i.candidates)
+        ? {
+            candidates: i.candidates.map((set: unknown) =>
+              Array.isArray(set) ? set.map(aliasEdit) : set,
+            ),
+          }
+        : {}),
     };
   },
-  run: (input, ctx) => applyEdits(input.path, input.edits, ctx),
+  run: async (input, ctx) => {
+    const alts = input.candidates ?? [];
+    if (!alts.length) return applyEdits(input.path, input.edits, ctx);
+    const result = await runCandidateTournament(
+      input.path,
+      [
+        { id: 'primary', edits: input.edits },
+        ...alts.map((edits, i) => ({ id: `alt-${String(i + 1)}`, edits })),
+      ],
+      ctx,
+    );
+    return result.output;
+  },
 };
 
 const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit.`,
+  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {

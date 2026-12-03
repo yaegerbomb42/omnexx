@@ -916,13 +916,14 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
     }
   });
 
-  it('CHAR: dispose sends SIGTERM, waits for exit, then SIGKILLs, and unregisters (fake backend)', async () => {
+  it('dispose SIGTERMs and unregisters, without SIGKILLing a group that already died (fake backend)', async () => {
     const kills: string[] = [];
     const exitCbs = new Set<(info: PtyExitInfo) => void>();
     const fakeBackend: PtyBackend = {
       pid: 4242,
       exitCode: null,
       write: () => undefined,
+      endInput: () => undefined,
       resize: () => undefined,
       onData: () => () => undefined,
       onExit: (cb) => {
@@ -948,11 +949,40 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
     bridge.start();
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ pid: 4242 }));
     await bridge.dispose();
-    // Note: SIGKILL is sent even though the backend already exited on SIGTERM —
-    // a dead group is a no-op for the real backends, and the test pins that order.
-    expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
+    // Escalation is keyed on group liveness: the leader exited on SIGTERM
+    // and its group is gone, so no SIGKILL is sent to a dead (possibly
+    // recycled) pgid.
+    expect(kills).toEqual(['SIGTERM']);
     expect(unregister).toHaveBeenCalledWith(4242);
     await bridge.dispose();
-    expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(kills).toEqual(['SIGTERM']);
   });
+
+  it('dispose escalates to SIGKILL when the backend ignores SIGTERM (fake backend)', async () => {
+    const kills: string[] = [];
+    const fakeBackend: PtyBackend = {
+      pid: 4242,
+      exitCode: null,
+      write: () => undefined,
+      endInput: () => undefined,
+      resize: () => undefined,
+      onData: () => () => undefined,
+      onExit: () => () => undefined,
+      kill: (signal: NodeJS.Signals = 'SIGTERM') => {
+        kills.push(signal);
+        // Never exits: SIGTERM is ignored, so dispose must escalate.
+      },
+    };
+    const register = vi.fn<(entry: ChildEntry) => void>();
+    const unregister = vi.fn<(pid: number) => void>();
+    const bridge = new PtyBridge({
+      command: 'sleep 30',
+      backend: () => fakeBackend,
+      registry: { register, unregister },
+    });
+    bridge.start();
+    await bridge.dispose();
+    expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(unregister).toHaveBeenCalledWith(4242);
+  }, 15_000);
 });

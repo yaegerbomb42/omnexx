@@ -4,7 +4,7 @@ import { locateRange } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { recordEdit } from './edit.js';
 import { runPreflight } from '../verify/preflight.js';
-import { preWriteSyntaxCheck } from './post-edit.js';
+import { guardPreWriteDiagnostics, preWriteSyntaxCheck, renderGuardRejection } from './post-edit.js';
 import { fail, ok, resolvePath, type Tool } from './types.js';
 
 const schema = z.strictObject({
@@ -19,7 +19,7 @@ const schema = z.strictObject({
     )
     .optional()
     .describe(
-      'Start then end line tag from read with anchors: true (e.g. "k3pq"); refuses if those lines changed',
+      'Start+end line tags from read anchors: true (e.g. "k3pq"); refuses if lines changed',
     ),
   new_text: z.string().describe('Replacement lines; empty deletes the range'),
 });
@@ -70,6 +70,10 @@ export const replaceLinesTool: Tool<typeof schema> = {
     const newText = out.join('\n');
     const syntaxCheck = await preWriteSyntaxCheck(ctx, abs, newText);
     if (!syntaxCheck.ok) return fail(syntaxCheck.error);
+    // Pre-write diagnostic guard (same as str_replace/multi_edit): type errors introduced in
+    // this file reject the edit before disk, with fix directions in the result.
+    const guard = await guardPreWriteDiagnostics(ctx, abs, text, newText);
+    if (guard.blocking.length) return fail(renderGuardRejection(input.path, guard.blocking, newText));
     await writeFile(abs, newText);
     recordEdit(ctx, abs);
     const moved = at.moved ? `; the lines had moved, applied at ${at.start}-${at.end}` : '';

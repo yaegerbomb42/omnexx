@@ -3,18 +3,18 @@ import { z } from 'zod';
 import { ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 const inputSchema = z.object({
-  code: z.string().describe('JavaScript code to evaluate in the isolated projection REPL.'),
+  code: z.string().describe('JS to evaluate in the sandbox'),
   input: z
     .unknown()
     .optional()
-    .describe('Optional input object/array provided to the script as the `input` global variable.'),
+    .describe('Exposed to the script as `input`'),
   timeoutMs: z
     .number()
     .int()
     .min(100)
     .max(10_000)
     .default(3_000)
-    .describe('Max execution time in milliseconds.'),
+    .describe('Max runtime, ms'),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -22,7 +22,7 @@ type Input = z.infer<typeof inputSchema>;
 export const replProjectionTool: Tool<typeof inputSchema> = {
   name: 'repl_projection',
   description:
-    'Evaluate pure JS transformation and filtering (map, filter, reduce, regex) in an isolated sandbox. Keeps prompt context strictly append-only.',
+    'Evaluate pure JS transforms in an isolated sandbox; context stays append-only.',
   readOnly: true,
   schema: inputSchema,
   run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

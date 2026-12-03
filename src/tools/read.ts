@@ -22,7 +22,7 @@ const start = z.number().int().nonnegative().optional();
 const end = z.number().int().nonnegative().optional();
 
 const schema = z.strictObject({
-  path: z.string().optional().describe('Path relative to the repo root'),
+  path: z.string().optional().describe('Repo-relative path'),
   start,
   end,
   files: z
@@ -36,10 +36,10 @@ const schema = z.strictObject({
     .min(1)
     .max(MAX_READ_FILES)
     .optional()
-    .describe(`Several files or ranges (up to ${MAX_READ_FILES})`),
+    .describe(`Files/ranges (max ${MAX_READ_FILES})`),
   anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
-  note: z.string().max(280).optional().describe('What you learned; unchanged re-reads return this'),
-  refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
+  note: z.string().max(280).optional().describe('What you learned; shown on unchanged re-reads'),
+  refresh: z.boolean().optional().describe('Force fresh bytes'),
 });
 
 interface ReadTarget {
