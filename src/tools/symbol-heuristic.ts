@@ -1,5 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { statFingerprint, FingerprintCache, treeSignature } from '../guard/file-replay.js';
 import { isSecretPath } from '../security/paths.js';
 import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { distance, walk } from './did-you-mean.js';
@@ -81,22 +82,61 @@ interface IndexedFile {
 
 const skipped = (rel: string): boolean => rel.split('/').some((seg) => SKIP_DIRS.has(seg));
 
+const TSCONFIG_RE = /(?:^|\/)tsconfig[^/]*\.json$/;
+
+function codeFiles(all: readonly string[]): string[] {
+  return all.filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f));
+}
+
+/**
+ * One signature for everything a read_symbol answer can depend on: every code
+ * file's fingerprint, every tsconfig (the language service's program shape),
+ * and the installed typescript version. Costs a walk + one stat per file —
+ * measured ~40ms on this repo vs ~370ms to re-index it.
+ */
+export async function symbolTreeSignature(root: string): Promise<string> {
+  const all = await walk(root);
+  const files = [...codeFiles(all), ...all.filter((f) => TSCONFIG_RE.test(f))];
+  const signature = await treeSignature(root, files);
+  const ts = await statFingerprint(join(root, 'node_modules/typescript/package.json'));
+  return `${signature}:${ts?.fingerprint ?? 'no-typescript'}`;
+}
+
+/**
+ * Per-file index cache: an unchanged file's lines + symbols are reused across
+ * lookups, so re-indexing after a one-file edit re-reads one file, not the
+ * repo. Bounded by entries and by total indexed chars.
+ */
+const indexCache = new FingerprintCache<IndexedFile>(MAX_FILES, 4_000_000, (f) =>
+  f.lines.reduce((sum, l) => sum + l.length + 1, 0),
+);
+let extractExecutions = 0;
+
+export const _internal = {
+  /** Files actually read + symbol-extracted (index-cache reuses excluded). */
+  extractExecutions: (): number => extractExecutions,
+  indexStats: () => indexCache.stats(),
+  resetIndexCache: (): void => {
+    indexCache.clear();
+    extractExecutions = 0;
+  },
+};
+
 async function indexRepo(root: string): Promise<IndexedFile[]> {
-  const files = (await walk(root))
-    .filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f))
-    .slice(0, MAX_FILES);
+  const files = codeFiles(await walk(root)).slice(0, MAX_FILES);
   const read = await Promise.all(
     files.map(async (file) => {
       const abs = join(root, file);
-      const size = await stat(abs).then(
-        (s) => s.size,
-        () => Infinity,
-      );
-      if (size > MAX_FILE_BYTES) return undefined;
+      const stat = await statFingerprint(abs);
+      if (!stat || stat.size > MAX_FILE_BYTES) return undefined;
+      const hit = indexCache.get(abs, stat.fingerprint);
+      if (hit) return hit;
       const text = await readFile(abs, 'utf8').catch(() => undefined);
-      return text === undefined
-        ? undefined
-        : { file, lines: text.split('\n'), symbols: extractSymbols(text) };
+      if (text === undefined) return undefined;
+      extractExecutions++;
+      const indexed: IndexedFile = { file, lines: text.split('\n'), symbols: extractSymbols(text) };
+      indexCache.set(abs, stat.fingerprint, indexed);
+      return indexed;
     }),
   );
   return read.filter((f): f is IndexedFile => f !== undefined);

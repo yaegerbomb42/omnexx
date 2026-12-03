@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import { readTextOr } from '../core/atomic.js';
+import { fileFingerprint, FingerprintCache, treeSignature } from '../guard/file-replay.js';
 import { isSecretPath } from '../security/paths.js';
 import { openError } from './did-you-mean.js';
 import { SKIP_DIRS } from './search.js';
@@ -146,6 +147,25 @@ const WALK_MAX_DEPTH = 8;
 const SOURCE =
   /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|sh)$/i;
 
+/**
+ * Rendered outlines replay while the files behind them keep their stat
+ * fingerprints: a repeat outline of an unchanged file (or directory slice)
+ * costs one stat instead of a re-read + symbol extraction. Errors are never
+ * stored. The marker tells the model the map it already has is still exact.
+ */
+const replay = new FingerprintCache<string>(64, 256_000, (s) => s.length);
+let executions = 0;
+
+export const _internal = {
+  /** File reads + symbol extractions actually performed (replays excluded). */
+  executions: (): number => executions,
+  replayStats: () => replay.stats(),
+  resetReplay: (): void => {
+    replay.clear();
+    executions = 0;
+  },
+};
+
 const schema = z.strictObject({
   path: z
     .string()
@@ -228,6 +248,7 @@ async function entryFromFile(abs: string, rel: string): Promise<SliceEntry | und
   if (!info?.isFile() || info.size > MAX_FILE_BYTES) return undefined;
   const text = await readFile(abs, 'utf8').catch(() => undefined);
   if (text === undefined || text.includes('\0')) return undefined;
+  executions++;
   const symbols = SOURCE.test(rel)
     ? extractSymbols(text)
         .slice(0, MAX_DIR_SYMBOLS)
@@ -237,13 +258,13 @@ async function entryFromFile(abs: string, rel: string): Promise<SliceEntry | und
 }
 
 /**
- * One directory only, when no codebase map is stored (chat, or a run before the map exists).
- * Stops after `MAX_DIR_FILES` files so a huge tree cannot fill the tool result.
+ * The files a disk slice would read, in walk order. Stops after `MAX_DIR_FILES`
+ * files so a huge tree cannot fill the tool result.
  */
-async function diskSlice(
+async function collectDiskFiles(
   root: string,
   absDir: string,
-): Promise<{ entries: SliceEntry[]; truncated: boolean }> {
+): Promise<{ files: string[]; truncated: boolean }> {
   const found: string[] = [];
   let truncated = false;
   const visit = async (dir: string, depth: number): Promise<void> => {
@@ -271,14 +292,7 @@ async function diskSlice(
     }
   };
   await visit(absDir, 1);
-  const entries: SliceEntry[] = [];
-  for (const abs of found) {
-    const rel = relative(root, abs).split(sep).join('/');
-    const entry = await entryFromFile(abs, rel);
-    if (entry) entries.push(entry);
-  }
-  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { entries, truncated };
+  return { files: found, truncated };
 }
 
 async function outlineDirectory(
@@ -286,22 +300,53 @@ async function outlineDirectory(
   abs: string,
   ctx: ToolContext,
 ): Promise<ToolOutput> {
-  const stored = await storedEntries(ctx);
-  if (stored) {
-    const entries = stored
-      .filter((e) => underDir(e.path, dirRel))
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const shown = entries.slice(0, MAX_DIR_FILES);
-    return ok(renderDirSlice(dirRel, shown, entries.length > shown.length));
+  const mapFile = ctx.store.file('codemap.json');
+  const mapFp = await fileFingerprint(mapFile);
+  if (mapFp) {
+    const key = `mapdir:${mapFile}:${dirRel}`;
+    const hit = replay.get(key, mapFp);
+    if (hit !== undefined) return ok(`${hit}\n[cached: codebase map unchanged]`);
+    const stored = await storedEntries(ctx);
+    if (stored) {
+      const entries = stored
+        .filter((e) => underDir(e.path, dirRel))
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const shown = entries.slice(0, MAX_DIR_FILES);
+      const rendered = renderDirSlice(dirRel, shown, entries.length > shown.length);
+      replay.set(key, mapFp, rendered);
+      return ok(rendered);
+    }
   }
-  const disk = await diskSlice(ctx.jail.root, abs);
-  return ok(renderDirSlice(dirRel, disk.entries, disk.truncated));
+  const { files, truncated } = await collectDiskFiles(ctx.jail.root, abs);
+  const rels = files.map((f) => relative(ctx.jail.root, f).split(sep).join('/'));
+  const signature = `${await treeSignature(ctx.jail.root, rels)}:${String(truncated)}`;
+  const key = `diskdir:${abs}`;
+  const hit = replay.get(key, signature);
+  if (hit !== undefined) return ok(`${hit}\n[cached: directory unchanged]`);
+  const entries: SliceEntry[] = [];
+  for (const file of files) {
+    const entry = await entryFromFile(file, relative(ctx.jail.root, file).split(sep).join('/'));
+    if (entry) entries.push(entry);
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const rendered = renderDirSlice(dirRel, entries, truncated);
+  replay.set(key, signature, rendered);
+  return ok(rendered);
 }
 
 async function outlineOne(path: string, ctx: ToolContext): Promise<ToolOutput> {
   try {
-    const text = await readFile(ctx.jail.resolve(path, 'read'), 'utf8');
-    return ok(renderOutline(extractSymbols(text), text.split('\n').length));
+    const abs = ctx.jail.resolve(path, 'read');
+    const fp = await fileFingerprint(abs);
+    if (fp) {
+      const hit = replay.get(`file:${abs}`, fp);
+      if (hit !== undefined) return ok(`${hit}\n[cached: file unchanged]`);
+    }
+    const text = await readFile(abs, 'utf8');
+    executions++;
+    const rendered = renderOutline(extractSymbols(text), text.split('\n').length);
+    if (fp) replay.set(`file:${abs}`, fp, rendered);
+    return ok(rendered);
   } catch (err) {
     return fail(await openError(ctx, path, err, '', 'outline'));
   }

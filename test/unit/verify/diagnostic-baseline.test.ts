@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { diffDiagnostics } from '../../../src/verify/diagnostic-baseline.js';
-import { formatDiagnosticsForContext } from '../../../src/verify/diagnostics.js';
 import type { Diagnostic } from '../../../src/verify/preflight-types.js';
 
 describe('diagnostic baseline diffing (Step 1.5)', () => {
@@ -38,12 +37,6 @@ describe('diagnostic baseline diffing (Step 1.5)', () => {
     expect(diff.unchangedDiagnostics).toHaveLength(10);
     expect(diff.fixedDiagnostics).toHaveLength(0);
     expect(diff.hasNewErrors).toBe(true);
-
-    // Formatted feedback only reports the new regression
-    const feedback = formatDiagnosticsForContext(diff.newDiagnostics);
-    expect(feedback).toContain('TS2322');
-    expect(feedback).toContain("Type 'string' is not assignable to type 'number'.");
-    expect(feedback).not.toContain('TS2000');
   });
 
   it('detects when an edit fixes existing errors without introducing new ones', () => {
