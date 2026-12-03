@@ -316,6 +316,7 @@ describe('daemon control-file polling', () => {
     const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
     const daemon = new AutonomousDaemon({
       repoRoot: repo,
+      paths: { home: join(repo, '.omnexx', 'registry-home'), configHome: join(repo, '.omnexx', 'registry-config') },
       store,
       controlPath: paths.controlPath,
       idleSleepBaseMs: 100,

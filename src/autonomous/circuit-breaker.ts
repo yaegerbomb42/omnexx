@@ -470,6 +470,17 @@ export class WatchdogMonitor {
     if (taskId !== undefined) this.currentTaskId = taskId;
   }
 
+  /**
+   * Drop the registered child process group when its command exits. With a
+   * pgid, only that registration is dropped (a newer child's registration is
+   * never clobbered by an older child's exit). A dead child's pgid is
+   * recyclable — leaving it registered would let a later kill signal an
+   * innocent process group.
+   */
+  clearChildProcessGroup(pgid?: number): void {
+    if (pgid === undefined || this.currentPgid === pgid) this.currentPgid = undefined;
+  }
+
   /** Kill the registered child process group, if any (daemon shutdown hygiene). */
   killChildProcessGroup(): void {
     if (this.currentPgid !== undefined) {
@@ -494,10 +505,20 @@ export class WatchdogMonitor {
     const stalledFor = nowMs - this.lastProgressMs;
     if (stalledFor < this.stallMs || this.stalling) return false;
     this.stalling = true;
-    if (this.currentPgid !== undefined) this.killProcessGroup(this.currentPgid);
-    await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
-    this.lastProgressMs = nowMs;
-    this.stalling = false;
+    try {
+      if (this.currentPgid !== undefined) {
+        this.killProcessGroup(this.currentPgid);
+        // Killed: drop the registration so nothing signals this (now
+        // recyclable) pgid again; the child's exit also clears it.
+        this.currentPgid = undefined;
+      }
+      await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
+    } finally {
+      // The latch must reset even when the stall handler throws — a wedged
+      // latch silently disables the watchdog for the daemon's lifetime.
+      this.lastProgressMs = nowMs;
+      this.stalling = false;
+    }
     return true;
   }
 }

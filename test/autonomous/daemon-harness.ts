@@ -621,6 +621,12 @@ export interface DaemonHarnessOptions {
   provider?: ScriptedMockLLMProvider;
   /** Crash injection: return true to hang forever at that phase for that task. */
   hang?: HangPredicate;
+  /** Replace the scripted MockTaskExecutor (process-control tests). */
+  executorOverride?: TaskExecutor;
+  watchdogStallMs?: number;
+  watchdogIntervalMs?: number;
+  stallSettleMs?: number;
+  shutdownGraceMs?: number;
   /** What the mock shipper pretends happened (default: a normal merge). */
   shipMode?: ShipMode;
   logger?: DaemonLogger;
@@ -641,6 +647,8 @@ export interface DaemonHarness {
   repoRoot: string;
   outcomes: HarnessOutcomes;
   logs: string[];
+  /** Registry home (runs/daemon-<taskId>) the daemon binds per task. */
+  registryHome: string;
 }
 
 /**
@@ -698,12 +706,19 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
   const daemon = new AutonomousDaemon({
     repoRoot: opts.repoRoot,
     daemonDir,
+    // Isolate the per-task process registry (runs/daemon-<taskId>) under
+    // the daemon dir so tests never touch the real ~/.omnexx (and the
+    // registry files stay inside the already-ignored .omnexx tree).
+    paths: {
+      home: join(daemonDir, 'registry-home'),
+      configHome: join(daemonDir, 'registry-config'),
+    },
     store,
     clock,
     discovery: new MockDiscovery(opts.repoRoot, opts.scenarios ?? SCENARIO_IDS, outcomes),
     triage: new TriageEngine(store, { repoRoot: opts.repoRoot, now: () => clock.now() }),
     planner: new MockPlanner(outcomes, opts.hang),
-    executor,
+    executor: opts.executorOverride ?? executor,
     verifier,
     shipper,
     worktrees: realWorktrees,
@@ -713,7 +728,12 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
     idleSleepBaseMs: opts.idleSleepBaseMs ?? 1000,
     idleSleepMaxMs: opts.idleSleepMaxMs ?? 1000,
     headPollMs: opts.headPollMs ?? 3_600_000,
-    watchdogStallMs: 300_000,
+    watchdogStallMs: opts.watchdogStallMs ?? 300_000,
+    ...(opts.watchdogIntervalMs !== undefined
+      ? { watchdogIntervalMs: opts.watchdogIntervalMs }
+      : {}),
+    ...(opts.stallSettleMs !== undefined ? { stallSettleMs: opts.stallSettleMs } : {}),
+    ...(opts.shutdownGraceMs !== undefined ? { shutdownGraceMs: opts.shutdownGraceMs } : {}),
   });
 
   return {
@@ -730,5 +750,6 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
     repoRoot: opts.repoRoot,
     outcomes,
     logs,
+    registryHome: join(daemonDir, 'registry-home'),
   };
 }

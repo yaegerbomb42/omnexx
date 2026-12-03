@@ -31,7 +31,16 @@ import { git } from '../git/git.js';
 import { clearStaleGitLocks } from '../git/locks.js';
 import { blobsChanged } from './fingerprint.js';
 import { realClock, type Clock } from '../core/clock.js';
-import { isStale, lockSchema, pidAlive } from '../core/lock.js';
+import { defaultSessionPool } from '../core/exec.js';
+import { acquireLock, defaultLockEnv, isStale, lockSchema, pidAlive, releaseLock } from '../core/lock.js';
+import { resolvePaths, type OmnexxPaths } from '../core/paths.js';
+import {
+  bindRun,
+  killRunChildren,
+  reapStaleSupervisors,
+  unbindRun,
+} from '../core/process-registry.js';
+import { RunStore } from '../core/run-store.js';
 import type { AutonomousStateStore } from './state-store.js';
 import { type QueuedTask, type TaskStatus } from './state-store.js';
 import type { DiscoveryOrchestrator } from './discovery/index.js';
@@ -138,10 +147,26 @@ export interface TurnResult {
   toolCalls: ToolCallRecord[];
   /** `git write-tree` hash after this turn, when a mutation happened. */
   treeHash?: string | undefined;
-  /** pgid of the child process group this turn's work ran in (watchdog kills). */
+  /**
+   * pgid of the last child process group this turn's work ran in. Record
+   * only (step journal): live watchdog tracking happens through
+   * {@link TurnHooks} at spawn/exit time — registering this post-turn would
+   * hand the watchdog a dead, recyclable pgid.
+   */
   childPgid?: number | undefined;
   /** Error that ended the turn, if any. */
   error?: { message: string; toolName?: string; inputSummary?: string } | undefined;
+}
+
+/**
+ * Live child-process tracking for one turn: the executor reports every
+ * spawned child's pid/pgid at spawn and drops it at exit, so the daemon's
+ * watchdog always holds the CURRENT child's group (never a stale one) and
+ * can group-kill a hung command mid-flight.
+ */
+export interface TurnHooks {
+  onChildSpawn?: (info: { pid: number; pgid: number }) => void;
+  onChildExit?: (info: { pid: number; pgid: number }) => void;
 }
 
 export interface TaskExecutor {
@@ -152,6 +177,7 @@ export interface TaskExecutor {
     signal: AbortSignal,
     onToolCall: (call: ToolCallRecord) => void | Promise<void>,
     nudge?: string,
+    hooks?: TurnHooks,
   ): Promise<TurnResult>;
   /** Destroy the task's agent context (LEARN). Optional. */
   disposeTaskContext?: (taskId: string) => void | Promise<void>;
@@ -228,6 +254,19 @@ export interface AutonomousDaemonOptions {
    * the lock. Default 5_000 ms.
    */
   shutdownGraceMs?: number | undefined;
+  /**
+   * Omnexx home paths for the per-task process registry (runs/daemon-<taskId>:
+   * child registry, run lock, heartbeat). Defaults to resolvePaths().
+   */
+  paths?: OmnexxPaths | undefined;
+  /** How often the watchdog checks for stalls. Default 30_000 ms. */
+  watchdogIntervalMs?: number | undefined;
+  /**
+   * After a watchdog stall aborts a turn, how long to wait for the turn to
+   * settle before quarantining anyway (last resort against a signal-blind
+   * wedge). Default 60_000 ms.
+   */
+  stallSettleMs?: number | undefined;
 }
 
 /** Fail-closed stub for LLM-backed pieces not yet injected. */
@@ -388,12 +427,25 @@ export class AutonomousDaemon {
   private readonly failureBackoffBaseMs: number;
   private readonly failureBackoffMaxMs: number;
   private readonly shutdownGraceMs: number;
+  private readonly paths: OmnexxPaths;
+  private readonly stallSettleMs: number;
 
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
   private currentBreaker: TaskCircuitBreaker | undefined;
   /** Tasks already quarantined in this process — guards the watchdog/loop race. */
   private readonly quarantinedTaskIds = new Set<string>();
+  /**
+   * Task the watchdog stalled on, awaiting its in-flight turn settling.
+   * implementTask consumes this (quarantine AFTER settle); the escalation
+   * timer quarantines anyway if the turn never settles.
+   */
+  private stallPendingTaskId: string | undefined;
+  private stallEscalationTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The current task's bound process-registry run (lock + heartbeat + bindRun). */
+  private taskRun:
+    | { runId: string; store: RunStore; stopHeartbeat: () => void }
+    | undefined;
   private emptyStreak = 0;
   private lastHead: string | undefined;
   private booted = false;
@@ -402,6 +454,8 @@ export class AutonomousDaemon {
   private readonly abortController = new AbortController();
   private releaseLock: (() => Promise<void>) | undefined;
   private loopDone: Promise<void> | undefined;
+  /** True once the main loop's finally ran (shutdown need not wait for it). */
+  private loopSettled = false;
   private readonly watchdog: WatchdogMonitor;
   private readonly onSignal: () => void;
   /** Consecutive task failures (quarantines/task errors), reset on a successful ship. */
@@ -436,22 +490,34 @@ export class AutonomousDaemon {
     this.failureBackoffBaseMs = options.failureBackoffBaseMs ?? 30_000;
     this.failureBackoffMaxMs = options.failureBackoffMaxMs ?? 3_600_000;
     this.shutdownGraceMs = options.shutdownGraceMs ?? 5_000;
+    this.paths = options.paths ?? resolvePaths();
+    this.stallSettleMs = options.stallSettleMs ?? 60_000;
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
+      // The daemon's clock is the time source for stall detection (the real
+      // clock in production; deterministic under test clocks).
+      now: () => this.clock.now(),
+      ...(options.watchdogIntervalMs !== undefined
+        ? { intervalMs: options.watchdogIntervalMs }
+        : {}),
       onStall: async (info) => {
         this.logger.error(
           `[daemon] watchdog: no progress for ${Math.round(info.stalledForMs / 1000)}s` +
             (info.taskId ? ` on ${info.taskId}` : '') +
-            ' — aborting task, quarantining, forcing IDLE',
+            ' — aborting turn, killing child group, quarantining after the turn settles',
         );
         // Abort the current task's breaker, NOT the daemon's main controller:
-        // a stall forces IDLE, it does not stop the daemon.
+        // a stall forces IDLE, it does not stop the daemon. The watchdog has
+        // already SIGKILLed the registered child group. Quarantine (which
+        // destroys the worktree) must NOT run yet: the in-flight turn may
+        // still be writing in that tree. Mark the stall pending;
+        // implementTask quarantines once executeTurn settles, and the
+        // escalation timer quarantines anyway if it never does.
         this.currentBreaker?.abort('watchdog stall');
-        if (info.taskId) {
-          const task = this.currentTask?.taskId === info.taskId ? this.currentTask : undefined;
-          if (task) await this.quarantineTask(task, 'watchdog_stall');
+        if (info.taskId && this.currentTask?.taskId === info.taskId) {
+          this.stallPendingTaskId = info.taskId;
+          this.armStallEscalation(info.taskId);
         }
-        this.transition('idle');
       },
     });
     this.onSignal = () => {
@@ -488,6 +554,16 @@ export class AutonomousDaemon {
     // 1. Acquire the PID lock on .omnexx/daemon.lock (stale holder = reaped).
     this.releaseLock = (await acquireDaemonLock(this.daemonDir, bootId, this.clock.now())).release;
     await this.store.open();
+
+    // 1b. Reap process-registry orphans: children of runs whose supervisor
+    //     (or a previous daemon incarnation) died without cleanup. We hold
+    //     the daemon lock, so no live daemon's task children can be touched;
+    //     supervised runs are protected by their own locks + heartbeats.
+    await reapStaleSupervisors(this.paths, {
+      log: (line) => {
+        this.logger.log(`[daemon] ${line}`);
+      },
+    }).catch(() => undefined);
 
     const now = this.clock.now();
 
@@ -629,6 +705,7 @@ export class AutonomousDaemon {
         }
       } finally {
         this.running = false;
+        this.loopSettled = true;
         await this.shutdown();
       }
     })();
@@ -637,6 +714,13 @@ export class AutonomousDaemon {
 
   async stop(): Promise<void> {
     if (!this.abortController.signal.aborted) this.abortController.abort(new Error('daemon stop'));
+    // Abort the in-flight turn itself, not just the loop: implementTask
+    // never checks the daemon-level controller while a turn runs, so without
+    // this the grace race below expires with the turn still live and
+    // shutdown releases the lock under it. The group kill frees a turn
+    // wedged in a child process that ignores the abort signal.
+    this.currentBreaker?.abort('daemon stop');
+    this.watchdog.killChildProcessGroup();
     // Wait for the loop to settle, but never hang forever: a hung provider call,
     // tool child, or deadlocked turn must not block a clean exit. Force-release
     // after the shutdown grace period.
@@ -675,9 +759,40 @@ export class AutonomousDaemon {
     process.removeListener('SIGINT', this.onSignal);
     process.removeListener('SIGTERM', this.onSignal);
     this.watchdog.stop();
+    if (this.stallEscalationTimer) {
+      clearTimeout(this.stallEscalationTimer);
+      this.stallEscalationTimer = undefined;
+    }
     // Process-exit hygiene: kill any child process group the current task's work
     // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
     this.watchdog.killChildProcessGroup();
+    // Do not close the store or release the lock under a live turn: give the
+    // loop one more bounded grace to settle now that its child group is dead
+    // (stop() already waited once; this covers shutdown paths that did not
+    // go through stop()). When the loop's own finally calls us, loopSettled
+    // is already true and this is skipped.
+    if (!this.loopSettled && this.loopDone) {
+      await Promise.race([this.loopDone.catch(() => undefined), delay(this.shutdownGraceMs)]);
+      if (!this.loopSettled) {
+        this.logger.error(
+          '[daemon] shutdown proceeding with the loop unsettled after grace; ' +
+            'the in-flight turn may still be running',
+        );
+      }
+    }
+    // Persistent shells hold the event loop open: dispose them so the
+    // process can actually exit (a service supervisor would SIGKILL a hung
+    // exit and orphan the shells).
+    defaultSessionPool.disposeAll();
+    // Kill every child the current task registered (dev servers, sandbox
+    // bridges, background jobs) — not just the watchdog's current group.
+    // When the loop settled, processTask's finally already unbound the run
+    // (taskRun cleared); this covers the unsettled-loop path, where the
+    // finally never ran. Anything still registered after this is reaped
+    // at next boot via the registry.
+    if (this.taskRun) {
+      await killRunChildren(this.paths, this.taskRun.runId).catch(() => undefined);
+    }
     if (this.currentTask) {
       try {
         this.store.recordStep(this.currentTask.taskId, {
@@ -822,6 +937,11 @@ export class AutonomousDaemon {
   private async processTask(task: QueuedTask): Promise<void> {
     this.currentTask = task;
     this.watchdog.noteProgress(task.taskId);
+    // Bind the task's process-registry run for its whole lifetime: children
+    // the task spawns (shells, servers, sandbox bridges) register under
+    // runs/daemon-<taskId>, so task end kills them and a daemon crash
+    // leaves them reapable instead of orphaned forever.
+    await this.bindTaskRun(task);
     try {
       const plan = await this.withWatchdogHeartbeat(task.taskId, () => this.planTask(task));
       const worktree = await this.withWatchdogHeartbeat(task.taskId, () =>
@@ -885,6 +1005,15 @@ export class AutonomousDaemon {
         await this.quarantineTask(task, 'task_error');
       }
     } finally {
+      // Kill the task's registered children and release its run binding
+      // (best effort; never mask the task outcome). Context disposal is a
+      // safety net here — quarantine/learn already disposed — so a task
+      // context (sandbox session, scratch dir) never leaks on odd paths.
+      await this.unbindTaskRun(task).catch(() => undefined);
+      await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+        () => undefined,
+      );
+      if (this.stallPendingTaskId === task.taskId) this.clearStallPending();
       this.currentTask = undefined;
       this.quarantinedTaskIds.delete(task.taskId);
       this.watchdog.clearTask();
@@ -973,6 +1102,7 @@ export class AutonomousDaemon {
     this.transition('implement', task.taskId);
     const breaker = new TaskCircuitBreaker({
       maxTurnsPerTask: this.maxTurnsPerTask,
+      now: () => this.clock.now(),
       onTrip: (trip) => {
         this.logger.warn(`[daemon] circuit breaker tripped on ${task.taskId}: ${trip.reason}`);
       },
@@ -988,29 +1118,65 @@ export class AutonomousDaemon {
     try {
       for (let turn = 1; turn <= this.maxTurnsPerTask; turn++) {
         if (breaker.signal.aborted) break;
-        const result = await executor.executeTurn(
-          task,
-          plan,
-          turn,
-          breaker.signal,
-          (call) => {
-            // Checkpoint every tool call to the step journal.
-            const step: {
-              phase: string;
-              toolName: string;
-              errorSignature?: string;
-            } = { phase: 'implement', toolName: call.toolName };
-            if (call.errorContent !== undefined) {
-              step.errorSignature = call.errorContent.slice(0, 500);
-            }
-            this.store.recordStep(task.taskId, step);
-            this.watchdog.noteProgress(task.taskId);
-          },
-          pendingNudge,
-        );
-        if (result.childPgid !== undefined) {
-          this.watchdog.registerChildProcessGroup(result.childPgid, task.taskId);
+        let result: TurnResult;
+        try {
+          result = await executor.executeTurn(
+            task,
+            plan,
+            turn,
+            breaker.signal,
+            (call) => {
+              // Checkpoint every tool call to the step journal. Guarded: a
+              // stopping daemon may have closed the store under this turn,
+              // and a checkpoint failure must never kill the turn.
+              try {
+                const step: {
+                  phase: string;
+                  toolName: string;
+                  errorSignature?: string;
+                } = { phase: 'implement', toolName: call.toolName };
+                if (call.errorContent !== undefined) {
+                  step.errorSignature = call.errorContent.slice(0, 500);
+                }
+                this.store.recordStep(task.taskId, step);
+              } catch {
+                // Best effort checkpoint.
+              }
+              this.watchdog.noteProgress(task.taskId);
+            },
+            pendingNudge,
+            {
+              // Live child tracking: the watchdog holds the CURRENT child's
+              // pgid from spawn to exit, so a stall group-kills the hung
+              // command itself — not a stale pgid from a finished turn.
+              onChildSpawn: (info) =>
+                this.watchdog.registerChildProcessGroup(info.pgid, task.taskId),
+              onChildExit: (info) => this.watchdog.clearChildProcessGroup(info.pgid),
+            },
+          );
+        } catch (err) {
+          // The turn threw (abort, sandbox fail-closed, infra). It has
+          // settled now, so a pending watchdog stall can quarantine safely.
+          // A daemon stop hands back to shutdown without quarantining.
+          // Anything else keeps the old path (processTask → task_error).
+          if (this.stallPendingTaskId === task.taskId) {
+            this.clearStallPending();
+            await this.quarantineTask(task, 'watchdog_stall');
+            return false;
+          }
+          if (this.abortController.signal.aborted) return false;
+          throw err;
         }
+        // Stall consumed after settle: quarantine now that no tool is
+        // writing in the worktree, and skip the turn checkpoint/evaluation
+        // — the task is quarantined; further transitions would interleave
+        // with the quarantine's own.
+        if (this.stallPendingTaskId === task.taskId) {
+          this.clearStallPending();
+          await this.quarantineTask(task, 'watchdog_stall');
+          return false;
+        }
+        if (this.quarantinedTaskIds.has(task.taskId)) return false;
         // Checkpoint the turn's tree state (also the boot-reconciliation anchor).
         const treeHash =
           result.treeHash ??
@@ -1050,6 +1216,12 @@ export class AutonomousDaemon {
     if (!done) {
       // Daemon stopping: don't quarantine, just hand back to the shutdown path.
       if (this.abortController.signal.aborted) return false;
+      // A watchdog stall aborted the breaker before a turn could settle it.
+      if (this.stallPendingTaskId === task.taskId) {
+        this.clearStallPending();
+        await this.quarantineTask(task, 'watchdog_stall');
+        return false;
+      }
       // Loop exhausted without done and without a trip (e.g. executor stopped
       // returning): treat as a turn-ceiling trip.
       await this.quarantineTask(task, 'turn_ceiling');
@@ -1319,6 +1491,109 @@ export class AutonomousDaemon {
   }
 
   // -------------------------------------------------------------------------
+  // Watchdog stall escalation + per-task process-registry binding
+  // -------------------------------------------------------------------------
+
+  /**
+   * Last resort for a stalled turn that never settles (signal-blind wedge):
+   * after `stallSettleMs`, quarantine anyway. The normal path quarantines
+   * from implementTask the moment the turn settles; this only fires when
+   * abort + group-kill failed to settle it.
+   */
+  private armStallEscalation(taskId: string): void {
+    if (this.stallEscalationTimer) clearTimeout(this.stallEscalationTimer);
+    this.stallEscalationTimer = setTimeout(() => {
+      this.stallEscalationTimer = undefined;
+      if (this.stallPendingTaskId !== taskId) return;
+      this.stallPendingTaskId = undefined;
+      const task = this.currentTask?.taskId === taskId ? this.currentTask : undefined;
+      if (!task) return;
+      this.logger.error(
+        `[daemon] stalled turn on ${taskId} did not settle within ${this.stallSettleMs}ms; ` +
+          'quarantining anyway',
+      );
+      void this.quarantineTask(task, 'watchdog_stall').catch(() => undefined);
+    }, this.stallSettleMs);
+    this.stallEscalationTimer.unref();
+  }
+
+  private clearStallPending(): void {
+    this.stallPendingTaskId = undefined;
+    if (this.stallEscalationTimer) {
+      clearTimeout(this.stallEscalationTimer);
+      this.stallEscalationTimer = undefined;
+    }
+  }
+
+  /**
+   * Bind the task's process-registry run (`daemon-<taskId>` — the same run
+   * id the executor's RunStore uses): take the run lock, start the
+   * heartbeat, and bindRun so every child the task spawns registers on
+   * disk. The lock + heartbeat are what stop `reapStaleSupervisors` (run by
+   * every CLI invocation) from mistaking this live task's children for
+   * orphans; a crashed daemon's children become reapable orphans instead.
+   * Best effort: a binding failure logs and degrades to unregistered
+   * children (the pre-hardening behavior), never a task failure.
+   */
+  private async bindTaskRun(task: QueuedTask): Promise<void> {
+    const runId = `r_daemon-${task.taskId}`;
+    try {
+      const store = new RunStore(this.paths, runId);
+      await store.init();
+      const bootId = await readBootId();
+      const lock = await acquireLock(store.dir, defaultLockEnv(bootId, this.clock.now()));
+      if (!lock.acquired) {
+        this.logger.error(
+          `[daemon] task run ${runId} is locked by live pid ${lock.holder.pid}; ` +
+            'children will not be registry-tracked for this task',
+        );
+        return;
+      }
+      bindRun(this.paths, runId);
+      const beat = (): void => {
+        void store
+          .writeHeartbeat({
+            ts: this.clock.now(),
+            pid: process.pid,
+            phase: this.state,
+            status: 'running',
+            cycle: 0,
+            task: task.taskId,
+            spentUsd: 0,
+            lastGreen: '',
+          })
+          .catch(() => undefined);
+      };
+      beat();
+      const timer = setInterval(beat, 15_000);
+      timer.unref();
+      this.taskRun = {
+        runId,
+        store,
+        stopHeartbeat: () => {
+          clearInterval(timer);
+        },
+      };
+    } catch (err) {
+      this.logger.error(
+        `[daemon] could not bind task run ${runId}: ${(err as Error).message}; ` +
+          'children will not be registry-tracked for this task',
+      );
+    }
+  }
+
+  /** Kill the task's registered children, release its run lock, unbind. */
+  private async unbindTaskRun(task: QueuedTask): Promise<void> {
+    const bound = this.taskRun;
+    if (!bound || bound.runId !== `r_daemon-${task.taskId}`) return;
+    this.taskRun = undefined;
+    bound.stopHeartbeat();
+    await killRunChildren(this.paths, bound.runId).catch(() => undefined);
+    unbindRun();
+    await releaseLock(bound.store.dir, process.pid).catch(() => undefined);
+  }
+
+  // -------------------------------------------------------------------------
   // Quarantine / helpers
   // -------------------------------------------------------------------------
 
@@ -1334,8 +1609,15 @@ export class AutonomousDaemon {
     // The watchdog and the IMPLEMENT loop can both observe the same trip.
     if (this.quarantinedTaskIds.has(task.taskId)) return;
     this.quarantinedTaskIds.add(task.taskId);
+    // Any quarantine consumes a pending watchdog stall for this task, so the
+    // escalation timer can never tombstone it a second time.
+    if (this.stallPendingTaskId === task.taskId) this.clearStallPending();
     this.consecutiveTaskFailures++;
-    const treeHash = task.worktreePath ? await this.worktreeTreeHash(task.worktreePath) : undefined;
+    // Guarded: a git spawn failure here must not wedge quarantine (the
+    // watchdog latch fix depends on this path completing).
+    const treeHash = task.worktreePath
+      ? await this.worktreeTreeHash(task.worktreePath).catch(() => undefined)
+      : undefined;
     try {
       const failure: {
         failureStage: DaemonState;
@@ -1370,6 +1652,12 @@ export class AutonomousDaemon {
     } catch {
       // The tombstone already deleted the task row; the step may fail. Best effort.
     }
+    // Dispose the task context (sandbox session + scratch dir) BEFORE the
+    // worktree is removed: no sandboxed process may hold the tree while it
+    // is destroyed. (LEARN disposes too; quarantine previously leaked both.)
+    await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+      () => undefined,
+    );
     await this.releaseWorktree(task).catch(() => undefined);
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);
@@ -1377,6 +1665,9 @@ export class AutonomousDaemon {
   }
 
   private async releaseWorktree(task: QueuedTask): Promise<void> {
+    // Kill the task's persistent shells first: a live bash in a worktree
+    // about to be removed holds its cwd/files and outlives the task.
+    if (task.worktreePath) defaultSessionPool.reset(task.worktreePath);
     if (this.worktrees) await this.worktrees.destroy(task.taskId);
     // Minimal stub (no worktree manager): work was done in place; nothing to release.
   }
