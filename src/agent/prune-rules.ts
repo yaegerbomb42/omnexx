@@ -1,5 +1,6 @@
 import type { ContentBlock, Message } from '../providers/types.js';
 import { readTargets, shownReadTargets, type ReadTarget } from '../tools/read.js';
+import { symbolRefFiles, symbolShownTargets } from '../tools/read-symbol.js';
 
 /**
  * Continuous, model-free pruning of material later steps made dead weight, on top of
@@ -11,7 +12,8 @@ import { readTargets, shownReadTargets, type ReadTarget } from '../tools/read.js
  * - stale read (evicted): a `read` of a file a newer read in this history supersedes. The whole
  *   body goes, leaving a one-line pointer to the newest version; the head of the original is kept
  *   so the cached prompt prefix still hits up to that block;
- * - stale read: a `read` of a file that was edited or rewritten afterwards (its lines moved on);
+ * - stale read: a `read`/`read_symbol` of a file that was edited or rewritten afterwards (its
+ *   lines moved on; a read_symbol's files come from the blocks its result shows);
  * - failed edit: an edit that failed on a file a later edit of the same file changed;
  * - covered search: a `search`/`list` result whose files were all read afterwards;
  * - narration: assistant text of old turns that also called tools ("let me look at …"),
@@ -46,7 +48,7 @@ export const EDIT_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
   'replace_lines',
 ]);
-export const READ_TOOLS: ReadonlySet<string> = new Set(['read']);
+export const READ_TOOLS: ReadonlySet<string> = new Set(['read', 'read_symbol']);
 export const SEARCH_TOOLS: ReadonlySet<string> = new Set(['search', 'outline', 'list']);
 
 interface Result {
@@ -54,6 +56,10 @@ interface Result {
   name: string;
   /** Every file the call targeted (a batched read has several; edits and searches one). */
   targets: readonly ReadTarget[];
+  /** Byte blocks the result still shows: a read's shown sections, a read_symbol's blocks. */
+  shown: readonly { path: string; start: number; end: number }[];
+  /** Files named by a read_symbol result's caller/callee refs (empty for every other tool). */
+  refFiles: readonly string[];
   isError: boolean;
   content: string;
 }
@@ -79,10 +85,25 @@ const isStub = (s: string): boolean =>
 
 /** Targets of any call: a read's files, else its single `path` (edits, searches). */
 function targetsOf(name: string, input: unknown): readonly ReadTarget[] {
-  if (READ_TOOLS.has(name)) return readTargets(input);
+  if (name === 'read') return readTargets(input);
   if (typeof input !== 'object' || input === null) return [];
   const p = (input as Record<string, unknown>).path;
   return typeof p === 'string' ? [{ path: p }] : [];
+}
+
+/**
+ * Byte blocks a result shows. A plain read's come from its numbered rows; a read_symbol's
+ * from its `file:start-end` blocks — its input names a symbol, so only the result says
+ * which files (and ranges) the model actually saw.
+ */
+function shownOf(
+  name: string,
+  content: string,
+  targets: readonly ReadTarget[],
+): readonly { path: string; start: number; end: number }[] {
+  if (name === 'read') return shownReadTargets(content, targets);
+  if (name === 'read_symbol') return symbolShownTargets(content);
+  return [];
 }
 
 function results(messages: readonly Message[]): Result[] {
@@ -96,10 +117,13 @@ function results(messages: readonly Message[]): Result[] {
       if (b.type !== 'tool_result') return;
       const call = calls.get(b.toolUseId);
       if (!call) return;
+      const targets = targetsOf(call.name, call.input);
       out.push({
         at: [i, j],
         name: call.name,
-        targets: targetsOf(call.name, call.input),
+        targets,
+        shown: shownOf(call.name, b.content, targets),
+        refFiles: call.name === 'read_symbol' ? symbolRefFiles(b.content) : [],
         isError: b.isError === true,
         content: b.content,
       });
@@ -128,29 +152,32 @@ function ruleFor(
 ): { rule: PruneRule; why: string } | undefined {
   if (r.content.length < MIN_PRUNE_CHARS || isStub(r.content)) return undefined;
   // A read is stale only when every file it shows was edited afterwards; one edited file in a
-  // batch leaves the other sections current, so the result stays.
-  if (
-    READ_TOOLS.has(r.name) &&
-    !r.isError &&
-    r.targets.length > 0 &&
-    r.targets.every((t) => laterEditOf(later, t.path))
-  )
-    return {
-      rule: 'stale_read',
-      why:
-        r.targets.length === 1
-          ? `${String(r.targets[0]?.path)} was edited after this read; read it again`
-          : 'every file in this read was edited after it; read them again',
-    };
+  // batch leaves the other sections current, so the result stays. A read_symbol's shown files
+  // come from its result blocks, and its caller/callee refs count too: their line snippets
+  // stay valid until their own files are edited.
+  if (READ_TOOLS.has(r.name) && !r.isError) {
+    const files =
+      r.name === 'read_symbol'
+        ? r.shown.length
+          ? [...new Set([...r.shown.map((t) => t.path), ...r.refFiles])]
+          : []
+        : r.targets.map((t) => t.path);
+    if (files.length > 0 && files.every((p) => laterEditOf(later, p)))
+      return {
+        rule: 'stale_read',
+        why:
+          files.length === 1
+            ? `${String(files[0])} was edited after this read; read it again`
+            : 'every file in this read was edited after it; read them again',
+      };
+  }
   const editPath = r.targets[0]?.path;
   if (EDIT_TOOLS.has(r.name) && r.isError && editPath && laterEditOf(later, editPath))
     return { rule: 'failed_edit', why: `this edit of ${editPath} failed; a later edit succeeded` };
   if (SEARCH_TOOLS.has(r.name) && !r.isError) {
     const read = new Set(
       later.flatMap((l) =>
-        READ_TOOLS.has(l.name) && !l.isError
-          ? shownReadTargets(l.content, l.targets).map((t) => t.path)
-          : [],
+        READ_TOOLS.has(l.name) && !l.isError ? l.shown.map((t) => t.path) : [],
       ),
     );
     if (coveredBy(r.content, read))
@@ -162,13 +189,15 @@ function ruleFor(
 /**
  * Position in `all` of the newest live read of each path. "Live" means it still carries the file's
  * body, so an evicted or cleared read can never be the version a pointer sends the model to. A
- * batched read registers only the sections that actually show bytes.
+ * batched read registers only the sections that actually show bytes. Only plain reads register:
+ * a read_symbol shows one symbol's lines, so pointing an evicted full read at it would claim
+ * coverage the symbol result doesn't have.
  */
 function newestReadOf(all: readonly Result[]): Map<string, number> {
   const newest = new Map<string, number>();
   all.forEach((r, k) => {
-    if (!READ_TOOLS.has(r.name) || r.isError || isStub(r.content)) return;
-    for (const t of shownReadTargets(r.content, r.targets)) newest.set(t.path, k);
+    if (r.name !== 'read' || r.isError || isStub(r.content)) return;
+    for (const t of r.shown) newest.set(t.path, k);
   });
   return newest;
 }
@@ -199,9 +228,11 @@ function hitFor(
   if (r.content.length < MIN_PRUNE_CHARS || isStub(r.content)) return undefined;
   // Eviction beats the plain stale-read stub: when a newer version of the file is already in the
   // history the old body is pure duplication, and the pointer says where the current one is. A
-  // batched read evicts only when every section it shows has a newer live read.
-  if (READ_TOOLS.has(r.name) && !r.isError) {
-    const shown = shownReadTargets(r.content, r.targets);
+  // batched read evicts only when every section it shows has a newer live read. A read_symbol
+  // evicts the same way — a newer plain read of every file it shows covers its bytes — unless it
+  // carries caller/callee refs, whose cross-file information no plain read replaces.
+  if (READ_TOOLS.has(r.name) && !r.isError && !r.refFiles.length) {
+    const shown = r.shown;
     if (shown.length > 0 && shown.every((t) => (newest.get(t.path) ?? -1) > k)) {
       const stub = evictedStub(r, shown.map((t) => t.path));
       const saved = r.content.length - stub.length;

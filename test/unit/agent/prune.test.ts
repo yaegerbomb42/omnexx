@@ -163,3 +163,70 @@ describe('pruneSuperseded: dead weight out, without a model', () => {
     expect(out[3]).toMatch(/^a\+b v2/);
   });
 });
+
+describe('pruneSuperseded: read_symbol coverage', () => {
+  /** A read_symbol result: `file:start-end` header plus numbered rows, big enough to stub. */
+  const symbol = (file: string, start: number, n = 40, extra = ''): string =>
+    [
+      `${file}:${String(start)}-${String(start + n - 1)}`,
+      ...Array.from(
+        { length: n },
+        (_, i) =>
+          `${String(start + i).padStart(5)} export const v${String(i)} = ${'x'.repeat(40)};`,
+      ),
+      ...(extra ? [extra] : []),
+    ].join('\n');
+
+  it('stubs a read_symbol a later whole-file read supersedes', () => {
+    const msgs = [
+      ...step('read_symbol', { symbol: 'orderTotal' }, symbol('src/a.ts', 7)),
+      ...step('read', { path: 'src/a.ts' }, big('a v2')),
+    ];
+    const out = results(pruneSuperseded(msgs).messages);
+    expect(out[0]).toMatch(/^\[superseded by omnexx: src\/a\.ts was read again later/);
+    expect(out[1]).toMatch(/^a v2/);
+  });
+
+  it('a read_symbol never supersedes an earlier plain read of the same file', () => {
+    const msgs = [
+      ...step('read', { path: 'src/a.ts' }, big('a v1')),
+      ...step('read_symbol', { symbol: 'orderTotal', path: 'src/a.ts' }, symbol('src/a.ts', 7)),
+    ];
+    expect(pruneSuperseded(msgs).pruned).toBe(0);
+  });
+
+  it('range coverage decides: a covering re-read supersedes, a narrower one does not', () => {
+    const covered = [
+      ...step('read_symbol', { symbol: 'orderTotal' }, symbol('src/a.ts', 10, 31)), // lines 10-40
+      ...step('read', { path: 'src/a.ts', start: 1, end: 50 }, big('a 1-50')),
+    ];
+    expect(results(pruneSuperseded(covered).messages)[0]).toMatch(/was read again later/);
+    const narrower = [
+      ...step('read_symbol', { symbol: 'orderTotal' }, symbol('src/a.ts', 10, 31)),
+      ...step('read', { path: 'src/a.ts', start: 15, end: 20 }, big('a 15-20')),
+    ];
+    expect(pruneSuperseded(narrower).pruned).toBe(0);
+  });
+
+  it('stubs a read_symbol edited and read again, even by a narrower re-read', () => {
+    const msgs = [
+      ...step('read_symbol', { symbol: 'orderTotal' }, symbol('src/a.ts', 10, 31)),
+      ...step('str_replace', { path: 'src/a.ts' }, 'ok'),
+      ...step('read', { path: 'src/a.ts', start: 15, end: 20 }, big('a 15-20')),
+    ];
+    expect(results(pruneSuperseded(msgs).messages)[0]).toMatch(/was edited and read again later/);
+  });
+
+  it('keeps a read_symbol carrying callers even when its file is read again whole', () => {
+    const msgs = [
+      ...step(
+        'read_symbol',
+        { symbol: 'orderTotal', depth: 1 },
+        symbol('src/a.ts', 7, 40, 'Callers (1):\n  src/b.ts:4  const t = orderTotal(order);'),
+      ),
+      ...step('read', { path: 'src/a.ts' }, big('a v2')),
+      ...step('read', { path: 'src/b.ts' }, big('b v2')),
+    ];
+    expect(pruneSuperseded(msgs).pruned).toBe(0);
+  });
+});

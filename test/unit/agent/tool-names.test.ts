@@ -4,6 +4,7 @@ import { multiEditTool, strReplaceTool, writeFileTool } from '../../../src/tools
 import { listTool } from '../../../src/tools/list.js';
 import { outlineTool } from '../../../src/tools/outline.js';
 import { readTool } from '../../../src/tools/read.js';
+import { readSymbolTool } from '../../../src/tools/read-symbol.js';
 import { replaceLinesTool } from '../../../src/tools/replace-lines.js';
 import { searchTool } from '../../../src/tools/search.js';
 
@@ -13,8 +14,8 @@ import { searchTool } from '../../../src/tools/search.js';
  * shared constants to the real tool objects so a rename breaks this test, not the pruning.
  */
 describe('prune tool-name constants match the registry', () => {
-  it('READ_TOOLS names the read tool', () => {
-    expect([...READ_TOOLS]).toEqual([readTool.name]);
+  it('READ_TOOLS names the read-like tools', () => {
+    expect([...READ_TOOLS].sort()).toEqual([readTool.name, readSymbolTool.name].sort());
   });
 
   it('EDIT_TOOLS names every edit tool', () => {

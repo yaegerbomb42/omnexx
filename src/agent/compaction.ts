@@ -4,6 +4,7 @@ import type { ContentBlock, Message } from '../providers/types.js';
 import { enforceBudget } from './budget-guard.js';
 import { EDIT_TOOLS, READ_TOOLS, SEARCH_TOOLS, pruneRules } from './prune-rules.js';
 import { readTargets, type ReadTarget } from '../tools/read.js';
+import { symbolRefFiles, symbolShownTargets } from '../tools/read-symbol.js';
 import {
   WORKING_STATE_HEADER,
   analysisIn,
@@ -254,18 +255,16 @@ function sameSearchInput(a: Record<string, unknown>, b: Record<string, unknown>)
  * Does a later edit invalidate an earlier read of `path`, and is there a later read that
  * restores the file's contents? A read becomes stale when a later edit of the same path is
  * followed by a later read of that path (any range), but keep it if no later read exists.
+ * A later read_symbol counts only for the files its result actually shows.
  */
-function readSupersededByEditThenRead(
-  path: string,
-  later: readonly { call: CallInfo }[],
-): boolean {
+function readSupersededByEditThenRead(path: string, later: readonly OrderEntry[]): boolean {
   let sawEdit = false;
-  for (const { call: c } of later) {
-    if (EDIT_TOOLS.has(c.name) && field(c.input, 'path') === path) sawEdit = true;
+  for (const l of later) {
+    if (EDIT_TOOLS.has(l.call.name) && field(l.call.input, 'path') === path) sawEdit = true;
     else if (
       sawEdit &&
-      READ_TOOLS.has(c.name) &&
-      readTargets(c.input).some((t) => t.path === path)
+      READ_TOOLS.has(l.call.name) &&
+      l.shownTargets.some((t) => t.path === path)
     )
       return true;
   }
@@ -284,6 +283,14 @@ interface OrderEntry {
   isError: boolean;
   size: number;
   done: boolean;
+  /**
+   * Coverage this result claims: a plain read's input targets (unchanged semantics), or a
+   * read_symbol's shown blocks — its input names a symbol, so only the result says which
+   * ranges it covers. Empty for non-reads.
+   */
+  shownTargets: readonly ReadTarget[];
+  /** A read_symbol result carrying caller/callee refs; plain reads never replace those. */
+  hasRefs: boolean;
 }
 
 /**
@@ -320,6 +327,13 @@ function collectOrder(messages: readonly Message[], calls: Map<string, CallInfo>
         isError: b.isError === true,
         size: b.content.length,
         done: b.content.startsWith(SUPERSEDED_PREFIX) || b.content.startsWith(CLEARED_PREFIX),
+        shownTargets:
+          call.name === 'read'
+            ? readTargets(call.input)
+            : call.name === 'read_symbol'
+              ? symbolShownTargets(b.content)
+              : [],
+        hasRefs: call.name === 'read_symbol' && symbolRefFiles(b.content).length > 0,
       });
     });
   });
@@ -327,10 +341,14 @@ function collectOrder(messages: readonly Message[], calls: Map<string, CallInfo>
 }
 
 function readReason(r: OrderEntry, later: readonly OrderEntry[]): string | undefined {
-  const targets = readTargets(r.call.input);
+  // A read_symbol with caller/callee refs is never superseded here: covering reads replace
+  // its bytes, not the cross-file caller information. Staleness (pruneRules) still applies
+  // once every file it shows or names was edited.
+  if (r.hasRefs) return undefined;
+  const targets = r.shownTargets;
   if (!targets.length) return undefined;
   const laterTargets = later.flatMap((l) =>
-    READ_TOOLS.has(l.call.name) ? readTargets(l.call.input) : [],
+    READ_TOOLS.has(l.call.name) ? l.shownTargets : [],
   );
   // A batched read is superseded only when every file it shows was read again later (covering
   // range) or edited and read again; one uncovered file keeps the whole result.
