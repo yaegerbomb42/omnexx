@@ -164,6 +164,18 @@ export function renderTriage(
     out.push(
       `Gate ${r.name}: ${v.reason ?? 'failed'}${real.length ? '' : ' (no parsed failures; see read_log)'}`,
     );
+    if (r.stagnant) {
+      out.push(
+        'Re-run skipped: the tree is unchanged since this exact failure — fix the failure or change the approach; re-running will not change the result.',
+      );
+    }
+    if (r.selection) {
+      out.push(
+        r.selection.fallback
+          ? `Full suite ran (affected-test selection fell back: ${r.selection.reason}).`
+          : `Affected tests only: ${r.selection.reason}.`,
+      );
+    }
     const files = new Set<string>();
     for (const x of real.slice(0, MAX_FAILURES)) {
       const where = x.failure.location ? ` (${x.failure.location})` : '';
