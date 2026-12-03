@@ -361,4 +361,50 @@ describe('continueWith', () => {
       2,
     );
   });
+
+  it('skips redundant EXECUTE_PROMPT segment when think segment already mutated files and passes checks', async () => {
+    const segs: Segment[] = [];
+    const checked: number[] = [];
+    let count = 0;
+    const io: SessionIO = {
+      segment: (seg) => {
+        segs.push(seg);
+        count++;
+        return Promise.resolve({
+          end: 'done',
+          turns: 2,
+          finalText: 'edited and tested',
+          usage: { uncached: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5 },
+          usd: 0,
+          messages: [
+            ...seg.history,
+            seg.first,
+            {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 'm1', name: 'multi_edit', input: { path: 'a.ts', edits: [] } }],
+            },
+            {
+              role: 'user',
+              content: [{ type: 'tool_result', toolUseId: 'm1', content: 'edited a.ts' }],
+            },
+            { role: 'assistant', content: [{ type: 'text', text: 'edited and tested' }] },
+          ],
+        });
+      },
+      check: () => {
+        checked.push(1);
+        return Promise.resolve(pass('t-direct'));
+      },
+      review: () => Promise.resolve(undefined),
+      restore: () => Promise.resolve(),
+      emit: () => undefined,
+    };
+
+    const out = await runThinkLoop(first, io, limits);
+    expect(out.end).toBe('done');
+    expect(out.green).toBe(true);
+    expect(count).toBe(1);
+    expect(checked).toHaveLength(1);
+    expect(segs).toHaveLength(1);
+  });
 });

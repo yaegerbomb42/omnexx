@@ -193,4 +193,56 @@ describe('speculative pool tail-latency hedging', () => {
     expect(hedged[0]?.winner).toBe('hedge');
     expect(hedged[0]?.winnerModel).toBe('mistral:m1');
   });
+
+  it('cools primary provider when primary throws 401 inside a winning hedge race', async () => {
+    const repo = await makeRepo();
+    const toolCtx = await toolContext(repo);
+    const events: OmnexxEvent[] = [];
+    toolCtx.events.onEvent((e) => events.push(e));
+    const cooled: { provider: string; ms: number }[] = [];
+
+    const authFailProvider: Provider = {
+      name: 'auth-fail',
+      complete: (req: CompletionRequest): Promise<CompletionResponse> => {
+        if (req.route === 'ollama') {
+          return Promise.reject(new ProviderError('ollama error 401: Unauthorized', { retryable: false, status: 401 }));
+        }
+        return Promise.resolve({
+          model: req.model,
+          stopReason: 'end_turn',
+          content: [{ type: 'text', text: 'nvidia-ok' }],
+          usage: { uncached: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5 },
+        });
+      },
+    };
+
+    const res = await runAgentLoop(
+      {
+        system: [{ text: 'sys' }],
+        first: { role: 'user', content: [{ type: 'text', text: 'go' }] },
+        tools: [],
+      },
+      {
+        provider: authFailProvider,
+        models: [cheapModel('ollama', 'bad-auth'), cheapModel('nvidia', 'good')],
+        tools: [],
+        toolCtx,
+        budget: budgetSchema.parse({}),
+        maxTokens: 256,
+        clock: new FakeClock(),
+        events: toolCtx.events,
+        hedgeDelayMs: 500,
+        coolProvider: (providerName, ms) => {
+          cooled.push({ provider: providerName, ms });
+        },
+        spentUsd: () => 0,
+        onUsage: () => Promise.resolve(),
+        control: () => Promise.resolve('continue'),
+      },
+    );
+
+    expect(res.finalText).toBe('nvidia-ok');
+    expect(cooled).toEqual([{ provider: 'ollama', ms: 30 * 60_000 }]);
+    expect(events.some((e) => e.type === 'provider.failover' && e.provider === 'ollama')).toBe(true);
+  });
 });

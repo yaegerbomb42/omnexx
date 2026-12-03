@@ -1106,6 +1106,23 @@ export async function runAgentLoop(
             const ref = `${m.provider}:${m.id}`;
             const sentAt = deps.clock.now();
             deps.onRequest?.({ model: ref, inputTokens: estimate });
+            const coolFailedCandidate = (cand: (typeof order)[number], err: unknown): void => {
+              if (!shouldFailover(err)) return;
+              if (deps.markExhausted && isQuotaError(err))
+                deps.markExhausted(`${cand.provider}:${cand.id}`);
+              else if (!err.contentFilter)
+                deps.coolProvider?.(cand.provider, err.retryable ? 60_000 : 30 * 60_000);
+              if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
+                deps.markRateLimited?.(`${cand.provider}:${cand.id}`, RATE_LIMITED_FOR_MS);
+              deps.events.emit('provider.failover', {
+                provider: cand.provider,
+                model: cand.id,
+                error: err.message,
+                status: err.status,
+                purpose: deps.purpose ?? 'main',
+                estimatedInputTokens: lastEstimate,
+              });
+            };
             try {
               if (backupEntry) {
                 hedgedThisAttempt = true;
@@ -1116,6 +1133,9 @@ export async function runAgentLoop(
                   delayMs: hedgeMs,
                   ...(deps.signal ? { signal: deps.signal } : {}),
                   canFailover: shouldFailover,
+                  onAttemptError: (cand, err) => {
+                    coolFailedCandidate(cand, err);
+                  },
                   now: () => deps.clock.now(),
                   run: async (cand, sig) => {
                     const cReq = cand === m ? req : buildReq(cand);
@@ -1759,7 +1779,16 @@ export async function runAgentLoop(
     for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
     if (calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true)) changedSomething = true;
     const lone = calls.length === 1 ? calls[0] : undefined;
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name)) {
+    const isBatchedCall = (c: (typeof calls)[number]): boolean => {
+      if (typeof c.input !== 'object' || c.input === null) return false;
+      const inp = c.input as Record<string, unknown>;
+      if (c.name === 'read' && Array.isArray(inp.files) && inp.files.length > 1) return true;
+      if (c.name === 'outline' && Array.isArray(inp.paths) && inp.paths.length > 1) return true;
+      if (c.name === 'search' && typeof inp.pattern === 'string' && /[^\\]\|/.test(inp.pattern))
+        return true;
+      return false;
+    };
+    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });
@@ -1797,9 +1826,10 @@ export async function runAgentLoop(
 
     const anyTurnToolError = results.some((b) => b.type === 'tool_result' && b.isError === true);
     const anyTurnMutated = calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true);
-    if (anyTurnToolError || !anyTurnMutated) {
+    // Clean Turn-1 read-only orientation is expected, not a stall; only Turn 2+ without edits or any tool error stalls.
+    if (anyTurnToolError || (!anyTurnMutated && turns > 1)) {
       consecutiveStalls += 1;
-    } else {
+    } else if (anyTurnMutated) {
       consecutiveStalls = 0;
     }
 

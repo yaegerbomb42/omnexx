@@ -48,6 +48,7 @@ export async function completeWithHedge<M extends HedgeModelSpec, R>(opts: {
   delayMs: number;
   signal?: AbortSignal;
   canFailover?: (err: unknown) => boolean;
+  onAttemptError?: (model: M, err: unknown) => void;
   run: (model: M, signal: AbortSignal) => Promise<R>;
   now?: () => number;
 }): Promise<HedgeOutcome<M, R>> {
@@ -117,6 +118,7 @@ export async function completeWithHedge<M extends HedgeModelSpec, R>(opts: {
         .catch((err: unknown) => {
           backupDone = true;
           backupErr = err;
+          if (!backupCtl.signal.aborted) opts.onAttemptError?.(opts.backup, err);
           failIfAllDone();
         });
     };
@@ -145,6 +147,7 @@ export async function completeWithHedge<M extends HedgeModelSpec, R>(opts: {
       .catch((err: unknown) => {
         primaryDone = true;
         primaryErr = err;
+        if (!primaryCtl.signal.aborted) opts.onAttemptError?.(opts.primary, err);
         const allowFailover = opts.canFailover ? opts.canFailover(err) : true;
         if (!allowFailover && !settled) {
           settled = true;

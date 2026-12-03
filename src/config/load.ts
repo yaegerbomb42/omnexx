@@ -78,7 +78,6 @@ const REMOVED_LEGACY_SECTIONS: ReadonlySet<string> = new Set([
   'darwin',
   'notify',
   'trigger',
-  'workers',
   'swarm',
   'ogts',
   'fsm',
