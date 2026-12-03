@@ -6,7 +6,7 @@ import { extname, join } from 'node:path';
 import { registerChild, unregisterChild } from '../core/process-registry.js';
 import { runShell } from '../core/exec.js';
 import { rangeHash } from './anchors.js';
-import { checkTs, TS_EXTENSIONS, type Diag } from './ts-check.js';
+import { checkTs, checkTsBatch, TS_EXTENSIONS, type Diag } from './ts-check.js';
 import type { ToolContext } from './types.js';
 
 interface TsParseDiag {
@@ -797,6 +797,31 @@ export function renderWriteGuardRejection(
     `the current file does not have. Nothing was written — the file on disk is unchanged. ` +
     `Fix and retry write_file:\n${rows.join('\n')}${more}${warnNote}${snippet}`;
   return text.length > MAX_GUARD_CHARS ? `${text.slice(0, MAX_GUARD_CHARS - 1)}…` : text;
+}
+
+/** Module-resolution codes that never block a write (alias used by the batch guard). */
+export const MODULE_RESOLUTION_CODES: ReadonlySet<string> = NON_BLOCKING_DIAG_CODES;
+
+/**
+ * Net-new diagnostics for a whole edit set with every candidate text applied at once, so a
+ * consistent cross-file change (rename + call sites) checks clean while an incomplete set
+ * flags the files left behind. Null when the checker cannot run (callers fail open to
+ * syntax-only and say so).
+ */
+export async function diagnoseBatchInMemory(
+  ctx: ToolContext,
+  files: readonly { abs: string; before: string; after: string }[],
+  timeoutMs = DIAG_TIMEOUT_MS * 2,
+): Promise<Diag[] | null> {
+  if (!onHost(ctx)) return null;
+  const tsFiles = files.filter((f) => TS_EXTENSIONS.test(f.abs));
+  if (!tsFiles.length) return null;
+  const pair = await checkTsBatch(
+    ctx.jail.root,
+    tsFiles.map((f) => ({ file: f.abs, before: f.before, after: f.after })),
+    timeoutMs,
+  );
+  return pair ? newDiags(pair.before, pair.after) : null;
 }
 
 /**

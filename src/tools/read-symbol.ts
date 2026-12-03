@@ -323,7 +323,7 @@ export const _internal = {
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
   description:
-    'Read a symbol by name: definition, lines, types; depth 2: callee bodies + call sites.',
+    'Read a symbol by name: definition, lines, types; depth 2: callee bodies + sites.',
   schema,
   readOnly: true,
   concurrent: true,

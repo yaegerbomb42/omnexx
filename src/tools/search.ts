@@ -281,7 +281,7 @@ let searchExecutions = 0;
 
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep), grouped by file with symbol tags; many files → counts. Scope via path/glob.`,
+  description: `Regex search (ripgrep), grouped by file with symbol tags; many files → counts. Scope: path/glob.`,
   schema,
   readOnly: true,
   concurrent: true,
