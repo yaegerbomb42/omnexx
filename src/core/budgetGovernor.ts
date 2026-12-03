@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { readJson, writeJsonAtomic } from './atomic.js';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { readJson, writeFileAtomicSync, writeJsonAtomic } from './atomic.js';
 
 /** Price per token for a model's input and output. */
 export interface ModelPrices {
@@ -113,6 +113,47 @@ export interface BudgetLedger {
   record(entry: LedgerEntry): void;
 }
 
+/**
+ * The ledger on disk is unreadable or malformed. Thrown by
+ * {@link JsonFileBudgetLedger.entries} (and therefore by `record`, which reads
+ * first) so spend accounting fails closed: the budget gate turns this into
+ * not-ok and the governor opens its circuit breaker, instead of the old
+ * behaviour of silently reading zero spend and overwriting history.
+ */
+export class BudgetLedgerCorruptError extends Error {
+  readonly path: string;
+  /** Where the corrupt file was quarantined, when the rename succeeded. */
+  readonly quarantinedTo: string | undefined;
+
+  constructor(path: string, reason: string, quarantinedTo?: string) {
+    super(
+      `budget ledger at ${path} is corrupt: ${reason}` +
+        (quarantinedTo !== undefined ? ` (quarantined to ${quarantinedTo})` : ''),
+    );
+    this.name = 'BudgetLedgerCorruptError';
+    this.path = path;
+    this.quarantinedTo = quarantinedTo;
+  }
+}
+
+/**
+ * Strict shape check for one ledger entry. Every field must be present and
+ * well-typed, numbers finite and non-negative — a single malformed entry
+ * poisons the ledger (returns null) rather than slipping NaN/Infinity into
+ * the governor's sums, where every cap comparison would silently pass.
+ */
+function validateLedgerEntry(raw: unknown): LedgerEntry | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const e = raw as Record<string, unknown>;
+  const { at, usd, tokens, taskId, shipped } = e;
+  if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof taskId !== 'string') return null;
+  if (typeof shipped !== 'boolean') return null;
+  return { at, usd, tokens, taskId, shipped };
+}
+
 /** In-memory ledger (tests, or a daemon that persists elsewhere). */
 export class MemoryBudgetLedger implements BudgetLedger {
   private list: LedgerEntry[] = [];
@@ -122,6 +163,9 @@ export class MemoryBudgetLedger implements BudgetLedger {
   }
 
   record(entry: LedgerEntry): void {
+    if (validateLedgerEntry(entry) === null) {
+      throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
+    }
     this.list.push(entry);
   }
 }
@@ -131,31 +175,104 @@ export class MemoryBudgetLedger implements BudgetLedger {
  * state store in this repo, so per the daemon spec the ledger is a JSON file, not a
  * second SQLite wrapper; the shared table name `budget_ledger` is kept as the file stem
  * so a future SQLite migration can adopt it without renaming callers.
+ *
+ * Integrity contract (fail closed):
+ * - Writes are crash-safe (fsync'd atomic rename, random tmp suffix).
+ * - A missing file is a legitimately empty ledger.
+ * - Anything else unreadable — bad JSON, a non-array root, one malformed
+ *   entry — is corruption: the file is quarantined to
+ *   `budget_ledger.json.corrupt-<timestamp>-<rand>`, a `budget_ledger.json.corrupt`
+ *   marker is left behind, and {@link BudgetLedgerCorruptError} is thrown.
+ *   The marker keeps every later read (including after a restart, when the
+ *   quarantined file's absence would otherwise read as "empty") fail-closed
+ *   until a human inspects the quarantine and removes the marker.
+ * - `record()` reads first, so corruption makes it throw instead of
+ *   overwriting history with a fresh one-entry ledger.
  */
 export class JsonFileBudgetLedger implements BudgetLedger {
   constructor(private readonly path: string) {}
 
+  private get corruptMarkerPath(): string {
+    return `${this.path}.corrupt`;
+  }
+
   entries(): LedgerEntry[] {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(this.path, 'utf8'));
-      if (!Array.isArray(parsed)) return [];
-      return (parsed as LedgerEntry[]).filter(
-        (e) => typeof e.at === 'number' && typeof e.usd === 'number',
+    if (existsSync(this.corruptMarkerPath)) {
+      throw new BudgetLedgerCorruptError(
+        this.path,
+        'previously quarantined; inspect the .corrupt-* file, restore or repair the ledger, ' +
+          'then remove the .corrupt marker to recover',
       );
-    } catch {
-      return [];
     }
+    let raw: string;
+    try {
+      raw = readFileSync(this.path, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw this.quarantine(`unreadable ledger: ${(err as Error).message}`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw this.quarantine(`invalid JSON: ${(err as Error).message}`);
+    }
+    if (!Array.isArray(parsed)) {
+      throw this.quarantine('ledger root is not an array');
+    }
+    const entries: LedgerEntry[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const entry = validateLedgerEntry(parsed[i]);
+      if (entry === null) {
+        throw this.quarantine(`entry ${i} is malformed: ${JSON.stringify(parsed[i])}`);
+      }
+      entries.push(entry);
+    }
+    return entries;
   }
 
   record(entry: LedgerEntry): void {
+    // Validate before writing: a malformed entry (e.g. a NaN cost from a
+    // pricing slip) must fail here, loudly, instead of poisoning the file
+    // so the next read quarantines the whole history.
+    if (validateLedgerEntry(entry) === null) {
+      throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
+    }
+    // Reads first: on corruption this throws before any write, so history is
+    // never silently replaced by a fresh ledger.
     const all = [...this.entries(), entry];
     // Drop anything older than the longest window (24 h) plus an hour of slack.
     const cutoff = entry.at - 25 * 3_600_000;
     const kept = all.filter((e) => e.at > cutoff);
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp-${process.pid}`;
-    writeFileSync(tmp, `${JSON.stringify(kept)}\n`, 'utf8');
-    renameSync(tmp, this.path);
+    writeFileAtomicSync(this.path, `${JSON.stringify(kept)}\n`);
+  }
+
+  /** Quarantine the corrupt file, leave the fail-closed marker, log loudly. */
+  private quarantine(reason: string): BudgetLedgerCorruptError {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const quarantinedTo = `${this.path}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
+    let moved: string | undefined;
+    try {
+      renameSync(this.path, quarantinedTo);
+      moved = quarantinedTo;
+    } catch {
+      // The file may already be gone (unreadable-ledger path); the marker
+      // below still keeps reads fail-closed.
+    }
+    try {
+      writeFileAtomicSync(
+        this.corruptMarkerPath,
+        `${JSON.stringify({ at: Date.now(), reason, quarantinedTo: moved ?? null }, null, 2)}\n`,
+      );
+    } catch {
+      // Marker write failed; the thrown error still fails this read closed.
+    }
+    console.error(
+      `[omnexx] BUDGET LEDGER CORRUPT at ${this.path}: ${reason}. ` +
+        `Quarantined to ${moved ?? '(rename failed)'}. ` +
+        `Budget enforcement is fail-closed until a human inspects the quarantine and removes ${this.corruptMarkerPath}.`,
+    );
+    return new BudgetLedgerCorruptError(this.path, reason, moved);
   }
 }
 
@@ -318,8 +435,37 @@ export class DaemonBudgetGovernor {
    * Pre-flight check for the next model call, then record it when allowed. Returns the
    * abort action the daemon must take when blocked (`QUARANTINE` on a task-cap trip,
    * `BUDGET_PAUSE` on a window trip, `CIRCUIT_BREAKER` on unproductive spend).
+   *
+   * A corrupt ledger fails closed: the call is refused and the circuit
+   * breaker opens for human inspection, rather than the read error escaping
+   * as an exception or (worse) the spend reading as zero.
    */
   recordUsage(
+    taskId: string,
+    call: { promptTokens: number; outputTokens: number; model: string },
+  ): UsageDecision {
+    try {
+      return this.recordUsageChecked(taskId, call);
+    } catch (err) {
+      if (err instanceof BudgetLedgerCorruptError) {
+        this.circuitOpen = true;
+        this.emit({
+          type: 'CIRCUIT_BREAKER_TRIP',
+          taskId,
+          detail: `budget ledger corrupt; refusing spend until inspected: ${err.message}`,
+        });
+        return {
+          allowed: false,
+          code: 'BUDGET_LEDGER_CORRUPT',
+          action: 'CIRCUIT_BREAKER',
+          detail: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private recordUsageChecked(
     taskId: string,
     call: { promptTokens: number; outputTokens: number; model: string },
   ): UsageDecision {

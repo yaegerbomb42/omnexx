@@ -8,6 +8,11 @@ export interface SandboxRunResult {
   readonly stderr: string;
   readonly timedOut: boolean;
   readonly durationMs: number;
+  /**
+   * Which execution path produced this result: the isolated runtime, or the
+   * host fallback. Set by `SandboxSession.execute`; runtimes may omit it.
+   */
+  readonly executionPath?: 'runtime' | 'host';
 }
 
 export interface SandboxRunOptions {

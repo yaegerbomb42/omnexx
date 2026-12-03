@@ -1,11 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { constants as osConstants } from 'node:os';
 import {
   registerChild,
   unregisterChild,
   type ChildEntry,
   type ChildKind,
 } from '../core/process-registry.js';
+import { scrubEnv } from '../security/env-scrub.js';
 
 /**
  * PtyBridge spawns a sandboxed command under a pseudo-terminal and exposes the
@@ -28,6 +30,32 @@ import {
 export interface PtyExitInfo {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
+  /** True when the bridge killed the process because a `waitForExit` deadline lapsed. */
+  timedOut?: boolean;
+}
+
+/** Exit code reported for a process the bridge killed at a `waitForExit` deadline. */
+export const PTY_TIMEOUT_EXIT_CODE = 124;
+
+/**
+ * Map a signal death to the conventional shell exit code `128 + signo`. A null
+ * signal with no exit code (spawn failure) maps to 1 — a failure is never
+ * reported as success.
+ */
+export function exitCodeForSignal(signal: NodeJS.Signals | null): number {
+  if (signal === null) return 1;
+  const signo = osConstants.signals[signal];
+  return typeof signo === 'number' ? 128 + signo : 1;
+}
+
+/** Reverse signal map (signo → name) for backends that report numeric signals. */
+const SIGNAL_NAME_BY_NUMBER: ReadonlyMap<number, NodeJS.Signals> = new Map(
+  Object.entries(osConstants.signals).map(([name, signo]) => [signo, name as NodeJS.Signals]),
+);
+
+function signalNameFromNumber(signo: number | undefined): NodeJS.Signals | null {
+  if (signo === undefined || signo === 0) return null;
+  return SIGNAL_NAME_BY_NUMBER.get(signo) ?? null;
 }
 
 /**
@@ -61,8 +89,13 @@ export interface PtyBridgeOptions {
   args?: readonly string[];
   /** Working directory for the spawned process. */
   cwd?: string;
-  /** Extra environment merged over the parent's. */
+  /** Extra environment merged over the scrubbed base environment. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Pass the full parent environment (secrets included) instead of the
+   * scrubbed base. Explicit opt-in only; the default scrubs like `daemonEnv`.
+   */
+  envPassthrough?: boolean;
   /** Initial terminal width in columns (used when a real pty is available). */
   cols?: number;
   /** Initial terminal height in rows. */
@@ -75,6 +108,39 @@ export interface PtyBridgeOptions {
   registry?: PtyRegistry;
   /** Backend factory; defaults to node-pty when present, else child_process. */
   backend?: PtyBackendFactory;
+}
+
+/* ----------------------------------------------------------------------------
+ * Spawn target + environment resolution, shared by both backends.
+ * -------------------------------------------------------------------------- */
+
+/** Characters that make a bare command string a shell program, not a binary path. */
+const SHELL_META = /[\s|&;<>()$`\\"'*?~#\n]/;
+
+/**
+ * Resolve what to actually spawn. Callers such as the bash tool hand over a
+ * whole shell command string as `command` with no args; spawning that
+ * directly (no shell) dies with ENOENT on the first space. When no args are
+ * given and the command carries shell syntax, route it through `/bin/sh -c`
+ * so shell strings work. A bare binary name/path still spawns directly.
+ */
+function resolveSpawnTarget(options: PtyBridgeOptions): { file: string; args: readonly string[] } {
+  const args = options.args ?? [];
+  if (args.length === 0 && process.platform !== 'win32' && SHELL_META.test(options.command)) {
+    return { file: '/bin/sh', args: ['-c', options.command] };
+  }
+  return { file: options.command, args };
+}
+
+/**
+ * The environment a PTY child runs with: the scrubbed allowlist environment
+ * (the same `scrubEnv` base `daemonEnv` builds on — no secret-looking names
+ * survive), with the caller's explicit `env` merged over it. The full parent
+ * environment is passed only behind the explicit `envPassthrough` opt-in.
+ */
+function resolveSpawnEnv(options: PtyBridgeOptions): NodeJS.ProcessEnv {
+  const base = options.envPassthrough === true ? { ...process.env } : scrubEnv(process.env);
+  return { ...base, ...options.env, TERM: 'xterm-256color' };
 }
 
 /* ----------------------------------------------------------------------------
@@ -130,21 +196,31 @@ class NodePtyBackend implements PtyBackend {
   private readonly dataCbs = new Set<(chunk: string) => void>();
   private readonly exitCbs = new Set<(info: PtyExitInfo) => void>();
   private exitInfo: PtyExitInfo = { exitCode: null, signal: null };
+  private exitedFlag = false;
 
   constructor(lib: NodePtyLib, options: PtyBridgeOptions) {
-    this.proc = lib.spawn(options.command, options.args ?? [], {
+    const target = resolveSpawnTarget(options);
+    this.proc = lib.spawn(target.file, target.args, {
       name: options.name ?? options.command,
       cols: options.cols ?? 80,
       rows: options.rows ?? 24,
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      env: { ...process.env, ...options.env, TERM: 'xterm-256color' },
+      env: resolveSpawnEnv(options),
       useConpty: true,
     });
     this.proc.onData((data) => {
       for (const cb of this.dataCbs) cb(data);
     });
-    this.proc.onExit((code) => {
-      this.exitInfo = { exitCode: code, signal: null };
+    this.proc.onExit((code, signal) => {
+      if (this.exitedFlag) return;
+      this.exitedFlag = true;
+      const signalName = signalNameFromNumber(signal);
+      // A signal death reports exitCode null + the signal, so callers can map
+      // it to 128+signo instead of mistaking it for a clean exit.
+      this.exitInfo =
+        signalName !== null
+          ? { exitCode: null, signal: signalName }
+          : { exitCode: code, signal: null };
       for (const cb of this.exitCbs) cb(this.exitInfo);
     });
   }
@@ -158,11 +234,21 @@ class NodePtyBackend implements PtyBackend {
   }
 
   write(data: string): void {
-    this.proc.write(data);
+    if (this.exitedFlag) return;
+    try {
+      this.proc.write(data);
+    } catch {
+      // The pty closed between the check and the write; nothing to deliver to.
+    }
   }
 
   resize(cols: number, rows: number): void {
-    this.proc.resize(cols, rows);
+    if (this.exitedFlag) return;
+    try {
+      this.proc.resize(cols, rows);
+    } catch {
+      // Same race as write(): the session is gone.
+    }
   }
 
   onData(cb: (chunk: string) => void): () => void {
@@ -182,8 +268,24 @@ class NodePtyBackend implements PtyBackend {
   kill(signal: NodeJS.Signals = 'SIGTERM'): void {
     try {
       this.proc.kill(signal);
+      return;
     } catch {
-      // already gone
+      // node-pty can refuse (session already reaped); fall through to
+      // signaling the process group directly — node-pty spawns a session
+      // leader, so -pid reaches the whole tree.
+    }
+    if (this.pid > 0) {
+      try {
+        process.kill(-this.pid, signal);
+        return;
+      } catch {
+        // fall through to the bare pid
+      }
+      try {
+        process.kill(this.pid, signal);
+      } catch {
+        // already gone
+      }
     }
   }
 }
@@ -200,15 +302,24 @@ class ChildPtyBackend implements PtyBackend {
   private readonly dataCbs = new Set<(chunk: string) => void>();
   private readonly exitCbs = new Set<(info: PtyExitInfo) => void>();
   private exitInfo: PtyExitInfo = { exitCode: null, signal: null };
+  private exitedFlag = false;
 
   constructor(options: PtyBridgeOptions) {
-    const child = spawn(options.command, options.args ?? [], {
+    const target = resolveSpawnTarget(options);
+    const child = spawn(target.file, target.args, {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env, TERM: 'xterm-256color' },
+      env: resolveSpawnEnv(options),
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     });
     this.child = child;
+    // Permanent no-op error listeners on every stdio stream: a write racing
+    // the child's exit raises EPIPE asynchronously, and an 'error' event
+    // with no listener crashes the whole host process. These stay attached
+    // for the child's lifetime; real failures still surface via 'exit'.
+    child.stdin.on('error', () => {});
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
     child.stdout.on('data', (buf: Buffer) => {
       this.emitData(buf.toString('utf8'));
     });
@@ -216,12 +327,14 @@ class ChildPtyBackend implements PtyBackend {
       this.emitData(buf.toString('utf8'));
     });
     child.on('error', () => {
-      this.exitInfo = { exitCode: null, signal: 'SIGTERM' };
-      this.emitExit(this.exitInfo);
+      // Spawn failure (e.g. ENOENT) or a kill error: the process never ran
+      // or is already gone. Report a plain failure — null code, no signal —
+      // never a fabricated signal death. The once-guard in emitExit keeps a
+      // trailing 'exit' from double-reporting.
+      this.emitExit({ exitCode: null, signal: null });
     });
     child.on('exit', (code, signal) => {
-      this.exitInfo = { exitCode: code, signal };
-      this.emitExit(this.exitInfo);
+      this.emitExit({ exitCode: code, signal });
     });
   }
 
@@ -230,6 +343,9 @@ class ChildPtyBackend implements PtyBackend {
   }
 
   private emitExit(info: PtyExitInfo): void {
+    if (this.exitedFlag) return;
+    this.exitedFlag = true;
+    this.exitInfo = info;
     for (const cb of this.exitCbs) cb(info);
   }
 
@@ -242,7 +358,14 @@ class ChildPtyBackend implements PtyBackend {
   }
 
   write(data: string): void {
-    if (!this.child.stdin.destroyed) this.child.stdin.write(data);
+    if (this.exitedFlag) return;
+    const stdin = this.child.stdin;
+    if (stdin.destroyed || !stdin.writable) return;
+    try {
+      stdin.write(data);
+    } catch {
+      // Raced the child's exit; the permanent error listener absorbs EPIPE.
+    }
   }
 
   resize(): void {
@@ -305,25 +428,36 @@ const builtInRegistry: PtyRegistry = {
  * (or use the `spawnPty` helper), then feed it via `write`, watch `onData`,
  * resize via `resize`, and tear it down with `dispose()`.
  */
+/** Grace between SIGTERM and SIGKILL when the bridge tears a process down. */
+const TERM_GRACE_MS = 3_000;
+/** Bounded wait for the process to actually exit after SIGKILL. */
+const KILL_WAIT_MS = 2_000;
+
 export class PtyBridge {
   private readonly options: PtyBridgeOptions;
   private readonly registry: PtyRegistry;
   private backend: PtyBackend | null = null;
   private disposed = false;
+  private registered = false;
   private readonly dataCbs = new Set<(chunk: string) => void>();
   private readonly exitCbs = new Set<(info: PtyExitInfo) => void>();
   private _exitCode: number | null = null;
   private _exited = false;
-  private exitPromise: Promise<PtyExitInfo> | null = null;
-  private resolveExit: ((info: PtyExitInfo) => void) | null = null;
+  private _timedOut = false;
+  private exitInfo: PtyExitInfo | null = null;
+  private exitedPromise: Promise<void> | null = null;
+  private resolveExited: (() => void) | null = null;
+  private terminatePromise: Promise<void> | null = null;
+  private disposePromise: Promise<void> | null = null;
 
   constructor(options: PtyBridgeOptions) {
     this.options = options;
     this.registry = options.registry ?? builtInRegistry;
   }
 
-  /** Spawn the terminal session. Idempotent. */
+  /** Spawn the terminal session. Idempotent; throws after `dispose()`. */
   start(): this {
+    if (this.disposed) throw new Error('PtyBridge has been disposed');
     if (this.backend !== null) return this;
     const backend = (this.options.backend ?? defaultBackendFactory)(this.options);
     this.backend = backend;
@@ -343,6 +477,7 @@ export class PtyBridge {
         command: this.options.name ?? this.options.command,
         startedAt: Date.now(),
       });
+      this.registered = true;
     }
     return this;
   }
@@ -362,14 +497,16 @@ export class PtyBridge {
     return this._exited;
   }
 
-  /** Write a chunk to the terminal (stdin of the child). */
+  /** Write a chunk to the terminal (stdin of the child). Throws after `dispose()`. */
   write(data: string): void {
+    if (this.disposed) throw new Error('PtyBridge has been disposed');
     this.start();
     if (this.backend !== null) this.backend.write(data);
   }
 
-  /** Resize the terminal. No-op when the backend has no real terminal. */
+  /** Resize the terminal. No-op when the backend has no real terminal. Throws after `dispose()`. */
   resize(cols: number, rows: number): void {
+    if (this.disposed) throw new Error('PtyBridge has been disposed');
     this.start();
     if (this.backend !== null) this.backend.resize(cols, rows);
   }
@@ -391,59 +528,117 @@ export class PtyBridge {
   }
 
   /**
-   * Resolve when the terminal closes (or immediately if it already has). With a
-   * finite `timeoutMs`, resolves with the current exit info when the timeout
-   * lapses.
+   * Resolve when the terminal closes (or immediately if it already has). With
+   * a finite `timeoutMs`, a lapsed deadline KILLS the process (SIGTERM, grace,
+   * SIGKILL, bounded wait for the exit) and resolves with exit code 124 and
+   * `timedOut: true` — a timeout is never reported as a clean exit, and the
+   * process is never left running behind the caller's back.
    */
-  waitForExit(timeoutMs = Number.POSITIVE_INFINITY): Promise<PtyExitInfo> {
-    const promise = this._exited
-      ? Promise.resolve(this.currentExitInfo())
-      : this.exitPromiseOrCreate();
-    if (timeoutMs === Number.POSITIVE_INFINITY) return promise;
-    const timeout = new Promise<null>((resolve) => {
-      setTimeout(() => {
-        resolve(null);
-      }, timeoutMs);
-    });
-    return Promise.race([promise, timeout]).then((info) => info ?? this.currentExitInfo());
+  async waitForExit(timeoutMs = Number.POSITIVE_INFINITY): Promise<PtyExitInfo> {
+    if (this._exited) return this.finalInfo();
+    if (timeoutMs === Number.POSITIVE_INFINITY) {
+      await this.exitedPromiseOrCreate();
+      return this.finalInfo();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = await Promise.race([
+      this.exitedPromiseOrCreate().then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(true);
+        }, timeoutMs);
+        timer.unref();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!timedOut || this._exited) return this.finalInfo();
+    this._timedOut = true;
+    await this.terminate();
+    return this.finalInfo();
   }
 
   /**
-   * SIGTERM the whole process group, wait a short grace for a clean exit, then
-   * SIGKILL the group if it is still alive, and unregister the child. Safe to
-   * call more than once.
+   * SIGTERM the whole process group, wait a grace for a clean exit, SIGKILL
+   * the group if it is still alive, wait (bounded) for the exit to land, and
+   * unregister the child. Safe to call more than once; every call awaits the
+   * same teardown.
    */
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
+  dispose(): Promise<void> {
+    if (this.disposePromise !== null) return this.disposePromise;
     this.disposed = true;
-    const backend = this.backend;
-    const pid = backend?.pid;
-    if (backend !== null && !this._exited) {
-      backend.kill('SIGTERM');
-      await this.waitForExit(3_000);
-      // SIGKILL the group if it is still alive; a dead group is a no-op.
-      backend.kill('SIGKILL');
+    this.disposePromise = (async () => {
+      await this.terminate();
+      this.unregisterOnce();
+      this.backend = null;
+    })();
+    return this.disposePromise;
+  }
+
+  /** The info every waiter and subscriber sees: a timeout death reports 124. */
+  private finalInfo(): PtyExitInfo {
+    if (this._timedOut) {
+      return {
+        exitCode: PTY_TIMEOUT_EXIT_CODE,
+        signal: this.exitInfo?.signal ?? null,
+        timedOut: true,
+      };
     }
-    this.backend = null;
-    if (pid !== undefined) this.registry.unregister(pid);
+    return this.exitInfo ?? { exitCode: null, signal: null };
   }
 
-  private currentExitInfo(): PtyExitInfo {
-    return { exitCode: this._exitCode, signal: null };
-  }
-
-  private exitPromiseOrCreate(): Promise<PtyExitInfo> {
-    this.exitPromise ??= new Promise((resolve) => {
-      this.resolveExit = resolve;
+  private exitedPromiseOrCreate(): Promise<void> {
+    this.exitedPromise ??= new Promise((resolve) => {
+      this.resolveExited = resolve;
     });
-    return this.exitPromise;
+    return this.exitedPromise;
+  }
+
+  /** Wait up to `ms` for the exit event; resolves early when it lands. */
+  private waitExited(ms: number): Promise<void> {
+    if (this._exited) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      void this.exitedPromiseOrCreate().then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /** SIGTERM → grace → SIGKILL → bounded wait for the exit. Runs once. */
+  private terminate(): Promise<void> {
+    this.terminatePromise ??= (async () => {
+      const backend = this.backend;
+      if (backend === null || this._exited) return;
+      backend.kill('SIGTERM');
+      await this.waitExited(TERM_GRACE_MS);
+      if (!this._exited) {
+        backend.kill('SIGKILL');
+        await this.waitExited(KILL_WAIT_MS);
+      }
+    })();
+    return this.terminatePromise;
+  }
+
+  private unregisterOnce(): void {
+    if (!this.registered) return;
+    this.registered = false;
+    const pid = this.backend?.pid;
+    if (pid !== undefined && pid > 0) this.registry.unregister(pid);
   }
 
   private handleExit(info: PtyExitInfo): void {
-    this._exitCode = info.exitCode;
+    if (this._exited) return;
     this._exited = true;
-    for (const cb of this.exitCbs) cb(info);
-    if (this.resolveExit !== null) this.resolveExit(info);
+    this.exitInfo = info;
+    this._exitCode = info.exitCode;
+    // A naturally-exited process leaves the registry at once; dispose()
+    // unregisters only what is still registered.
+    this.unregisterOnce();
+    const final = this.finalInfo();
+    for (const cb of this.exitCbs) cb(final);
+    this.resolveExited?.();
   }
 }
 

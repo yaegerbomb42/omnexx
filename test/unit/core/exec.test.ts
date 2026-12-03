@@ -1,9 +1,19 @@
 import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
+import { pidAlive } from '../../../src/core/lock.js';
 import { defaultSessionPool, runDisposableShell, ShellSession } from '../../../src/core/exec.js';
 
 const env = { PATH: '/usr/bin:/bin', HOME: tmpdir() };
+
+async function waitForDead(pid: number, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!pidAlive(pid)) return true;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return !pidAlive(pid);
+}
 
 describe('runDisposableShell timeout / abort', () => {
   it('cancels the delayed SIGKILL once the child has exited', async () => {
@@ -136,6 +146,96 @@ describe('ShellSession interrupt vs next command', () => {
         ),
       ]);
       expect(r.output).toContain('hello');
+    } finally {
+      s.dispose();
+    }
+  });
+});
+
+describe('ShellSession output cap', () => {
+  afterEach(() => {
+    defaultSessionPool.disposeAll();
+  });
+
+  it('caps a spewing command at the head+tail budget and still finds the sentinel', async () => {
+    const s = new ShellSession('spew-cap', tmpdir(), env);
+    try {
+      // 20 MB of output: retained output must stay within the 8 MB budget
+      // (plus the truncation marker), and completion must still be detected.
+      const r = await s.exec('yes | head -c 20000000', {
+        cwd: tmpdir(),
+        env,
+        timeoutMs: 20_000,
+      });
+      expect(r.timedOut).toBe(false);
+      expect(r.exitCode).toBe(0);
+      expect(r.output.length).toBeLessThan(8_100_000);
+      expect(r.output).toContain('characters of output truncated');
+      // Head and tail both survive: output starts and ends with the spew.
+      expect(r.output.startsWith('y\n')).toBe(true);
+      expect(r.output.endsWith('y\n')).toBe(true);
+    } finally {
+      s.dispose();
+    }
+  });
+
+  it('keeps small output byte-identical (no truncation marker)', async () => {
+    const s = new ShellSession('small-output', tmpdir(), env);
+    try {
+      const r = await s.exec('printf "line1\\nline2\\n"', { cwd: tmpdir(), env, timeoutMs: 5_000 });
+      expect(r.exitCode).toBe(0);
+      expect(r.output).toBe('line1\nline2\n');
+    } finally {
+      s.dispose();
+    }
+  });
+});
+
+describe('ShellSession descendant reap on timeout', () => {
+  afterEach(() => {
+    defaultSessionPool.disposeAll();
+  });
+
+  it('reaps a TERM-ignoring grandchild even when the foreground dies fast', async () => {
+    if (process.platform === 'win32') return;
+    const s = new ShellSession('reap-grandchild', tmpdir(), env);
+    try {
+      // The foreground `sleep 60` dies on SIGTERM at once, so the shell
+      // emits its sentinel quickly. The backgrounded grandchild ignores
+      // SIGTERM (SIG_IGN survives its exec). The old settle-cancels-reap
+      // behaviour leaked it; the reap must run to completion and SIGKILL it.
+      const r = await s.exec('bash -c \'(trap "" TERM; exec sleep 60) & echo GC=$!; sleep 60\'', {
+        cwd: tmpdir(),
+        env,
+        timeoutMs: 400,
+      });
+      expect(r.timedOut).toBe(true);
+      const gc = Number(/GC=(\d+)/.exec(r.output)?.[1]);
+      expect(gc).toBeGreaterThan(0);
+      expect(await waitForDead(gc)).toBe(true);
+
+      // The session shell survived the reap and still serves commands.
+      const next = await s.exec('echo still-alive', { cwd: tmpdir(), env, timeoutMs: 5_000 });
+      expect(next.output).toContain('still-alive');
+      expect(next.timedOut).toBe(false);
+    } finally {
+      s.dispose();
+    }
+  });
+
+  it('reaps a TERM-ignoring foreground tree on timeout', async () => {
+    if (process.platform === 'win32') return;
+    const s = new ShellSession('reap-foreground', tmpdir(), env);
+    try {
+      const r = await s.exec('bash -c \'sleep 60 & echo GC=$!; trap "" TERM; wait\'', {
+        cwd: tmpdir(),
+        env,
+        timeoutMs: 400,
+      });
+      expect(r.timedOut).toBe(true);
+      const gc = Number(/GC=(\d+)/.exec(r.output)?.[1]);
+      expect(gc).toBeGreaterThan(0);
+      expect(await waitForDead(gc)).toBe(true);
     } finally {
       s.dispose();
     }

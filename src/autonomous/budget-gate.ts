@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import type { AutonomousConfig } from '../config/sections/autonomous.js';
 import type { Usage } from '../providers/types.js';
 import {
+  BudgetLedgerCorruptError,
   DaemonBudgetGovernor,
   JsonFileBudgetLedger,
   type BudgetLedger,
@@ -67,14 +68,29 @@ function evaluateBudgetGate(
   caps: BudgetGateCaps,
   nowMs: number,
 ): { ok: boolean; reason?: string } {
-  if (governor.isCircuitOpen()) {
+  // Fail closed: a corrupt ledger (or any governor read failure) must read
+  // as not-ok, never as zero spend. The ledger quarantines itself and keeps
+  // throwing until a human inspects it, so this parks the daemon in
+  // BUDGET_PAUSE with a visible reason instead of spending blind.
+  let usage: ReturnType<BudgetGateSource['windowUsage']>;
+  try {
+    if (governor.isCircuitOpen()) {
+      return {
+        ok: false,
+        reason:
+          'budget circuit breaker open: unproductive spend with zero SHIPs — human inspection needed',
+      };
+    }
+    usage = governor.windowUsage(nowMs);
+  } catch (err) {
+    if (err instanceof BudgetLedgerCorruptError) {
+      return { ok: false, reason: `budget ledger corrupt — fail-closed: ${err.message}` };
+    }
     return {
       ok: false,
-      reason:
-        'budget circuit breaker open: unproductive spend with zero SHIPs — human inspection needed',
+      reason: `budget gate read failed — fail-closed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  const usage = governor.windowUsage(nowMs);
   if (usage.hourTokens >= caps.hourTokens) {
     return {
       ok: false,
