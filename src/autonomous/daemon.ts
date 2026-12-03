@@ -1087,6 +1087,9 @@ export class AutonomousDaemon {
         SHIP_BUDGET_MS,
       );
       if (!shipResult) return;
+      // A watchdog stall during SHIP already quarantined the task; do not
+      // run LEARN (markDone) over the tombstone.
+      if (taskAbort.signal.aborted) return;
       await this.withBoundedHeartbeat(
         task.taskId,
         () => this.learnTask(task, plan, worktree, shipResult),
