@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
@@ -64,7 +64,18 @@ async function readOne(
 ): Promise<ToolOutput> {
   let text: string;
   try {
-    text = await readFile(await resolvePath(ctx, t.path, 'read'), 'utf8');
+    const abs = await resolvePath(ctx, t.path, 'read');
+    // Regular files only: readFile on a FIFO/device/socket blocks until a
+    // writer appears — an agent that creates a FIFO and reads it would
+    // wedge the whole daemon turn with no way to interrupt the pending fs
+    // read. stat first, fail fast, and pass the turn signal through.
+    const info = await stat(abs);
+    if (!info.isFile()) {
+      return fail(
+        `${t.path} is not a regular file (${info.isDirectory() ? 'directory' : 'special file'}); not read`,
+      );
+    }
+    text = await readFile(abs, { encoding: 'utf8', ...(ctx.signal ? { signal: ctx.signal } : {}) });
   } catch (err) {
     return fail(await openError(ctx, t.path, err, '', 'read'));
   }

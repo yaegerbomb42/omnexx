@@ -433,6 +433,28 @@ const TERM_GRACE_MS = 3_000;
 /** Bounded wait for the process to actually exit after SIGKILL. */
 const KILL_WAIT_MS = 2_000;
 
+/** True while any member of the process group led by `pid` is still alive. */
+function groupAlive(pid: number): boolean {
+  if (pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Poll (bounded) until the process group led by `pid` has no members. */
+async function waitGroupEmpty(pid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (groupAlive(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 25);
+      timer.unref();
+    });
+  }
+}
+
 export class PtyBridge {
   private readonly options: PtyBridgeOptions;
   private readonly registry: PtyRegistry;
@@ -606,16 +628,27 @@ export class PtyBridge {
     });
   }
 
-  /** SIGTERM → grace → SIGKILL → bounded wait for the exit. Runs once. */
+  /**
+   * SIGTERM → grace → SIGKILL → bounded wait. Runs once. Escalation is
+   * keyed on GROUP liveness, not just the leader's exit: a grandchild that
+   * ignores SIGTERM outlives a cooperative leader, and only a group SIGKILL
+   * reaps it.
+   */
   private terminate(): Promise<void> {
     this.terminatePromise ??= (async () => {
       const backend = this.backend;
-      if (backend === null || this._exited) return;
+      if (backend === null) return;
+      const pid = backend.pid;
       backend.kill('SIGTERM');
-      await this.waitExited(TERM_GRACE_MS);
-      if (!this._exited) {
+      // Leader still running: wait for its exit. Leader already gone
+      // (natural exit that left background grandchildren): give the group
+      // the same grace to die on SIGTERM before escalating.
+      if (!this._exited) await this.waitExited(TERM_GRACE_MS);
+      else await waitGroupEmpty(pid, TERM_GRACE_MS);
+      if (!this._exited || groupAlive(pid)) {
         backend.kill('SIGKILL');
         await this.waitExited(KILL_WAIT_MS);
+        await waitGroupEmpty(pid, KILL_WAIT_MS);
       }
     })();
     return this.terminatePromise;
