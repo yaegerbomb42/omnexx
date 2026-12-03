@@ -1,4 +1,5 @@
 import { stat, writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseDuration } from '../config/duration.js';
 import type { GateConfig } from '../config/schema.js';
@@ -19,7 +20,20 @@ export interface GateResult {
   logFile: string;
   /** Ran only the tests related to the changed files (a red loop check settled early). */
   narrowed?: boolean;
+  /** The run's abort signal stopped this gate before it finished. */
+  aborted?: boolean;
 }
+
+/**
+ * A gate plus verify-local scheduling hints. `serial` opts the gate out of parallel
+ * execution: it runs alone, as a barrier — the pool drains before it starts and nothing
+ * else starts until it finishes. For a gate whose output another gate consumes (a build
+ * feeding a test gate). The config schema is strict and does not accept the key yet
+ * (`gateSchema` in src/config/schema.ts needs `serial: z.boolean().default(false)`);
+ * until it does, only code-composed gate sets can set it, and OMNEXX_GATE_PARALLEL=off
+ * forces the old one-at-a-time behavior for a whole run.
+ */
+export type SchedulableGate = GateConfig & { serial?: boolean };
 
 export interface GateRunContext {
   /** Where commands run: the host, or the run's sandbox. */
@@ -34,6 +48,104 @@ export interface GateRunContext {
   signal?: AbortSignal;
   /** Run the gate server is registered under (for run-end cleanup and `omnexx ps`). */
   runId?: string | undefined;
+  /** Max gates in flight at once in runGates (1 = one at a time). Overrides OMNEXX_GATE_PARALLEL. */
+  parallel?: number;
+}
+
+/**
+ * Default pool size when nothing overrides it. Test gates bring their own worker pools,
+ * so gate-level parallelism composes multiplicatively with runner-internal parallelism:
+ * on a 4-vCPU box, three CPU-bound gates at once (tsc + vitest + eslint) measured slower
+ * than sequential (42.8s vs 39.8s) while cap 2 was neutral (40.4s). Keep headroom on
+ * small machines; spend 3 once there are cores to spare.
+ */
+function defaultGateParallel(): number {
+  const ap = availableParallelism();
+  return ap >= 6 ? 3 : ap >= 2 ? 2 : 1;
+}
+
+function envParallel(v: string | undefined): number | undefined {
+  if (v === undefined) return undefined;
+  const t = v.trim().toLowerCase();
+  if (t === 'off' || t === 'false' || t === 'no') return 1;
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/** How many gates may run at once: ctx.parallel, else OMNEXX_GATE_PARALLEL (off|1 = sequential), else a core-count default. */
+export function gateParallelCap(ctx: GateRunContext): number {
+  const raw = ctx.parallel ?? envParallel(process.env.OMNEXX_GATE_PARALLEL);
+  if (raw === undefined || !Number.isFinite(raw)) return defaultGateParallel();
+  return Math.min(16, Math.max(1, Math.floor(raw)));
+}
+
+/**
+ * Browser gates start a server and a browser — heavy and stateful, so they never overlap
+ * other gates (the speculative path excludes them for the same reason). `serial: true`
+ * opts any other gate into the same treatment.
+ */
+const isSerialGate = (g: SchedulableGate): boolean => g.serial === true || g.kind === 'browser';
+
+/**
+ * Run `fn` over `gates` with at most `cap` in flight; results come back in definition
+ * order however the gates finish. Serial gates are barriers: the pool drains before one
+ * starts and nothing else starts until it finishes, so a serial gate still orders the
+ * gates after it. Every gate runs exactly once — an aborted batch still yields one
+ * result per gate (the executor returns fast on an aborted signal), matching the
+ * sequential loop this replaces. If `fn` throws, no new gates start and the first error
+ * is rethrown once the in-flight gates settle.
+ */
+export async function mapGatesPooled<T>(
+  gates: readonly SchedulableGate[],
+  cap: number,
+  fn: (gate: SchedulableGate, index: number) => Promise<T>,
+): Promise<T[]> {
+  const out = new Array<T>(gates.length);
+  if (!gates.length) return out;
+  const limit = Math.max(1, Math.floor(cap) || 1);
+  let next = 0;
+  let inFlight = 0;
+  let serialRunning = false;
+  let failed = false;
+  let failure: Error | undefined;
+  return new Promise<T[]>((resolveAll, rejectAll) => {
+    const settle = (): void => {
+      if (inFlight === 0 && (failed || next >= gates.length)) {
+        if (failed) rejectAll(failure ?? new Error('gate pool failed'));
+        else resolveAll(out);
+      }
+    };
+    const pump = (): void => {
+      while (!failed && next < gates.length) {
+        const gate = gates[next] as SchedulableGate;
+        const serial = isSerialGate(gate);
+        if (serialRunning) return;
+        if (serial ? inFlight > 0 : inFlight >= limit) return;
+        const i = next++;
+        inFlight++;
+        if (serial) serialRunning = true;
+        fn(gate, i).then(
+          (r) => {
+            out[i] = r;
+            inFlight--;
+            if (serial) serialRunning = false;
+            pump();
+            settle();
+          },
+          (err: unknown) => {
+            if (!failed) {
+              failed = true;
+              failure = err instanceof Error ? err : new Error(String(err));
+            }
+            inFlight--;
+            if (serial) serialRunning = false;
+            settle();
+          },
+        );
+      }
+    };
+    pump();
+  });
 }
 
 export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<GateResult> {
@@ -63,6 +175,7 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
     ...(parsed.tests ? { tests: parsed.tests } : {}),
     structured: parsed.structured,
     logFile,
+    ...(r.aborted ? { aborted: true } : {}),
   };
 }
 
@@ -124,14 +237,19 @@ async function runExistsGate(gate: GateConfig, ctx: GateRunContext): Promise<Gat
   };
 }
 
-/** Gates run one after another (they often share build output), fast ones first as configured. */
+/**
+ * Run every gate, at most `gateParallelCap(ctx)` at once, so a verify cycle costs about
+ * its slowest gate instead of the sum. Gate sets are independent checks (typecheck, lint,
+ * test — see cli/detect.ts); a gate another gate depends on (shared build output) opts
+ * out with `serial: true`, and browser gates always run alone. Every gate runs whatever
+ * the others' verdicts, and results are in definition order, as the sequential loop
+ * returned them.
+ */
 export async function runGates(
-  gates: readonly GateConfig[],
+  gates: readonly SchedulableGate[],
   ctx: GateRunContext,
 ): Promise<GateResult[]> {
-  const out: GateResult[] = [];
-  for (const g of gates) out.push(await runGate(g, ctx));
-  return out;
+  return mapGatesPooled(gates, gateParallelCap(ctx), (g) => runGate(g, ctx));
 }
 
 export function snapshot(r: GateResult): GateSnapshot {
