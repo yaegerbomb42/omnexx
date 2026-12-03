@@ -36,7 +36,7 @@
  *    stripped).
  */
 import { existsSync } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { decodeJsonStrings, lenientInput } from '../agent/loop.js';
 import { turnRequest } from '../agent/context.js';
@@ -69,11 +69,14 @@ import {
 } from '../providers/types.js';
 import { daemonEnv, assertDaemonCommand, assertPathAllowed } from './tool-guard.js';
 import { isTestFilePath } from './ast-analysis.js';
+import { SandboxRuntimeUnavailableError, SandboxSession } from '../sandbox/session.js';
+import type { ISandboxRuntime } from '../sandbox/runtime/types.js';
 import type {
   DaemonLogger,
   TaskExecutionPlan,
   TaskExecutor,
   ToolCallRecord,
+  TurnHooks,
   TurnResult,
 } from './daemon.js';
 import type { QueuedTask } from './state-store.js';
@@ -170,6 +173,24 @@ export interface AgentTaskExecutorOptions {
    * Defaults to unset (no timeout).
    */
   turnTimeoutMs?: number;
+  /**
+   * Builds the sandbox runtime for one task (VM, container, …), or returns
+   * undefined for the session's host PTY path. Every daemon task gets a
+   * SandboxSession either way; a factory-returned runtime that reports
+   * unavailable fails the task closed (quarantine) — daemon bash never
+   * silently downgrades to host execution behind a configured runtime.
+   */
+  sandboxRuntimeFactory?: ((ctx: {
+    worktree: string;
+    taskId: string;
+    tmpDir: string;
+  }) => Promise<ISandboxRuntime | undefined> | ISandboxRuntime | undefined) | undefined;
+  /**
+   * Permit host execution when the configured sandbox runtime is
+   * unavailable. Default false (fail closed); the daemon wiring never sets
+   * it — it exists for tests and explicit operator opt-in only.
+   */
+  sandboxAllowHostFallback?: boolean;
 }
 
 /** Everything one task's turns share: conversation, tools, and tool context. */
@@ -188,6 +209,12 @@ interface TaskAgentContext {
   edited: Set<string>;
   /** Spend (USD) on this task so far, for the per-call budget preflight. */
   spentUsd: number;
+  /** Per-task sandbox session: daemon bash runs through it, never bare on the host. */
+  sandbox: SandboxSession;
+  /** Per-task scratch dir (policy scratch + container tmp mount); removed on dispose. */
+  tmpDir: string;
+  /** Last child pgid spawned this turn (TurnResult record; live tracking is via hooks). */
+  lastChildPgid?: number | undefined;
 }
 
 const summarizeInput = (input: unknown): string => {
@@ -513,6 +540,8 @@ export class AgentTaskExecutor implements TaskExecutor {
   private readonly logger: DaemonLogger;
   private readonly onUsage: DaemonUsageRecorder | undefined;
   private readonly turnTimeoutMs: number;
+  private readonly sandboxRuntimeFactory: AgentTaskExecutorOptions['sandboxRuntimeFactory'];
+  private readonly sandboxAllowHostFallback: boolean;
   private readonly contexts = new Map<string, TaskAgentContext>();
 
   constructor(opts: AgentTaskExecutorOptions) {
@@ -524,10 +553,21 @@ export class AgentTaskExecutor implements TaskExecutor {
     this.logger = opts.logger ?? console;
     this.onUsage = opts.onUsage;
     this.turnTimeoutMs = opts.turnTimeoutMs ?? 0;
+    this.sandboxRuntimeFactory = opts.sandboxRuntimeFactory;
+    this.sandboxAllowHostFallback = opts.sandboxAllowHostFallback === true;
   }
 
-  disposeTaskContext(taskId: string): void {
+  /**
+   * Drop the task's context: dispose its sandbox session (awaited, so no
+   * sandboxed process holds the worktree while the daemon removes it) and
+   * remove its scratch dir. Idempotent.
+   */
+  async disposeTaskContext(taskId: string): Promise<void> {
+    const ctx = this.contexts.get(taskId);
+    if (!ctx) return;
     this.contexts.delete(taskId);
+    await ctx.sandbox.cleanup().catch(() => undefined);
+    await rm(ctx.tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   async executeTurn(
@@ -537,12 +577,22 @@ export class AgentTaskExecutor implements TaskExecutor {
     signal: AbortSignal,
     onToolCall: (call: ToolCallRecord) => void | Promise<void>,
     nudge?: string,
+    hooks?: TurnHooks,
   ): Promise<TurnResult> {
     throwIfAborted(signal);
     const worktree = task.worktreePath ?? this.repoRoot;
     const ctx = await this.contextFor(task, plan, worktree, signal);
     ctx.toolCtx.turn = turn;
     ctx.toolCtx.signal = signal;
+    // Live child tracking: bash reports each spawn/exit as it happens, so the
+    // daemon's watchdog holds the CURRENT child's pgid (never a stale one
+    // from a finished turn) and can group-kill a hung command mid-flight.
+    ctx.lastChildPgid = undefined;
+    ctx.toolCtx.onChildSpawn = (info) => {
+      ctx.lastChildPgid = info.pgid;
+      hooks?.onChildSpawn?.(info);
+    };
+    ctx.toolCtx.onChildExit = hooks?.onChildExit;
 
     const before = await porcelainStatus(worktree);
     const finish = async (partial: Omit<TurnResult, 'mutatedFiles'>): Promise<TurnResult> => {
@@ -553,6 +603,7 @@ export class AgentTaskExecutor implements TaskExecutor {
         mutatedFiles: diffStatus(before, after),
         toolCalls: partial.toolCalls,
         ...(partial.treeHash !== undefined ? { treeHash: partial.treeHash } : {}),
+        ...(ctx.lastChildPgid !== undefined ? { childPgid: ctx.lastChildPgid } : {}),
         ...(partial.error !== undefined ? { error: partial.error } : {}),
       };
     };
@@ -656,6 +707,7 @@ export class AgentTaskExecutor implements TaskExecutor {
       mutatedFiles,
       toolCalls,
       ...(treeHash !== undefined ? { treeHash } : {}),
+      ...(ctx.lastChildPgid !== undefined ? { childPgid: ctx.lastChildPgid } : {}),
     };
   }
 
@@ -677,7 +729,7 @@ export class AgentTaskExecutor implements TaskExecutor {
     ) {
       return existing;
     }
-    if (existing) this.contexts.delete(task.taskId);
+    if (existing) await this.disposeTaskContext(task.taskId);
 
     const allTools = await workerTools(this.config, { repoRoot: worktree, env: process.env }, {});
     const tools = buildToolListSync(
@@ -693,7 +745,7 @@ export class AgentTaskExecutor implements TaskExecutor {
     // a real RunStore under $OMNEXX_HOME/runs, like every other run — never
     // inside the worktree, or the tools' own log files would show up as
     // task mutations.
-    const store = new RunStore(resolvePaths(), `daemon-${task.taskId}`);
+    const store = new RunStore(resolvePaths(), `r_daemon-${task.taskId}`);
     await store.init();
     const redactor = Redactor.fromEnv(process.env);
     const events = new EventLog(store.eventsPath, store.runId, redactor, this.clock);
@@ -723,10 +775,29 @@ export class AgentTaskExecutor implements TaskExecutor {
     }
 
     const maxCmdTimeoutMs = Math.max(30_000, parseDuration(this.config.budget.max_cmd_timeout));
+    // Per-task sandbox session: daemon bash runs through it (the bash tool
+    // prefers an attached session over the host executor). A configured
+    // runtime that reports unavailable fails the task closed HERE — before
+    // any provider call is spent — by throwing out of executeTurn into the
+    // daemon's quarantine path; it never silently downgrades to the host.
+    const runtime = await this.sandboxRuntimeFactory?.({
+      worktree,
+      taskId: task.taskId,
+      tmpDir,
+    });
+    if (runtime && !this.sandboxAllowHostFallback && !(await runtime.isAvailable())) {
+      throw new SandboxRuntimeUnavailableError(runtime.kind);
+    }
+    const sandbox = await SandboxSession.create({
+      workspaceRoot: worktree,
+      ...(runtime ? { runtime } : {}),
+      ...(this.sandboxAllowHostFallback ? { allowHostFallback: true } : {}),
+    });
     let cmdCounter = 0;
     const toolCtx: ToolContext = {
       jail: new PathJail(worktree),
       exec: runShell,
+      sandbox,
       env: daemonEnv(process.env),
       store,
       events,
@@ -734,9 +805,13 @@ export class AgentTaskExecutor implements TaskExecutor {
       policy: {
         root: worktree,
         home: process.env.HOME ?? '/nonexistent',
-        allowNetwork: this.config.policy.allow_network,
+        // The autonomous knob governs daemon bash — never the interactive
+        // [policy] allow_network, which would silently grant the unattended
+        // daemon network access the operator only approved for themselves.
+        allowNetwork: this.config.autonomous.safety.allow_network_in_bash,
         extraDeny: this.config.policy.deny,
         scratch: [tmpDir],
+        denyPackageInstalls: true,
       },
       cycle: 1,
       maxCmdTimeoutMs,
@@ -771,6 +846,8 @@ export class AgentTaskExecutor implements TaskExecutor {
       store,
       edited,
       spentUsd: 0,
+      sandbox,
+      tmpDir,
     };
     this.contexts.set(task.taskId, ctx);
     return ctx;
@@ -1050,6 +1127,11 @@ export class AgentTaskExecutor implements TaskExecutor {
     try {
       out = await tool.run(parsed.data, ctx.toolCtx);
     } catch (err) {
+      // A configured-but-unavailable sandbox runtime fails the TASK closed:
+      // rethrow so the daemon quarantines with the reason, instead of
+      // feeding the model a tool error it would retry against a dead
+      // runtime until the breaker trips on identical errors.
+      if (err instanceof SandboxRuntimeUnavailableError) throw err;
       return errorResult(`tool ${call.name} threw: ${(err as Error).message}`);
     }
     const content = ctx.toolCtx.redactor.text(out.content);
@@ -1081,6 +1163,8 @@ export function createTaskExecutor(opts: {
   repoRoot: string;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  sandboxRuntimeFactory?: AgentTaskExecutorOptions['sandboxRuntimeFactory'];
+  sandboxAllowHostFallback?: boolean;
 }): AgentTaskExecutor {
   return new AgentTaskExecutor({
     ...opts,
@@ -1125,14 +1209,10 @@ export function createTaskExecutor(opts: {
 //   one turn of it.
 //
 // Known gaps (not hidden):
-// - `childPgid` is never set: the bash tool runs commands through
-//   `runShell`, whose `ExecResult` carries no pgid, so the watchdog cannot
-//   kill a hung child process group by pgid — the bash tool's own timeout
-//   (`maxCmdTimeoutMs`) is the backstop.
-// - Bash sessions are process-global (`main` / `test` in src/tools/bash.ts),
-//   so two daemon tasks in one process share a shell session's cwd/env.
-//   Same property as the normal run path; isolating it needs a change to
-//   the bash tool, not this driver.
+// - Daemon bash runs through the per-task SandboxSession as one-shot
+//   commands: shell state (cwd, exports) does not persist across bash calls
+//   the way the interactive named sessions preserve it. Each call starts at
+//   the worktree root; the model is told to run self-contained commands.
 // - The bash redirect/`tee` target check is best-effort parsing; a command
 //   that writes a file through an exotic construct (e.g. `python -c` with an
 //   open() call) is caught only by the command policy / jail, not by plan
