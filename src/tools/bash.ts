@@ -8,6 +8,18 @@ import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
 import { denySpecialFileCreation } from '../guard/special-files.js';
 import { RERUN_MARKER, sharedTestRerunCache, workingTreeHash } from '../guard/test-rerun.js';
+import {
+  bashReplayState,
+  classifyReadOnly,
+  envHash,
+  isSessionOnly,
+  replayFingerprint,
+  replayKey,
+  sessionReplay,
+  type BashReplayState,
+  type BashSessionReplay,
+  type ReplayClass,
+} from '../guard/bash-replay.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { isTestCommand, testDigest } from './test-digest.js';
@@ -180,6 +192,24 @@ export async function shellHint(output: string, root: string): Promise<string> {
   }
 }
 
+/** ` (session cwd=rel)` tag for result headers; empty for the main session at the repo root. */
+function sessionTag(sessionName: string, cwd: string | undefined, repoRoot: string): string {
+  let isSameDir = false;
+  if (cwd) {
+    if (cwd === repoRoot) {
+      isSameDir = true;
+    } else {
+      try {
+        isSameDir = realpathSync(cwd) === realpathSync(repoRoot);
+      } catch {
+        isSameDir = false;
+      }
+    }
+  }
+  const relCwd = cwd && !isSameDir ? ` cwd=${relative(repoRoot, cwd) || '.'}` : '';
+  return sessionName !== 'main' || relCwd ? ` (${sessionName}${relCwd})` : '';
+}
+
 function commandStatus(
   r: { timedOut: boolean; exitCode: number; cwd?: string },
   timeoutMs: number,
@@ -188,21 +218,7 @@ function commandStatus(
   repoRoot: string,
 ): string {
   const secs = Math.round(timeoutMs / 1000);
-  let isSameDir = false;
-  if (r.cwd) {
-    if (r.cwd === repoRoot) {
-      isSameDir = true;
-    } else {
-      try {
-        isSameDir = realpathSync(r.cwd) === realpathSync(repoRoot);
-      } catch {
-        isSameDir = false;
-      }
-    }
-  }
-  const relCwd = r.cwd && !isSameDir ? ` cwd=${relative(repoRoot, r.cwd) || '.'}` : '';
-  const hasCustomSession = sessionName !== 'main' || Boolean(relCwd);
-  const sessTag = hasCustomSession ? ` (${sessionName}${relCwd})` : '';
+  const sessTag = sessionTag(sessionName, r.cwd, repoRoot);
   if (peeked)
     return `dev server still running after ${secs}s; stopped by the harness (it started)${sessTag}`;
   if (r.timedOut)
@@ -213,7 +229,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    'Shell command in a persistent named session (main/test/repl); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo need the person\'s OK.',
+    'Shell command in a persistent named session (main/test/repl); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo need OK. Read-only probes replay from cache.',
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -270,7 +286,6 @@ export const bashTool: Tool<typeof schema> = {
     // A dev server never exits: peek at its startup instead of waiting out the whole timeout.
     const devServer = isDevServer(input.command);
     if (devServer) timeoutMs = Math.min(timeoutMs, DEV_SERVER_PEEK_MS);
-    const id = ctx.nextCommandId();
     const sessionName = inferSession(command, input.session);
     // An identical test run on an unchanged tree replays its recorded result: re-executing
     // cannot change a deterministic outcome, and the marker tells the model why. Any edit
@@ -302,6 +317,53 @@ export const bashTool: Tool<typeof schema> = {
     // execution there is unchanged. A configured-but-unavailable runtime
     // throws out of `execute` (fail closed) and propagates — never a silent
     // downgrade to the host.
+    // Read-only replay: an identical probe on an unchanged tree returns its stored result
+    // instead of paying a spawn + session round-trip. Disabled under a sandbox (its filesystem
+    // view is not the host tree the fingerprint walks) and until a live result has reported
+    // the session's cwd. Policy already ran above, so a denied command never replays.
+    let replayState: BashReplayState | undefined;
+    let sess: BashSessionReplay | undefined;
+    let cls: ReplayClass | undefined;
+    let key: string | undefined;
+    let keyCwd: string | undefined;
+    if (!ctx.sandbox) {
+      replayState = bashReplayState(ctx);
+      sess = sessionReplay(replayState, sessionName);
+      if (input.reset_session) {
+        sess.epoch++;
+        delete sess.cwd;
+      }
+      cls = heredoc ? undefined : classifyReadOnly(command);
+      // Before any live result reports the session cwd, assume the repo root (where sessions
+      // spawn). A restored session in a subdir simply misses and stores nothing: the store
+      // guard below requires the live result's cwd to equal the key's.
+      const keyCwdGuess = sess.cwd ?? ctx.jail.root;
+      if (cls && !ctx.signal?.aborted) {
+        const fingerprint = await replayFingerprint(cls, ctx.jail.root, keyCwdGuess, execEnv);
+        if (fingerprint !== undefined) {
+          keyCwd = keyCwdGuess;
+          key = replayKey({
+            root: ctx.jail.root,
+            session: sessionName,
+            epoch: sess.epoch,
+            cwd: keyCwd,
+            env: envHash(execEnv),
+            command,
+            fingerprint,
+          });
+          const hit = replayState.cache.get(key);
+          if (hit) {
+            const marker = isSessionOnly(cls)
+              ? '[cached: session unchanged]'
+              : '[cached: working tree unchanged]';
+            const tag = sessionTag(sessionName, hit.cwd, ctx.jail.root);
+            return ok(`[exit 0, cached${tag}, log ${hit.logId}]\n${marker}\n${hit.body}`);
+          }
+        }
+      }
+    }
+
+    const id = ctx.nextCommandId();
     const logPath = join(ctx.store.logsDir, `${id}.log`);
     let executor = ctx.exec;
     if (ctx.sandbox) {
@@ -378,6 +440,26 @@ export const bashTool: Tool<typeof schema> = {
         failed,
         r.cwd ?? ctx.jail.root,
       );
+    }
+    if (replayState && sess) {
+      replayState.executions++;
+      if (r.cwd) sess.cwd = r.cwd;
+      if (!cls) {
+        // Anything not provably read-only may have mutated the tree or the session (cd,
+        // export, …): bump the epoch so no earlier entry can serve again in this session.
+        sess.epoch++;
+      } else if (
+        key &&
+        keyCwd !== undefined &&
+        r.cwd === keyCwd &&
+        r.exitCode === 0 &&
+        !r.timedOut &&
+        !peeked
+      ) {
+        // Store under the pre-run fingerprint: a mid-run tree change makes the next
+        // fingerprint differ, so the next call misses instead of serving torn state.
+        replayState.cache.set(key, { body, logId: id, cwd: keyCwd });
+      }
     }
     return failed ? fail(text) : ok(text);
   },

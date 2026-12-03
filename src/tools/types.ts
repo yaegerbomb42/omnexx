@@ -8,6 +8,7 @@ import type { PolicyContext } from '../security/command-policy.js';
 import { OutsideRootError, type PathJail } from '../security/paths.js';
 import type { Redactor } from '../security/redact.js';
 import type { SandboxSession } from '../sandbox/session.js';
+import type { BashReplayState } from '../guard/bash-replay.js';
 import type { SubagentResult } from '../agent/subagent.js';
 import type { ContractGate } from '../core/contract.js';
 
@@ -55,6 +56,12 @@ export interface ToolContext {
    * whenever old tool results are elided or compacted, since the earlier copy is then gone.
    */
   reads?: Map<string, string>;
+  /**
+   * Read-only bash replay state (bounded result cache + per-session cwd/epoch), created lazily
+   * by the bash tool. Scoped to the run like `reads`: a replayed body was redacted by this
+   * run's redactor, so it must never cross runs.
+   */
+  bashReplay?: BashReplayState;
   /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never

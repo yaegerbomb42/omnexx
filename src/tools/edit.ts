@@ -456,7 +456,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix — repair in the same turn. alternatives races replacements; first type-clean wins.',
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix — repair same turn. alternatives races replacements; first type-clean wins.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -507,7 +507,7 @@ const multiSchema = z.strictObject({
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply several str_replace edits to one file atomically, in order. Same pre-write type guard. candidates races edit sets — first passing wins.',
+    'Apply several str_replace edits to one file atomically. Same pre-write type guard. candidates races edit sets — first passing wins.',
   schema: multiSchema,
   readOnly: false,
   // Models often repeat `path` inside each edit instead of once at the top: hoist it.

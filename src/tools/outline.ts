@@ -859,7 +859,7 @@ async function outlineTarget(path: string, ctx: ToolContext): Promise<ToolOutput
 export const outlineTool: Tool<typeof schema> = {
   name: 'outline',
   description:
-    "File symbols + line numbers, or a directory's map slice. Use before large reads.",
+    "File symbols + line numbers, or a directory's map slice. Use before big reads.",
   schema,
   readOnly: true,
   concurrent: true,
