@@ -706,7 +706,13 @@ export async function stepAct(run: Run): Promise<void> {
   };
   if ('reviewed' in result && result.reviewed && task.id === FAST_TASK)
     run.state.loopReviewed = true;
-  run.workerPrefix = { system: ctx.system, tools: ctx.tools, messages: result.messages };
+  // The review prefix is the one the loop's last request actually sent (epoch-frozen
+  // specs), not ctx.tools: in lazy/kernel modes the two differ and only the sent bytes hit.
+  run.workerPrefix = {
+    system: result.prefix?.system ?? ctx.system,
+    tools: result.prefix?.tools ?? ctx.tools,
+    messages: result.messages,
+  };
   if (taskCap) await run.parkAtTaskCap(taskCap);
   await run.setPhase('verify');
 }

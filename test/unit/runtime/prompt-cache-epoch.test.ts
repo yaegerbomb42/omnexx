@@ -9,6 +9,7 @@ import {
   CALL_CAPABILITY,
   ToolEpoch,
   capabilityDirective,
+  capabilitySignature,
   foldPaysOff,
 } from '../../../src/runtime/kernel/cache-epoch.js';
 import type { Tool, ToolContext } from '../../../src/tools/types.js';
@@ -127,6 +128,49 @@ describe('prompt-cache epochs', () => {
     const lastCached = p.messages.reduce((a, m, i) => (countCc(m) ? i : a), -1);
     expect(lastCached).toBeLessThan(idx);
     expect(countCc(p.messages[0])).toBe(1);
+  });
+
+  it('forceRebake resets the epoch at a fold even when amortization alone would not', () => {
+    const ep = new ToolEpoch();
+    ep.plan({ mounted: core, suffixTokens: 50_000 });
+    const extra = [mk('mcp__x__op1')];
+    // One remaining turn against a 50k suffix: keeping the extra out wins the inequality.
+    expect(
+      ep.plan({
+        mounted: [...core, ...extra],
+        suffixTokens: 50_000,
+        expectedRemainingTurns: 1,
+      }).rebaked,
+    ).toBe(false);
+    // A fold rewrote the history anyway: the epoch resets with the mounted set.
+    const t = ep.plan({
+      mounted: [...core, ...extra],
+      fold: true,
+      forceRebake: true,
+      suffixTokens: 50_000,
+      expectedRemainingTurns: 1,
+    });
+    expect(t.rebaked).toBe(true);
+    expect(t.extra).toEqual([]);
+    expect(t.specs.map((s) => s.name)).toContain('mcp__x__op1');
+    expect(t.epoch).toBe(2);
+  });
+
+  it('announces extras with typed signatures (required, optional, enum)', () => {
+    const sig = capabilitySignature({
+      name: 'remember',
+      description: 'Store a note',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          kind: { type: 'string', enum: ['fact', 'lesson'] },
+          tags: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['text'],
+      },
+    });
+    expect(sig).toContain('remember(kind?:"fact"|"lesson", tags?:string[], text)');
   });
 
   it('cache-amortization inequality', () => {

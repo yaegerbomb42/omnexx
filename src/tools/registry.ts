@@ -180,7 +180,7 @@ export function buildToolIndexForPrompt(
   availableToolNames?: ReadonlySet<string>,
 ): string {
   const lines: string[] = [
-    'Call request_tools({groups:[...]}) to load full definitions for a group before using its tools. Groups marked loaded are ready.',
+    'Call request_tools({groups:[...]}) to activate a group before using its tools. Activated tools are announced with signatures under [kernel:mounted_capabilities] and run via call_capability. Groups marked loaded are ready.',
   ];
   for (const group of Object.keys(TOOL_GROUPS)) {
     const purpose = GROUP_PURPOSES[group] ?? '';

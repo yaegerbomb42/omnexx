@@ -131,12 +131,16 @@ const answerTool = {
 };
 
 /**
- * The worker's cached prefix. System blocks are sent unchanged; `messages` is the conversation
- * so far, also unchanged. The rubric and the question go in one new user turn.
+ * The prefix the worker's last request actually sent: epoch-frozen system + tool specs and
+ * the conversation so far, all byte-identical. The rubric and the question go in one new
+ * user turn. The reviewer deliberately keeps these tools (with toolChoice 'none') instead
+ * of swapping in its own answer tool: tools render first in the cached prefix, so a
+ * different tool list would miss the whole conversation and bill a fresh cache write for
+ * a prefix that never repeats.
  */
 export interface WorkerPrefix {
   system: readonly SystemBlock[];
-  /** Sent unchanged: providers cache tools ahead of the system prompt, so swapping them misses. */
+  /** The epoch-frozen specs the worker's last request sent; swapping them misses. */
   tools: readonly ToolSpec[];
   messages: readonly Message[];
 }

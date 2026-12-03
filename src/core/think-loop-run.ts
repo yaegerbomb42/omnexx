@@ -159,10 +159,10 @@ export async function actAsThinkLoop(
     onFixed: (signature, summary) => rememberFix(run, signature, summary),
     ...(run.config.review.enabled
       ? {
-          review: (analysis: string, messages) =>
+          review: (analysis: string, messages, prefix) =>
             reviewDiff(run, task, analysis, {
-              system: inputs.ctx.system,
-              tools: inputs.ctx.tools,
+              system: prefix?.system ?? inputs.ctx.system,
+              tools: prefix?.tools ?? inputs.ctx.tools,
               messages,
             }),
         }

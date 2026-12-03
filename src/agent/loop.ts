@@ -229,6 +229,12 @@ export interface LoopResult {
   usage: Usage;
   usd: number;
   messages: Message[];
+  /**
+   * The system + tool specs the last request actually sent (epoch-frozen). Review calls
+   * reuse these exact bytes: tools render first in the cached prefix, so any other tool
+   * list misses the whole conversation.
+   */
+  prefix?: { system: SystemBlock[]; tools: ToolSpec[] };
   /** Set when the loop ended as `stuck`. */
   stuck?: StuckFinding;
   /** Why it ended, for ends that need explaining (`providers_unavailable`). */
@@ -348,9 +354,12 @@ export interface LoopDeps {
    */
   calibrationFile?: string;
   /**
-   * Optional function to refresh the tool list (for lazy tool discovery).
-   * When set, called at the start of every turn to get the current tool list and specs.
-   * When undefined, behavior is identical to before (tools fixed for the whole cycle).
+   * Optional function to refresh the mounted tool set (for lazy tool discovery).
+   * When set, called at the start of every turn; the returned tools are routed through
+   * the prompt-cache ToolEpoch, so Slot 0 stays byte-stable and newly mounted tools are
+   * announced in the terminal directive instead of rewriting the tools array. The
+   * returned specs are advisory only (the epoch derives its own from the tools).
+   * When undefined, tools are fixed for the whole cycle (unless a kernel allocates).
    */
   refreshTools?: () => { tools: readonly Tool[]; specs: ToolSpec[] };
   /** Anti-doom-loop ratchet tracking repeated tool failures and enforcing rollback on broken verifications. */
@@ -547,7 +556,17 @@ export async function runAgentLoop(
   let todos: readonly TodoItem[] = [];
   let todoNudged = false;
   let lastCondenseTurn = 0;
-  const end = (e: LoopEnd): LoopResult => ({ end: e, turns, finalText, usage, usd, messages });
+  // Mutable copy of ctx so the epoch can pin the tool specs each turn sends.
+  let liveCtx = ctx;
+  const end = (e: LoopEnd): LoopResult => ({
+    end: e,
+    turns,
+    finalText,
+    usage,
+    usd,
+    messages,
+    prefix: { system: liveCtx.system, tools: liveCtx.tools },
+  });
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
   const budgetAllocator = new TurnBudgetAllocator();
   const budgetPlan: TurnBudgetPlan | undefined =
@@ -570,8 +589,6 @@ export async function runAgentLoop(
   let previousPromptTokens = 0;
   let bookkeepingHinted = false;
   let changedSomething = false;
-  // Mutable copy of ctx so we can refresh tools each turn when refreshTools is provided.
-  let liveCtx = ctx;
   const warnDup = (name: string) => {
     deps.events.emit('tool.duplicate', { name });
   };
@@ -584,13 +601,21 @@ export async function runAgentLoop(
   let pendingFold = false;
   let forcedSummaryTurn = false;
   let turnDirective = '';
+  // Tools mounted for the current turn: the refreshed lazy set, narrowed by the kernel
+  // allocation when one runs. The epoch (below) decides which of them enter Slot 0.
+  let mountedTools: readonly Tool[] = deps.tools;
   for (;;) {
-    // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
+    turnDirective = '';
+    let kernelHint: string | undefined;
+    let phaseNudge: string | undefined;
+    let kernelPlan: Awaited<ReturnType<AdaptiveRuntimeKernel['planTurn']>> | undefined;
+    // Refresh the mounted set at the start of each turn if refreshTools is provided
+    // (lazy mode). Slot 0 does NOT follow it directly: the epoch pins the specs.
     if (deps.refreshTools) {
-      const { tools: freshTools, specs: freshSpecs } = deps.refreshTools();
-      byName = buildToolMap(freshTools, warnDup);
+      const { tools: freshTools } = deps.refreshTools();
+      buildToolMap(freshTools, warnDup); // duplicate-name warnings; the epoch owns byName
+      mountedTools = freshTools;
       kernelPool = [...freshTools];
-      liveCtx = { ...liveCtx, tools: freshSpecs };
     }
     turnMaxTokens = deps.maxTokens;
     let currentTier: 1 | 2 | 3 = 2;
@@ -604,6 +629,8 @@ export async function runAgentLoop(
         ...(deps.kernelSkills ? { skills: deps.kernelSkills } : {}),
         turn: turns + 1,
       });
+      kernelPlan = plan;
+      mountedTools = plan.tools;
       currentTier = Math.min(3, Math.max(1, plan.allocation.tier)) as 1 | 2 | 3;
       turnMaxTokens = plan.maxTokens;
       if (plan.compactedMessages) {
@@ -615,48 +642,10 @@ export async function runAgentLoop(
           messages: messages.length,
         });
       }
-      // Prompt cache: req.tools and req.system stay byte-identical within an epoch. Newly
-      // mounted capabilities go into the per-turn terminal directive (after the cached last
-      // message) and run by name or via call_capability; tools re-bake only at a fold.
-      const ep = toolEpoch.plan({
-        mounted: plan.tools,
-        fold: pendingFold,
-        suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
-        foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
-        expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
-      });
-      pendingFold = false;
-      byName = ep.byName;
-      liveCtx = { ...liveCtx, system: ctx.system, tools: ep.specs };
-      if (ep.rebaked && ep.epoch > 1)
-        deps.events.emit('kernel.epoch', { turn: turns, epoch: ep.epoch });
       // Quiet by default: a kernel hint only when deliberative (tier>=2) or GC ran.
-      turnDirective = [
-        plan.allocation.tier >= 2 || plan.compactedMessages ? plan.systemHint.trim() : undefined,
-        capabilityDirective(ep.extra),
-        plan.phaseNudge,
-      ]
-        .filter((x): x is string => Boolean(x))
-        .join('\n\n');
-      deps.events.emit('kernel.allocate', {
-        turn: turns,
-        tier: plan.allocation.tier,
-        mode: plan.allocation.reasoningMode,
-        tools: plan.allocation.mountedTools,
-        friction: plan.telemetry.frictionScore,
-        pressure: plan.telemetry.contextPressure,
-        ...(plan.mctsSelectedId ? { mcts: plan.mctsSelectedId } : {}),
-        ...(plan.phase ? { phase: plan.phase, taskClass: plan.taskClass } : {}),
-        ...(plan.cadence
-          ? { cadence: plan.cadence.action, reason: plan.cadence.reason, epoch: ep.epoch }
-          : {}),
-        ...(plan.rankMode ? { rank: plan.rankMode } : {}),
-        ...(plan.whyMounted ? { why: plan.whyMounted } : {}),
-        ...(plan.mountSavings ? { mountSavings: plan.mountSavings } : {}),
-        priors: deps.kernel.optimizer.bandit.top(3),
-        ...(plan.droppedTools?.length ? { dropped: plan.droppedTools } : {}),
-        ...(plan.toolNameCollisions?.length ? { collisions: plan.toolNameCollisions } : {}),
-      });
+      kernelHint =
+        plan.allocation.tier >= 2 || plan.compactedMessages ? plan.systemHint.trim() : undefined;
+      phaseNudge = plan.phaseNudge;
     }
     let signal = await deps.control();
     if (signal === 'pause') {
@@ -717,9 +706,61 @@ export async function runAgentLoop(
         ({ kind, ...rest }) => {
           // Earlier read results are gone from the context now; let `read` return them again.
           if (kind === 'cleared' || kind === 'compacted') deps.toolCtx.reads?.clear();
+          // Any history rewrite is a fold: the epoch resets with the mounted set this turn.
+          if (kind !== 'compact_failed') pendingFold = true;
           deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
         },
       );
+    }
+
+    // Prompt-cache epoch: req.tools and req.system stay byte-identical within an epoch.
+    // Tools mounted since the freeze (a lazy request_tools activation, a kernel mount) are
+    // announced in the per-turn terminal directive (after the cached last message) and run
+    // by name or via call_capability; the specs re-bake only when amortization pays or a
+    // fold rewrote the history. Runs for kernel and lazy-refresh loops alike; a fixed-tool
+    // loop keeps ctx.tools untouched.
+    if (deps.kernel || deps.refreshTools) {
+      const ep = toolEpoch.plan({
+        mounted: mountedTools,
+        fold: pendingFold,
+        forceRebake: pendingFold,
+        suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
+        foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
+        expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
+      });
+      pendingFold = false;
+      byName = ep.byName;
+      liveCtx = { ...liveCtx, system: ctx.system, tools: ep.specs };
+      if (ep.rebaked && ep.epoch > 1)
+        deps.events.emit(deps.kernel ? 'kernel.epoch' : 'tools.epoch', {
+          turn: turns,
+          epoch: ep.epoch,
+        });
+      turnDirective = [kernelHint, capabilityDirective(ep.extra), phaseNudge]
+        .filter((x): x is string => Boolean(x))
+        .join('\n\n');
+      if (deps.kernel && kernelPlan) {
+        const plan = kernelPlan;
+        deps.events.emit('kernel.allocate', {
+          turn: turns,
+          tier: plan.allocation.tier,
+          mode: plan.allocation.reasoningMode,
+          tools: plan.allocation.mountedTools,
+          friction: plan.telemetry.frictionScore,
+          pressure: plan.telemetry.contextPressure,
+          ...(plan.mctsSelectedId ? { mcts: plan.mctsSelectedId } : {}),
+          ...(plan.phase ? { phase: plan.phase, taskClass: plan.taskClass } : {}),
+          ...(plan.cadence
+            ? { cadence: plan.cadence.action, reason: plan.cadence.reason, epoch: ep.epoch }
+            : {}),
+          ...(plan.rankMode ? { rank: plan.rankMode } : {}),
+          ...(plan.whyMounted ? { why: plan.whyMounted } : {}),
+          ...(plan.mountSavings ? { mountSavings: plan.mountSavings } : {}),
+          priors: deps.kernel.optimizer.bandit.top(3),
+          ...(plan.droppedTools?.length ? { dropped: plan.droppedTools } : {}),
+          ...(plan.toolNameCollisions?.length ? { collisions: plan.toolNameCollisions } : {}),
+        });
+      }
     }
 
     let chosen: ResolvedModel | undefined;
@@ -781,7 +822,14 @@ export async function runAgentLoop(
                     m.id,
                     turnMaxTokens,
                     deps.cacheKey,
-                    turnDirective ? { terminalDirective: turnDirective } : undefined,
+                    turns >= deps.budget.max_turns_per_cycle - 1 || forcedSummaryTurn
+                      ? {
+                          toolChoice: 'none',
+                          ...(turnDirective ? { terminalDirective: turnDirective } : {}),
+                        }
+                      : turnDirective
+                        ? { terminalDirective: turnDirective }
+                        : undefined,
                   ),
                   route: m.provider,
                   ...(deps.signal ? { signal: deps.signal } : {}),
@@ -839,18 +887,24 @@ export async function runAgentLoop(
               );
               continue;
             }
-            // Use terminal prefix lock convention on the final turn to preserve KV cache warmth
+            // Use terminal prefix lock convention on the final turn to preserve KV cache warmth.
+            // A forced-summary turn locks tools the same way: toolChoice 'none' keeps Slot 0
+            // byte-identical (stripping the tools would bust the prefix it is about to read).
             const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1;
+            const noTools = isTerminalTurn || forcedSummaryTurn;
             const req = turnRequest(
               liveCtx,
               messages,
               m.id,
               turnMaxTokens,
               deps.cacheKey,
-              isTerminalTurn
+              noTools
                 ? {
                     toolChoice: 'none',
-                    terminalDirective: [turnDirective, '[harness:terminal_step]']
+                    terminalDirective: [
+                      turnDirective,
+                      isTerminalTurn ? '[harness:terminal_step]' : undefined,
+                    ]
                       .filter(Boolean)
                       .join('\n\n'),
                   }
@@ -1133,7 +1187,7 @@ export async function runAgentLoop(
           return {
             type: 'tool_result',
             toolUseId: call.id,
-            content: `Tool "${call.name}" was not loaded; loaded group "${loadedGroup}". Retry the call.`,
+            content: `Tool "${call.name}" was not loaded; loaded group "${loadedGroup}". It is announced under [kernel:mounted_capabilities] next turn; retry via call_capability({tool_name: "${call.name}", arguments: {...}}).`,
             isError: true,
           };
         }
@@ -1453,7 +1507,10 @@ export async function runAgentLoop(
     // snapshot ref and inject a `<system_intervention type="branch_rollback">` so the model pivots.
     if (deps.rollback && deps.rollback.hasActiveCheckpoint && branchState.riskyToolFailed) {
       const rolled = await deps.rollback.executeRollback(messages, 'Risky tool failed');
-      if (rolled.rolledBack) continue;
+      if (rolled.rolledBack) {
+        pendingFold = true; // rollback truncated the history: reset the epoch next turn
+        continue;
+      }
     }
 
     // Step 4.4 & 4.5: Cascade Circuit Breaker tracking & escalation handoff
@@ -1472,6 +1529,7 @@ export async function runAgentLoop(
         const decision = deps.circuitBreaker.shouldEscalate(taskId, currentTier);
         if (decision.escalate && decision.targetTier === 3) {
           messages = buildEscalationHandoff(messages, decision);
+          pendingFold = true; // the handoff rewrote the history: reset the epoch next turn
           deps.events.emit('router.escalation', {
             turn: turns,
             fromTier: currentTier,
@@ -1516,9 +1574,9 @@ export async function runAgentLoop(
         continue;
       }
       if (deps.watchMode === 'nudge' && !forcedSummaryTurn) {
+        // Keep Slot 0 intact and lock toolChoice to 'none' next turn (see request
+        // building): stripping the tools here would bust the prefix the summary reads.
         forcedSummaryTurn = true;
-        liveCtx = { ...liveCtx, tools: [] };
-        byName = new Map();
         messages.push({
           role: 'user',
           content: [
