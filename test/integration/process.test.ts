@@ -239,7 +239,7 @@ describe('real processes: no orphans after a run ends', () => {
       expect(() => process.kill(pid, 0)).not.toThrow();
       expect(await portOpen(port)).toBe(true);
       // Any CLI invocation reaps orphans of runs with no live supervisor before dispatch.
-      expect((await entry(['ps', '--json'], { cwd: repo, env })).code).toBe(0);
+      expect((await entry(['providers'], { cwd: repo, env })).code).toBe(0);
       await waitFor(
         () => {
           try {

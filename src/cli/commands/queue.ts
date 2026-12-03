@@ -1,5 +1,5 @@
 /**
- * `omnexx queue list|inspect|drop`: the daemon's work queue, ranked by priority score.
+ * `omnexx daemon queue list|inspect|drop`: the daemon's work queue, ranked by priority score.
  * Reads the state DB through the state store; with no DB yet the queue is simply empty.
  */
 import pc from 'picocolors';
@@ -64,7 +64,7 @@ export async function queueList(
 export async function queueInspect(io: CliIO, taskId: string, json = false): Promise<number> {
   const { config, paths } = await queuePaths(io);
   const task = await findTask(paths, taskId);
-  if (!task) throw new UsageError(`no queued task ${taskId}`, 'see `omnexx queue list`');
+  if (!task) throw new UsageError(`no queued task ${taskId}`, 'see `omnexx daemon queue list`');
   const review = readReviewQueue(paths.reviewQueuePath).find((e) => e.taskId === taskId) ?? null;
   const diff = await getTaskDiff(io.cwd, config.autonomous.base_branch, task, review);
   if (json) {
@@ -97,7 +97,7 @@ export async function queueInspect(io: CliIO, taskId: string, json = false): Pro
 export async function queueDrop(io: CliIO, taskId: string): Promise<number> {
   const { paths } = await queuePaths(io);
   if (!(await dropTask(paths, taskId)))
-    throw new UsageError(`no queued task ${taskId}`, 'see `omnexx queue list`');
+    throw new UsageError(`no queued task ${taskId}`, 'see `omnexx daemon queue list`');
   println(io.stdout, `dropped ${taskId} from the queue`);
   return EXIT.ok;
 }

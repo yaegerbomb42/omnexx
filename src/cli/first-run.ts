@@ -73,7 +73,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
     if (!key?.trim()) {
       println(
         io.stdout,
-        'no key: run `omnexx` for the guided setup, or add a free local model with `/connect ollama`',
+        'no key: run `omnexx providers add --url <base-url>` for any endpoint (local servers need none), or `omnexx` for the guided setup',
       );
       return false;
     }

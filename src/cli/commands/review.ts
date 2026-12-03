@@ -1,5 +1,5 @@
 /**
- * `omnexx review list|approve|reject`: the human verdict on finished daemon tasks.
+ * `omnexx daemon review list|approve|reject`: the human verdict on finished daemon tasks.
  * The review queue is `.omnexx/review-queue.json`, written by the shipping controller
  * when a task ships as a Tier 2/3 PR (or a Tier 1 push that needs a human eye).
  * Approve removes the entry — the merge itself is the operator's (the PR or branch
@@ -57,7 +57,8 @@ export async function reviewApprove(io: CliIO, taskId: string): Promise<number> 
   const paths = await reviewPaths(io);
   const entries = readReviewQueue(paths.reviewQueuePath);
   const entry = entries.find((e) => e.taskId === taskId);
-  if (!entry) throw new UsageError(`no task ${taskId} awaiting review`, 'see `omnexx review list`');
+  if (!entry)
+    throw new UsageError(`no task ${taskId} awaiting review`, 'see `omnexx daemon review list`');
   writeReviewQueue(
     paths.reviewQueuePath,
     entries.filter((e) => e.taskId !== taskId),
@@ -78,7 +79,7 @@ export async function reviewReject(
   if (!(await rejectTask(paths, taskId, text)))
     throw new UsageError(
       `no task ${taskId} awaiting review or in the queue`,
-      'see `omnexx review list`',
+      'see `omnexx daemon review list`',
     );
   println(
     io.stdout,

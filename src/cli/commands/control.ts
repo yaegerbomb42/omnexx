@@ -14,6 +14,7 @@ import { UsageError } from '../../errors.js';
 import { EXIT } from '../exit-codes.js';
 import { confirm, println, type CliIO } from '../io.js';
 import { resolveRunDeps } from '../run-deps.js';
+import { parseTrajectoryFile, TRAJECTORY_FILE, trajectoryEnv } from './run-trajectory.js';
 
 /** Explicit run id, or the most recent run. */
 export async function pickRun(paths: OmnexxPaths, runId: string | undefined): Promise<RunStore> {
@@ -34,14 +35,16 @@ export async function supervisorAlive(store: RunStore): Promise<boolean> {
 export const RUN_FLAGS_FILE = 'flags.json';
 
 export async function superviseForeground(
-  io: CliIO,
+  callerIo: CliIO,
   runId: string,
-  opts: SuperviseOptions = io.supervise ?? {},
+  opts: SuperviseOptions = callerIo.supervise ?? {},
   /** Runs before the outcome is printed (the live feed flushes and clears its footer). */
   beforeReport?: () => Promise<void>,
 ): Promise<number> {
-  const paths = resolvePaths(io.env);
-  const store = new RunStore(paths, runId);
+  const store = new RunStore(resolvePaths(callerIo.env), runId);
+  // The run's trajectory toggles (`run --mode micro`, …) survive detach and resume.
+  const trajectory = parseTrajectoryFile(await readTextOr(store.file(TRAJECTORY_FILE), '{}'));
+  const io: CliIO = { ...callerIo, env: { ...callerIo.env, ...trajectoryEnv(trajectory) } };
   const state = await store.readState();
   // Flags given to `omnexx run` (budget, gates, models…) outrank omnexx.toml for the whole run.
   const flags = JSON.parse(await readTextOr(store.file(RUN_FLAGS_FILE), '{}')) as ConfigInput;

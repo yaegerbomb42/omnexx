@@ -3,7 +3,6 @@ import type { Command } from 'commander';
 import { addSkills, isGitUrl } from '../../integrations/install.js';
 import { listSkillsWithSource, skillDirs } from '../../instructions/skills.js';
 import { installedSkills, removeSkill, skillRoots, userSkillsDir } from '../chat-skills.js';
-import { registerMarket } from './skills-market.js';
 import { EXIT } from '../exit-codes.js';
 import { println, type CliIO } from '../io.js';
 import type { CommandRegistrar } from './extra/types.js';
@@ -96,5 +95,4 @@ export const register: CommandRegistrar = (program: Command, io: CliIO, setExit)
           : 'No Claude Code skills found in ~/.claude/skills or .claude/skills.',
       );
     });
-  registerMarket(cmd, io, setExit);
 };

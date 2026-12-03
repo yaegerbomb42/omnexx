@@ -36,6 +36,12 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       if (!task.simulate) {
         throw new Error(`Task ${task.id} has no simulate() implementation`);
       }
+      // Negative control: a task whose verify() already passes on the untouched setup measures
+      // nothing, so it fails here instead of padding the pass rate.
+      const untouched = await task.verify(workDir);
+      if (untouched.passed) {
+        throw new Error(`Task ${task.id} verifies before any change; its check is too weak`);
+      }
       const sim = await task.simulate(workDir);
       tokens_in = sim.tokens_in;
       tokens_out = sim.tokens_out;
