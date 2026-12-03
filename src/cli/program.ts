@@ -40,21 +40,14 @@ export const VERSION: string = pkg.version;
 const EXTRA_COMMANDS: Record<string, CommandRegistrar> = extraCommands;
 
 /**
- * The default help shows one mode and eight commands: start a run, watch it, check it,
- * set it up, fix it. Everything else — run controls, history, integrations, experiments —
- * still works, but lives behind `--experimental` (flag, OMNEXX_EXPERIMENTAL=1, or
- * `experimental = true` in the user config) and stays out of the default help.
+ * The default help is intentionally minimal ("less is more"):
+ *  - `omnexx` (interactive session)
+ *  - `omnexx run` (single-shot goal execution)
+ *  - `omnexx daemon` (24/7 autonomous daemon)
+ *  - `omnexx providers` (zero-friction provider, API key & custom endpoint setup)
+ * Everything else still works, and appears under `--experimental`.
  */
-export const DEFAULT_COMMANDS = [
-  'run',
-  'watch',
-  'status',
-  'logs',
-  'plan',
-  'init',
-  'doctor',
-  'auth',
-];
+export const DEFAULT_COMMANDS = ['run', 'daemon', 'providers'];
 
 /** `run` options that are modes, presets or experiments: hidden unless experimental. */
 const RUN_EXPERIMENTAL_OPTIONS = [

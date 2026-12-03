@@ -287,10 +287,11 @@ export const register: CommandRegistrar = (
   io: CliIO,
   setExit: (c: number) => void,
 ) => {
-  const p = program.command('providers').description('add, list, remove and test model providers');
+  const p = program.command('providers').description('add, list, remove and test model providers & custom endpoints');
   p.command('add [name]')
-    .description('add a provider (interactive, or flags)')
+    .description('add a provider or custom endpoint (interactive, or flags)')
     .option('--base-url <url>', 'endpoint base URL')
+    .option('--url <url>', 'alias for --base-url')
     .option('--key-env <var>', 'env var holding the key')
     .option('--free', 'no key needed (local models)')
     .option('--kind <kind>', 'openai|responses')
@@ -304,23 +305,26 @@ export const register: CommandRegistrar = (
         name: string | undefined,
         opts: {
           baseUrl?: string;
+          url?: string;
           keyEnv?: string;
           free?: boolean;
           kind?: string;
           test?: boolean;
         } & SmartAddOptions,
       ) => {
+        const baseUrl = opts.baseUrl ?? opts.url;
+        const normalizedOpts = { ...opts, ...(baseUrl ? { baseUrl } : {}) };
         const n = name ?? 'custom';
         // Loaded lazily: providers-add → provider-setup → connect imports this module.
         const smart = await import('./providers-add.js');
-        if (smart.wantsSmartAdd(n, opts) || (n === 'custom' && !opts.baseUrl && io.isTTY)) {
-          setExit(await smart.providersAddSmart(io, n, opts));
+        if (smart.wantsSmartAdd(n, normalizedOpts) || (n === 'custom' && !baseUrl && io.isTTY)) {
+          setExit(await smart.providersAddSmart(io, n, normalizedOpts));
           return;
         }
         const kind = opts.kind === 'responses' ? 'responses' : 'openai';
         setExit(
           await providersAdd(io, n, {
-            baseUrl: opts.baseUrl,
+            baseUrl,
             keyEnv: opts.keyEnv,
             free: opts.free,
             kind,

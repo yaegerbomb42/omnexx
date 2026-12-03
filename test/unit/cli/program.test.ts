@@ -17,7 +17,7 @@ describe('omnexx program', () => {
     expect(v.stdout.trim()).toBe(VERSION);
     const h = await cli(['--help'], { cwd, env });
     expect(h.code).toBe(0);
-    for (const cmd of ['init', 'doctor', 'auth']) expect(h.stdout).toContain(cmd);
+    for (const cmd of ['run', 'daemon', 'providers']) expect(h.stdout).toContain(cmd);
   });
 
   it('unknown commands exit 1', async () => {
@@ -25,22 +25,22 @@ describe('omnexx program', () => {
     expect(r.code).toBe(1);
   });
 
-  it('--help shows eight commands by default; --experimental shows the rest', async () => {
+  it('--help shows minimal core commands by default; --experimental shows the rest', async () => {
     const env = await isolatedEnv();
     const cwd = await tempDir();
     const h = await cli(['--help'], { cwd, env });
     expect(h.code).toBe(0);
     const shown = h.stdout.split('\n').filter((l) => /^ {2}[a-z]/.test(l));
-    expect(shown).toHaveLength(8);
-    for (const cmd of ['init', 'run', 'watch', 'status', 'logs', 'plan', 'doctor', 'auth']) {
+    expect(shown).toHaveLength(3);
+    for (const cmd of ['run', 'daemon', 'providers']) {
       expect(h.stdout).toContain(cmd);
     }
-    for (const cmd of ['pause', 'resume', 'stop', 'runs', 'connect', 'models', 'providers']) {
+    for (const cmd of ['pause', 'resume', 'stop', 'runs', 'connect', 'models', 'init', 'watch']) {
       expect(h.stdout).not.toMatch(new RegExp(`^  ${cmd}[ |\\[]`, 'm'));
     }
     const exp = await cli(['--experimental', '--help'], { cwd, env });
-    expect(exp.stdout.split('\n').filter((l) => /^ {2}[a-z]/.test(l)).length).toBeGreaterThan(8);
-    for (const cmd of ['pause', 'connect', 'models', 'providers']) {
+    expect(exp.stdout.split('\n').filter((l) => /^ {2}[a-z]/.test(l)).length).toBeGreaterThan(3);
+    for (const cmd of ['pause', 'connect', 'models', 'init', 'doctor']) {
       expect(exp.stdout).toContain(cmd);
     }
     // The env var and the config key open the same gate.
