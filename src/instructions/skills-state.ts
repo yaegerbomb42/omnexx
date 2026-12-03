@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { z } from 'zod';
 import { readJson, writeJsonAtomic } from '../core/atomic.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { resolvePaths } from '../core/paths.js';
 
 /**
@@ -55,12 +56,12 @@ export async function updateSkillsState(
 
 export function setSkillEnabled(s: SkillsState, name: string, on: boolean): SkillsState {
   const rest = s.disabled.filter((n) => n !== name);
-  return { ...s, disabled: on ? rest : [...rest, name].sort((a, b) => a.localeCompare(b)) };
+  return { ...s, disabled: on ? rest : [...rest, name].sort(compareCodeUnits) };
 }
 
 const sortedWith = (list: readonly string[], name: string, on: boolean): string[] => {
   const rest = list.filter((n) => n !== name);
-  return on ? [...rest, name].sort((a, b) => a.localeCompare(b)) : rest;
+  return on ? [...rest, name].sort(compareCodeUnits) : rest;
 };
 
 /** Hide a skill from omnexx (it is switched off too), or bring it back (still off). */

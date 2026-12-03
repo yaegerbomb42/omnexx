@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { readTextOr, writeJsonAtomic } from './atomic.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import type { OmnexxPaths } from './paths.js';
 import { probeRepo, type RepoProbe } from './repo-probe.js';
 import { repoMemoryFile } from './repo-memory.js';
@@ -270,7 +271,7 @@ export function rankFacts(facts: readonly Fact[]): Fact[] {
       Number(a.stale === true) - Number(b.stale === true) ||
       SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source) ||
       KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||
-      b.verified.at.localeCompare(a.verified.at),
+      compareCodeUnits(b.verified.at, a.verified.at),
   );
 }
 

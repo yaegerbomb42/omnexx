@@ -1,5 +1,6 @@
 import { CHARS_PER_TOKEN, TOKEN_RATIO_ALPHA, TOKEN_RATIO_MAX, TOKEN_RATIO_MIN } from './tokens.js';
 import type { ContentBlock, Message } from '../providers/types.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 
 export interface TokenEstimate {
   tokens: number;
@@ -9,7 +10,7 @@ export interface TokenEstimate {
 
 /**
  * Deterministically serialize any object or value with sorted keys.
- * SonarCloud typescript:S2871 compliance: explicit (a, b) => a.localeCompare(b).
+ * Keys in code-unit order, so the serialization is identical in every locale.
  */
 export function deterministicStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -19,7 +20,7 @@ export function deterministicStringify(value: unknown): string {
     return '[' + value.map((item) => deterministicStringify(item)).join(',') + ']';
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort((a, b) => a.localeCompare(b));
+  const keys = Object.keys(obj).sort(compareCodeUnits);
   return (
     '{' + keys.map((k) => JSON.stringify(k) + ':' + deterministicStringify(obj[k])).join(',') + '}'
   );
