@@ -50,6 +50,7 @@ const ok = evalRun([
 assert.equal(ok.code, 0, ok.err);
 const summary = JSON.parse(ok.out) as EvalSummary;
 assert.equal(summary.mode, 'omnexx');
+assert.match(ok.err, /provider\(s\): stubnim, stubpool/);
 assert.equal(summary.passed, 2, JSON.stringify(summary.results));
 for (const r of summary.results) {
   const simulate = EVAL_TASKS.find((t) => t.id === r.taskId)?.simulate?.bind(null);

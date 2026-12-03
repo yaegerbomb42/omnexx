@@ -15,8 +15,10 @@ if (cmd === '--version') console.log('0.0.0-stub');
 else if (cmd === 'providers') {
   console.log('providers');
   console.log('  anthropic      built-in  no key');
-  if (env.STUB_PROVIDERS !== 'none')
+  if (env.STUB_PROVIDERS !== 'none') {
     console.log('  stubnim        openai    https://stub.invalid/v1  key set');
+    console.log('  stubpool       openai    https://pool.invalid/v1  key pool: 3/4 set');
+  }
   console.log('roles');
 } else if (cmd === 'run') {
   if (env.STUB_ARGV_LOG)

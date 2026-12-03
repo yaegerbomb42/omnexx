@@ -69,7 +69,7 @@ export function checkProviders(cli: string, env: NodeJS.ProcessEnv): ProviderChe
   const to = lines.indexOf('roles');
   const usable = lines
     .slice(from + 1, to === -1 ? undefined : to)
-    .filter((l) => /(key set|key pool: [1-9]|no key needed)\s*$/.test(l))
+    .filter((l) => /(key set|key pool: [1-9]\d*\/\d+ set|no key needed)\s*$/.test(l))
     .map((l) => l.trim().split(/\s+/)[0] ?? '')
     .filter(Boolean);
   return { usable, listing };
