@@ -27,7 +27,6 @@ describe('config precedence', () => {
       max_cycles: 300,
       wrapup_reserve: 0.08,
     });
-    expect(config.judge.kind).toBe('none');
     expect(config.workers.max_concurrent).toBe(1);
     expect(config.beyond.enabled).toBe(true);
     expect(config.beyond.max_rounds).toBe(0);
@@ -66,7 +65,7 @@ describe('config errors are one actionable line', () => {
       /gates\[0\]\.timeout: expected a duration/,
     ],
     ['sandbox = "vm"\n', undefined, /sandbox/],
-    [undefined, '[judge]\nkind = "oracle"\n', /config\.toml: judge\.kind/],
+    [undefined, '[router]\nkind = "oracle"\n', /config\.toml: router\.kind/],
   ];
   it.each(cases)('rejects %j', async (project, user, re) => {
     const { cwd, env } = await setup(project, user);

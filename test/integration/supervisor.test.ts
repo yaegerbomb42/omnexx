@@ -9,7 +9,6 @@ import { isClean } from '../../src/git/repo.js';
 import { fileTask, fileWorker, planner, scenario } from '../support/scenarios.js';
 import { call, outage, say, ScriptedProvider, type Script } from '../support/scripted-provider.js';
 import { makeRepo, startTestRun, type TestRun } from '../support/harness.js';
-import { json, mockServer } from '../support/mock-http.js';
 
 const GATE = {
   name: 'test',
@@ -710,79 +709,5 @@ describe('M2: stuck handling, budget and judge', () => {
       JSON.stringify(r.messages[0]).includes('Work on M1.T02'),
     );
     expect(JSON.stringify(cycle2?.system)).toContain('A different goal');
-  });
-
-  it('judge invariant: advise mode with arbitrary answers produces identical commits and rollbacks to judge off', async () => {
-    const answers = [
-      'continue',
-      'ask_human',
-      'park_and_move_on',
-      'split_task',
-      'switch_to_strong_model',
-    ];
-    let n = 0;
-    const srv = await mockServer((req, res) => {
-      if (req.url === '/api/version') {
-        json(res, 200, { version: '0.35.1' });
-        return;
-      }
-      const q = (
-        JSON.parse(req.body) as {
-          questions: Record<string, { type: string; criteria?: Record<string, null> | string[] }>;
-        }
-      ).questions;
-      const out: Record<string, unknown> = {};
-      for (const [name, x] of Object.entries(q)) {
-        const options =
-          x.type === 'choice' && x.criteria && !Array.isArray(x.criteria)
-            ? Object.keys(x.criteria)
-            : undefined;
-        const pick = options
-          ? options.includes(answers[n % answers.length] ?? '')
-            ? answers[n % answers.length]
-            : options[0]
-          : undefined;
-        n++;
-        out[name] =
-          x.type === 'choice'
-            ? { choice: pick, probabilities: { [pick ?? '']: 0.99 }, confidence: 0.99 }
-            : { probability: n % 2 ? 0.05 : 0.95 };
-      }
-      json(res, 200, { answers: out });
-    });
-    const runOnce = async (judge: object) => {
-      const plan = planner([
-        {
-          id: 'M1',
-          title: 'Mixed',
-          tasks: [
-            fileTask('M1.T01'),
-            { id: 'M1.T02', title: 'Impossible', checks: ['false'] },
-            fileTask('M1.T03'),
-          ],
-        },
-      ]);
-      const t = await startTestRun({
-        repo: await makeRepo(),
-        provider: new ScriptedProvider(scenario(plan, fileWorker)),
-        config: { gates: [GATE], judge },
-        fetch: globalThis.fetch,
-      });
-      await superviseTest(t);
-      const log = (
-        await git(t.run.worktree, ['log', '--format=%s %T', `${t.run.state.startRef}..HEAD`])
-      ).stdout;
-      const events = await readEvents(t.run.store.eventsPath);
-      return {
-        log,
-        rollbacks: types(events, 'rollback').map((e) => e.task),
-        status: (await t.run.store.readState()).status,
-        judged: types(events, 'judge.decision').length,
-      };
-    };
-    const off = await runOnce({ kind: 'none' });
-    const advise = await runOnce({ kind: 'nimble', mode: 'advise', nimble: { url: srv.url } });
-    expect(advise.judged).toBeGreaterThan(0);
-    expect({ ...advise, judged: 0 }).toEqual({ ...off, judged: 0 });
   });
 });

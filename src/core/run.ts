@@ -13,9 +13,6 @@ import { join } from 'node:path';
 import { parseDuration } from '../config/duration.js';
 import type { OmnexxConfig } from '../config/schema.js';
 import { ProviderError, StateError } from '../errors.js';
-import { createJudge } from '../judge/factory.js';
-import type { FailOpenJudge } from '../judge/fail-open.js';
-import { LlmJudge } from '../judge/llm.js';
 import { preflight, spentInWindow } from '../guard/budget.js';
 import { TaskGovernor, type TaskCapKind } from '../guard/task-governor.js';
 import { costUsd, resolveChain, type ResolvedModel } from '../providers/pricing.js';
@@ -73,7 +70,6 @@ const MIN_CMD_TIMEOUT_MS = 30_000;
 export class Run {
   readonly events: EventLog;
   readonly redactor: Redactor;
-  readonly judge: FailOpenJudge;
   readonly router: ModelRouter;
   readonly childEnv: Record<string, string>;
   readonly tmpDir: string;
@@ -287,27 +283,8 @@ export class Run {
       worker: first(this.chains.worker),
       cheap: first(this.chains.cheap),
     };
-    this.judge = createJudge({
-      config: c,
-      clock: deps.clock,
-      events: this.events,
-      redactor: this.redactor,
-      fetch: deps.fetch,
-      llm: () =>
-        new LlmJudge({
-          clock: deps.clock,
-          complete: (req, estimate, maxOut) =>
-            this.cheapComplete(req, {
-              estimatedInputTokens: estimate,
-              maxOutputTokens: maxOut,
-              role: 'judge',
-              purpose: 'judge',
-            }),
-        }),
-    });
     this.router = new ModelRouter({
       config: c,
-      judge: this.judge,
       roleChains: this.chains,
       events: this.events,
       now: () => deps.clock.now(),
@@ -517,7 +494,7 @@ export class Run {
   }
 
   /**
-   * One side call on the cheap chain (judge, summaries, codemap, compaction): tried in order like
+   * One side call on the cheap chain (summaries, codemap, compaction): tried in order like
    * a worker turn, skipping blocked providers, pre-flighted against each model's own price, and
    * routed to that model's provider. Returns undefined when the budget refuses the call; throws
    * when every provider failed.

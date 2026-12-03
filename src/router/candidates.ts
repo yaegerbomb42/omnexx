@@ -111,18 +111,3 @@ export function unfit(c: Candidate, needs: Needs): string | undefined {
   if (needs.minQuality && RANK[c.quality] < RANK[needs.minQuality]) return `quality ${c.quality}`;
   return undefined;
 }
-
-/** A short description the judge reads for each option. */
-export function describe(c: Candidate): string {
-  const bits = [
-    `quality ${c.quality}`,
-    `speed ${c.speed}`,
-    c.profile.context ? `context ${Math.round(c.profile.context / 1000)}k` : undefined,
-    c.profile.vision ? 'vision' : undefined,
-    c.profile.tags.length ? `tags ${c.profile.tags.join('/')}` : undefined,
-    c.model.price.input || c.model.price.output
-      ? `$${c.model.price.input}/$${c.model.price.output} per MTok`
-      : 'free',
-  ];
-  return `${c.ref}: ${bits.filter(Boolean).join(', ')}`;
-}

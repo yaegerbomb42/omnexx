@@ -16,7 +16,6 @@ export const CALL_PURPOSES = [
   'verification',
   'reviewer',
   'planning',
-  'judge',
   'chat',
 ] as const;
 export type CallPurpose = (typeof CALL_PURPOSES)[number];
@@ -121,8 +120,6 @@ export function purposeForRole(role: string): CallPurpose {
     case 'review':
     case 'audit':
       return 'reviewer';
-    case 'judge':
-      return 'judge';
     case 'planner':
     case 'planning':
       return 'planning';

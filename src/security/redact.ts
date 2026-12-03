@@ -1,5 +1,5 @@
 /**
- * The redaction filter runs on every event, log line, judge payload and notification.
+ * The redaction filter runs on every event, log line and notification.
  * It masks (1) the exact values of secret-looking env vars and (2) common token formats.
  */
 

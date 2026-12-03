@@ -131,7 +131,7 @@ export function WhyCard() {
     ['stops when the context fills', 'fresh context every cycle; never runs out'],
     ['"done" = the model says so', 'done = your tests, types and lint pass, no regressions'],
     ['stops at the literal ask', 'infers the intended build, ships it, then hardens it'],
-    ['one model per session', 'Nimble routes each action to the right model'],
+    ['one model per session', 'your model pool, routed per action with failover'],
   ];
   return (
     <Box

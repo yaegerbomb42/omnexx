@@ -37,8 +37,6 @@ export interface ToolContext {
   signal?: AbortSignal;
   /** Counter for `cmd-<cycle>-<n>` log ids. */
   nextCommandId: () => string;
-  /** Advisory pre-execution safety check (judge, log-only). Must never block. */
-  onBash?: (command: string) => void;
   /** Files the agent edited this cycle (for "no edits after K turns" and reporting). */
   edited: Set<string>;
   /**

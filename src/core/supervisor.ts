@@ -33,11 +33,8 @@ import {
   shouldWarn,
   windowRollsAt,
 } from '../guard/budget.js';
-import { climb, escalateModel, LADDER, park } from '../guard/ladder.js';
+import { climb, LADDER, park } from '../guard/ladder.js';
 import { isInCycleSignal, taskStuckSignals, type StuckFinding } from '../guard/stuck.js';
-import { decideNextMove } from '../judge/next-move.js';
-import type { AgentStateSummary } from '../judge/state-summary.js';
-import type { NextMove } from '../judge/uses.js';
 import { runGates } from '../verify/gates.js';
 import { judgeGate } from '../verify/ratchet.js';
 import {
@@ -210,7 +207,7 @@ export async function refreshRunConfig(
     });
     return false;
   }
-  // Replace the config the run reads from now on. Model chains and the judge were built once at
+  // Replace the config the run reads from now on. Model chains were built once at
   // start; plan/loop, budget, gates and review settings hot-apply from here.
   Object.assign(run.config, fresh);
   let changed = false;
@@ -339,7 +336,7 @@ class Supervisor {
     offTool();
   }
 
-  /** GUARD after RECORD: stuck signals → ladder; the judge's advisory next move; then SELECT. */
+  /** GUARD after RECORD: stuck signals → ladder; then SELECT. */
   private async guardPost(): Promise<void> {
     const r = this.run;
     const p = r.state.pending;
@@ -356,11 +353,7 @@ class Supervisor {
       for (const f of findings)
         if (f.signal !== 'oscillation' && !isInCycleSignal(f.signal))
           r.events.emit('stuck.signal', { signal: f.signal, task: task.id, detail: f.detail });
-      if (p.stuck.includes('judge_drift'))
-        r.events.emit('stuck.secondary', { signal: 'judge_drift', task: task.id });
 
-      let rule: NextMove = 'continue';
-      let allowed = new Set<NextMove>(['continue']);
       // Climb on a rejection, or when accepted partial progress has stopped converging.
       if (task.status !== 'done' && (p.verdict === 'reject' || findings.length > 0)) {
         const climbed = findings.length ? climb(task, findings) : undefined;
@@ -390,56 +383,8 @@ class Supervisor {
           }
         }
         if (task.status === 'parked') {
-          rule = task.splitInto.length ? 'split_task' : 'park_and_move_on';
-          allowed = new Set([rule]);
           r.events.emit('task.parked', { task: task.id, reason: task.parkedReason });
-        } else {
-          rule =
-            climbed?.rung.id === 'escalate_model'
-              ? 'switch_to_strong_model'
-              : 'retry_different_approach';
-          allowed = new Set<NextMove>([
-            'retry_different_approach',
-            'revert_to_last_green',
-            'park_and_move_on',
-            'switch_to_strong_model',
-            'split_task',
-          ]);
         }
-      }
-      const decision = await decideNextMove(
-        r.judge,
-        r.config.judge,
-        this.summary(task.id),
-        rule,
-        allowed,
-      );
-      if (decision.pick !== undefined || decision.override === 'abstained')
-        r.events.emit('judge.next_move', { task: task.id, ...decision });
-      if (decision.final === 'park_and_move_on' && task.status !== 'parked') {
-        task.status = 'parked';
-        task.parkedReason = `judge (steer) suggested parking with p=${decision.probability?.toFixed(2) ?? '?'}`;
-        r.events.emit('task.parked', { task: task.id, reason: task.parkedReason });
-      } else if (decision.final === 'switch_to_strong_model' && !task.escalated) {
-        r.events.emit('ladder.rung', {
-          task: task.id,
-          rung: 'escalate_model',
-          detail: escalateModel.apply(task, []),
-          source: 'judge',
-        });
-      } else if (decision.final === 'split_task' && !task.splitInto.length) {
-        r.events.emit('ladder.rung', {
-          task: task.id,
-          rung: 'replan_task',
-          detail: 'split requested',
-          source: 'judge',
-        });
-        await this.splitTask(task.id, 'the judge suggested splitting it');
-      } else if (decision.final === 'retry_different_approach' && decision.final !== rule) {
-        task.evidence = [
-          ...task.evidence,
-          'Try a substantially different approach from the ones already tried.',
-        ].slice(-3);
       }
       await r.savePlan();
     }
@@ -543,31 +488,6 @@ class Supervisor {
     await r.save();
     r.events.emit('budget.daily_resume', { spentToday: r.spentToday() });
     return undefined;
-  }
-
-  private summary(taskId: string): AgentStateSummary {
-    const r = this.run;
-    const t = getNode(r.requirePlan(), taskId);
-    const p = r.state.pending;
-    const b = r.config.budget;
-    return {
-      goal: r.plan?.goal ?? '',
-      task: { id: t.id, title: t.title, acceptance: t.acceptance, attempts: t.attempts },
-      lastResult: {
-        outcome: p ? (p.verdict === 'accept' ? 'accepted' : 'rejected') : 'none',
-        passed: p?.testsPassed ?? 0,
-        failed: p?.reasons.length ?? 0,
-        topFailures: p?.reasons.slice(0, 5) ?? [],
-      },
-      recentSignatures: t.failureSignatures.slice(-5),
-      diff: p?.diffStats ?? { files: 0, added: 0, removed: 0 },
-      approachesTried: t.approachesTried,
-      budgetLeft: {
-        usd: Math.max(0, b.max_usd - r.state.spend.usd),
-        cycles: Math.max(0, b.max_cycles - r.state.cycle),
-        hours: Math.max(0, b.max_hours - r.elapsedMs() / 3_600_000),
-      },
-    };
   }
 
   /**

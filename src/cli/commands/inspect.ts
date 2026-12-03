@@ -28,10 +28,8 @@ export async function statusData(store: RunStore, now: number) {
   const t = state.spend.tokens;
   const input = t.uncached + t.cacheWrite + t.cacheRead;
   const events = await readEvents(store.eventsPath);
-  const judge = events.filter((e) => e.type === 'judge.next_move');
   const alive = await supervisorAlive(store);
   const last = events.at(-1);
-  const agreed = judge.filter((e) => e.pick === e.rule).length;
   return {
     runId: state.runId,
     repo: state.repoName,
@@ -84,11 +82,6 @@ export async function statusData(store: RunStore, now: number) {
         provider: tel.provider,
       };
     })(),
-    judge: {
-      nextMoveCalls: judge.length,
-      agreement: judge.length ? agreed / judge.length : undefined,
-      misses: events.filter((e) => e.type === 'judge.miss').length,
-    },
   };
 }
 

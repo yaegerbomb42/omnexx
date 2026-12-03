@@ -243,7 +243,6 @@ export const bashTool: Tool<typeof schema> = {
       });
       return fail(`refused by policy (${verdict.rule}): ${verdict.reason}`);
     }
-    ctx.onBash?.(input.command);
     let timeoutMs = Math.min(DEFAULT_BASH_TIMEOUT_MS, ctx.maxCmdTimeoutMs);
     if (input.timeout) {
       try {

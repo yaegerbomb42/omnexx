@@ -24,7 +24,6 @@ describe('the cycle tool context', () => {
       config: configSchema.parse({}),
       clock: { now: () => 0 },
       signal: undefined,
-      judge: { enabled: () => false, breakerState: 'closed' },
     } as unknown as Run;
     const ctx = toolContext(run, new Set());
     expect(ctx.maxCmdTimeoutMs).toBe(600_000);

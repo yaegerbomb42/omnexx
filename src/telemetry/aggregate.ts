@@ -27,7 +27,7 @@ export interface Telemetry {
   lastFailover?: string;
   /** provider:model refs that ran out of quota during the run. */
   quotaOut: string[];
-  /** How the current model was chosen: pin, judge (Nimble) or rules. */
+  /** How the current model was chosen: pin or rules. */
   routeBy?: string;
   /** Stuck signals and strategy-ladder escalations. */
   stuck: number;

@@ -40,7 +40,6 @@ interface RunnerOpts {
   model?: string | undefined;
   context: 'lean' | 'full';
   meter?: Meter | undefined;
-  judge: boolean;
   /** claude-code: the endpoint's Anthropic-compatible URL (PREFIX_ANTHROPIC_BASE_URL). */
   anthropic?: AnthropicEndpoint | undefined;
   /** Whether --endpoint was given: claude-code then refuses to fall back to the user's login. */
@@ -61,7 +60,6 @@ const RUNNERS: Record<string, (o: RunnerOpts) => AgentRunner> = {
       model: o.model,
       context: o.context,
       meter: o.meter,
-      judge: o.judge,
     }),
   cline: (o) => new ClineRunner(needMeter(o)),
   openhands: (o) => new OpenHandsRunner(needMeter(o)),
@@ -90,7 +88,6 @@ interface Opts {
   model?: string;
   context: string;
   endpoint?: string;
-  judge?: boolean;
   concurrency: string;
   reps: string;
 }
@@ -125,7 +122,6 @@ async function main(): Promise<void> {
       '--endpoint <prefix>',
       'one OpenAI-compatible endpoint for every agent, metered the same way, from env vars PREFIX_BASE_URL, PREFIX_MODEL, PREFIX_API_KEY',
     )
-    .option('--judge', "omnexx: keep the user's judge (e.g. Nimble) on")
     .option(
       '--concurrency <n>',
       'runs in flight at once, each in its own work dir with its own meter',
@@ -157,7 +153,6 @@ async function main(): Promise<void> {
     budget: Number(opts.budget),
     model: endpoint?.model ?? opts.model,
     context: opts.context,
-    judge: opts.judge ?? false,
     anthropic: opts.endpoint ? anthropicEndpointFromEnv(process.env, opts.endpoint) : undefined,
     endpointGiven: opts.endpoint !== undefined,
   };

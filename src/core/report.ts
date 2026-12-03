@@ -206,7 +206,6 @@ export async function writeReport(
     `- Anti-cheat rejections: ${events.filter((e) => e.type === 'verify.result' && JSON.stringify(e.reasons).includes('anti-cheat')).length}`,
     `- Provider retries: ${count(events, 'provider.retry')}, outages over 15 min: ${count(events, 'provider.outage')}`,
     `- Crash recoveries: ${count(events, 'run.resume')}`,
-    `- Judge: ${count(events, 'judge.decision')} answers, ${count(events, 'judge.miss')} misses`,
     `- Worker attempts: ${workers.length ? workers.map((e) => `${String(e.worker)}: ${String(e.outcome)}`).join(', ') : 'none (worker adapters arrive in M3)'}`,
     '',
     `## ${REPORT_SECTIONS[5]}`,

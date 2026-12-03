@@ -402,10 +402,6 @@ const controlResumedLine: Formatter = () => {
   return ['quiet', 'info', 'resumed', ''];
 };
 
-const judgeNextMoveLine: Formatter = (e) => {
-  return ['verbose', 'info', 'judge', `next move ${str(e.pick ?? e.move)}`];
-};
-
 const notesUpdateLine: Formatter = (e) => {
   return ['verbose', 'info', 'lesson', clip(str(e.text ?? e.id), 70)];
 };
@@ -533,7 +529,6 @@ const FORMATTERS: Partial<Record<string, Formatter>> = {
   'budget.deadline': budgetDeadlineLine,
   'control.paused': controlPausedLine,
   'control.resumed': controlResumedLine,
-  'judge.next_move': judgeNextMoveLine,
   'notes.update': notesUpdateLine,
   'todo.update': todoUpdateLine,
   'todo.nudge': todoNudgeLine,

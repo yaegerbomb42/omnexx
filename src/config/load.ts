@@ -59,9 +59,6 @@ const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_EXECUTION_MODE', ['execution', 'mode'], 'string'],
   ['OMNEXX_EXECUTION_DOMAIN', ['execution', 'domain'], 'string'],
   ['OMNEXX_EXPERIMENTAL', ['experimental'], 'boolean'],
-  ['OMNEXX_JUDGE_KIND', ['judge', 'kind'], 'string'],
-  ['OMNEXX_JUDGE_MODE', ['judge', 'mode'], 'string'],
-  ['OMNEXX_JUDGE_NIMBLE_URL', ['judge', 'nimble', 'url'], 'string'],
   ['OMNEXX_TOOL_DISCOVERY', ['tools', 'discovery'], 'string'],
   ['OMNEXX_KERNEL_ENABLED', ['kernel', 'enabled'], 'boolean'],
   ['OMNEXX_KERNEL_OLLAMA_URL', ['kernel', 'ollama_url'], 'string'],
@@ -305,15 +302,6 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
     const first = parsed.error.issues[0];
     if (!first) throw new ConfigError('invalid configuration');
     throw formatConfigIssue(first, all);
-  }
-  // Smart pool: Nimble picks the model per action. With no judge set up, borrow Nimble for
-  // routing only; when Nimble isn't running the router falls back to the pool order.
-  if (poolMode === 'smart' && ranked) {
-    if (parsed.data.judge.kind === 'none') {
-      parsed.data.judge.kind = 'nimble';
-      parsed.data.judge.uses = ['route'];
-    }
-    if (parsed.data.router.kind === 'rules') parsed.data.router.kind = 'auto';
   }
   return {
     config: parsed.data,

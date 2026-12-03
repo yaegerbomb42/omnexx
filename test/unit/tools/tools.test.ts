@@ -328,10 +328,9 @@ describe('bash + read_log', () => {
     expect(seen[2]).toBe(10 * 60_000);
   });
 
-  it('refuses policy violations, logs tool.denied, and calls the safety hook only for allowed commands', async () => {
+  it('refuses policy violations and logs tool.denied', async () => {
     const root = await repo();
-    const seen: string[] = [];
-    const ctx = await toolContext(root, { onBash: (c) => seen.push(c) });
+    const ctx = await toolContext(root);
     for (const cmd of [
       'cat ~/.ssh/id_ed25519',
       'rm -rf ../',
@@ -344,7 +343,6 @@ describe('bash + read_log', () => {
       expect(r.content).toMatch(/refused by policy/);
     }
     await bashTool.run({ command: 'true' }, ctx);
-    expect(seen).toEqual(['true']);
     const events = await readEvents(ctx.store.eventsPath);
     expect(events.filter((e) => e.type === 'tool.denied')).toHaveLength(5);
   });

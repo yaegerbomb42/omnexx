@@ -20,8 +20,8 @@ export const MAX_RANKED = 64;
 /**
  * How the pool is used (routing.ts has the details): `random` any model each call, `priority` #1
  * first each call, `fallback` #1 until its quota or rate limit runs out (the default). `smart`
- * (kept for old settings, not offered): a local Nimble model picks per action, falling back to the
- * pool order when Nimble isn't running. Old files saying `ordered` read as `fallback`.
+ * (kept for old settings, not offered) reads as `fallback`: the pool order routes every action.
+ * Old files saying `ordered` read as `fallback`.
  */
 export type PoolMode = MainStrategy | 'smart';
 /** The modes /models and the editor cycle through. */

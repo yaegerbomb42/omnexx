@@ -24,23 +24,12 @@ export function cycleAction(task: PlanNode): RouteAction {
 }
 
 /** Route context for a worker cycle. An escalated task goes to a different, stronger model. */
-export function cycleRoute(task: PlanNode, budgetLeft: number): RouteContext {
+export function cycleRoute(task: PlanNode): RouteContext {
   const action = cycleAction(task);
   return {
     action,
     stage: stageForAction(action),
     ...(task.escalated ? { escalate: true } : {}),
     needs: { tools: true },
-    facts: {
-      task: `${task.id} ${task.title}`.slice(0, 200),
-      kind: task.kind,
-      size: task.size,
-      attempts: task.attempts,
-      consecutiveRejections: task.consecutiveRejections,
-      lastRejection: task.lastRejection?.slice(0, 300),
-      ladderRung: task.rung,
-      escalated: task.escalated,
-      budgetLeft: Math.round(budgetLeft * 100) / 100,
-    },
   };
 }
