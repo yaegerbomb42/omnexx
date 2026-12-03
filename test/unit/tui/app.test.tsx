@@ -48,9 +48,9 @@ describe('App', () => {
     stdin.write('\r');
     await tick();
     expect(calls).toEqual([['doctor', '--offline']]);
-    stdin.write('/runs\r');
+    stdin.write('/status\r');
     await tick();
-    expect(calls.at(-1)).toEqual(['runs']);
+    expect(calls.at(-1)).toEqual(['status']);
     unmount();
   });
 

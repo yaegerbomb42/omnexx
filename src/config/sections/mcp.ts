@@ -23,7 +23,7 @@ export const mcpServerSchema = z
      */
     inherit_env: z.boolean().default(false),
     timeout: durationString.default('30s'),
-    /** Sign in with OAuth (`omnexx connect <name>`); tokens live in mcp-oauth.json, refreshed as needed. */
+    /** Sign in with OAuth (`omnexx mcp login <name>`); tokens live in mcp-oauth.json, refreshed as needed. */
     oauth: z.boolean().optional(),
     /** A client id registered ahead of time, for servers without dynamic client registration. */
     oauth_client_id: z.string().optional(),

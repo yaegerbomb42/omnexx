@@ -21,4 +21,5 @@ export { security } from './security.js';
 export { sentinel } from './sentinel.js';
 export { skills } from './skills.js';
 export { tools } from './tools.js';
+export { trajectory } from './trajectory.js';
 export { web } from './web.js';

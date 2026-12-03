@@ -1,3 +1,4 @@
+import { PUBLIC_COMMANDS } from './surface.js';
 import { Command, CommanderError } from 'commander';
 import pkg from '../../package.json' with { type: 'json' };
 import { assertProvider, clearKey, storeKey } from '../auth/keys.js';
@@ -30,37 +31,7 @@ import { println, readSecret, type CliIO } from './io.js';
 export const VERSION: string = pkg.version;
 const EXTRA_COMMANDS: Record<string, CommandRegistrar> = extraCommands;
 
-/**
- * The whole public surface: bare `omnexx` (the interactive session) plus these three.
- * `run` does one goal, `daemon` works a queue around the clock, `providers` sets up models.
- */
-export const PUBLIC_COMMANDS = ['run', 'daemon', 'providers'] as const;
-
-/**
- * Registered but hidden: never in help, not part of the surface. Each stays only because code
- * outside src/cli invokes it — the TUI's slash commands (src/tui/session.ts calls runCli with
- * these argv), the detached supervisor and VS Code panel (`supervise`, `chat-server`), and hint
- * strings in core/providers/mcp ("run `omnexx doctor`", "`omnexx resume <id>`", "`omnexx mcp
- * add`"). The program test pins this list so it can only shrink.
- */
-export const INTERNAL_COMMANDS = [
-  'auth',
-  'chat-server',
-  'diff',
-  'doctor',
-  'init',
-  'logs',
-  'mcp',
-  'models',
-  'pause',
-  'plan',
-  'resume',
-  'skills',
-  'status',
-  'stop',
-  'supervise',
-  'watch',
-] as const;
+export { INTERNAL_COMMANDS, PUBLIC_COMMANDS } from './surface.js';
 
 /** `run` options kept for scripts and the TUI but left out of help. */
 const RUN_HIDDEN_OPTIONS = [

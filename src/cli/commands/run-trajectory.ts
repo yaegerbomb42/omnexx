@@ -1,29 +1,27 @@
 import { Option, type Command } from 'commander';
-import type {
-  TrajectoryAutonomyToggle,
-  TrajectoryContextToggle,
-  TrajectoryModeToggle,
-  TrajectoryPriorityToggle,
-  TrajectoryToggles,
-  TrajectoryVerifyToggle,
-} from '../../core/trajectory-router.js';
+import { loadConfig } from '../../config/load.js';
+import type { ConfigInput } from '../../config/schema.js';
+import { TRAJECTORY_MODEL_REF, TRAJECTORY_VALUES } from '../../config/sections/trajectory.js';
+import {
+  resolveTrajectorySettings,
+  trajectoryEnvName,
+  type ResolvedTrajectory,
+  type TrajectoryChoice,
+  type TrajectoryKey,
+} from '../../config/trajectory.js';
 import { UsageError } from '../../errors.js';
+import type { CliIO } from '../io.js';
 
 /**
  * The `omnexx run` trajectory toggles (see src/core/trajectory-router.ts). Each one has a long
  * spelling that matches the `[trajectory]` config key (`--trajectory-mode`) and, for the four
  * everyday ones, a short alias (`--mode`). Values reach the run as `OMNEXX_TRAJECTORY_*` env vars
- * (config precedence: flag > env > file) and are saved per run in `trajectory.json`, so a
- * `resume` or a detached supervisor keeps them.
+ * resolved by src/config/trajectory.ts (flag > env > [trajectory] table > default), and the flags
+ * are saved per run in `trajectory.json`, so a `resume` or a detached supervisor keeps them.
  */
 
-export const TRAJECTORY_CHOICES = {
-  mode: ['auto', 'planner', 'micro'] satisfies TrajectoryModeToggle[],
-  priority: ['fast', 'deep'] satisfies TrajectoryPriorityToggle[],
-  context: ['tight', 'balanced', 'full'] satisfies TrajectoryContextToggle[],
-  verify: ['affected', 'strict'] satisfies TrajectoryVerifyToggle[],
-  autonomy: ['interactive', 'daemon'] satisfies TrajectoryAutonomyToggle[],
-} as const;
+export const TRAJECTORY_CHOICES = TRAJECTORY_VALUES;
+export type { TrajectoryChoice };
 
 type Toggle = keyof typeof TRAJECTORY_CHOICES;
 const TOGGLES = Object.keys(TRAJECTORY_CHOICES) as Toggle[];
@@ -38,13 +36,9 @@ const HELP: Record<Toggle, string> = {
   autonomy: 'interactive (ask when unsure) or daemon (never block on a person)',
 };
 
-/** The run's chosen toggles; unset ones fall through to config. */
-export type TrajectoryChoice = Partial<TrajectoryToggles> & { microModel?: string };
-
 /** `trajectory.json` in the run folder. */
 export const TRAJECTORY_FILE = 'trajectory.json';
 
-const MODEL_REF = /^[a-z][a-z0-9_-]*:\S+$/;
 const camel = (t: Toggle): string => `trajectory${t.charAt(0).toUpperCase()}${t.slice(1)}`;
 
 /** Register the toggles on `run`: short aliases shown in help, long spellings hidden. */
@@ -82,7 +76,7 @@ export function resolveTrajectory(flags: Readonly<Record<string, unknown>>): Tra
   }
   const micro = flags.microModel;
   if (typeof micro === 'string') {
-    if (!MODEL_REF.test(micro))
+    if (!TRAJECTORY_MODEL_REF.test(micro))
       throw new UsageError(`--micro-model expects provider:model, got "${micro}"`);
     out.microModel = micro;
   }
@@ -94,8 +88,7 @@ export function trajectoryEnv(choice: TrajectoryChoice): Record<string, string> 
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(choice)) {
     if (typeof value !== 'string') continue;
-    const name = key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
-    env[`OMNEXX_TRAJECTORY_${name}`] = value;
+    env[trajectoryEnvName(key as TrajectoryKey)] = value;
   }
   return env;
 }
@@ -117,4 +110,28 @@ export function parseTrajectoryFile(text: string): TrajectoryChoice {
   } catch {
     return {};
   }
+}
+
+/**
+ * Resolve a run's toggles against the env and the [trajectory] config table, and return the
+ * io whose env carries every explicit value as OMNEXX_TRAJECTORY_* (what the router reads).
+ * `choice` is the validated flags (or a run's saved trajectory.json); `flags` are the run's
+ * config overrides, so the table is read exactly as the run will read the rest of its config.
+ */
+export async function withResolvedTrajectory(
+  io: CliIO,
+  cwd: string,
+  choice: TrajectoryChoice,
+  flags: ConfigInput = {},
+): Promise<{ io: CliIO; trajectory: ResolvedTrajectory }> {
+  const { config } = await loadConfig({ cwd, env: io.env, flags });
+  const trajectory = resolveTrajectorySettings({
+    flags: choice,
+    env: io.env,
+    file: config.trajectory,
+  });
+  return {
+    io: { ...io, env: { ...io.env, ...trajectoryEnv(trajectory.explicit) } },
+    trajectory,
+  };
 }

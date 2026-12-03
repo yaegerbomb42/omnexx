@@ -24,7 +24,7 @@ export const register: CommandRegistrar = (program: Command, io: CliIO, setExit)
       if (!skills.length)
         println(
           io.stdout,
-          'No skills yet. Find some: omnexx skills search <words>, or omnexx skills add <path|url>',
+          'No skills yet. Add one: omnexx skills add <path|url>, or omnexx skills import',
         );
       for (const s of skills)
         println(

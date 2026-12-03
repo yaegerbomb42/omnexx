@@ -88,7 +88,8 @@ function stripLegacySections(merged: Plain): Plain {
   let changed = false;
   const out: Plain = {};
   for (const [key, value] of Object.entries(merged)) {
-    if (REMOVED_LEGACY_SECTIONS.has(key)) {
+    // A section the schema still has (e.g. [workers]) is live config, never a legacy leftover.
+    if (REMOVED_LEGACY_SECTIONS.has(key) && !Object.hasOwn(configSchema.shape, key)) {
       changed = true;
       continue;
     }
