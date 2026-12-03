@@ -1,0 +1,61 @@
+import type { RunEvent } from '../efficiency.ts';
+
+/** Verification outcome for a single eval task. */
+export interface VerifyResult {
+  passed: boolean;
+  reason?: string;
+}
+
+/** A self-contained multi-step coding task for trajectory & token-efficiency evaluation. */
+export interface EvalTask {
+  id: string;
+  description: string;
+  goal: string;
+  /** Populate `workDir` with the initial project files. */
+  setup(workDir: string): Promise<void>;
+  /** Verify the final state of `workDir` after the agent finishes. */
+  verify(workDir: string): Promise<VerifyResult>;
+  /** Reference solution + trajectory events used in `--mode sim` for repeatable offline runs. */
+  simulate?(workDir: string): Promise<{
+    events: RunEvent[];
+    tokens_in: number;
+    tokens_out: number;
+    cached: number;
+    usd: number;
+  }>;
+}
+
+/** Per-task evaluation result with trajectory and token-efficiency metrics. */
+export interface EvalTaskResult {
+  taskId: string;
+  passed: boolean;
+  reason?: string;
+  tokens_in: number;
+  tokens_out: number;
+  cached: number;
+  total_tokens: number;
+  turns: number;
+  tool_calls: number;
+  calls_per_turn: number;
+  wall_ms: number;
+  usd: number;
+  error?: string;
+}
+
+/** Aggregate evaluation summary across all tasks in a run. */
+export interface EvalSummary {
+  mode: 'sim' | 'omnexx';
+  total: number;
+  passed: number;
+  pass_rate: number;
+  total_tokens: number;
+  total_tokens_in: number;
+  total_tokens_out: number;
+  total_cached: number;
+  total_turns: number;
+  avg_turns: number;
+  total_wall_ms: number;
+  avg_wall_ms: number;
+  total_usd: number;
+  results: EvalTaskResult[];
+}

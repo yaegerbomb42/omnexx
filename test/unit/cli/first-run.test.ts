@@ -115,4 +115,18 @@ describe('first run', () => {
     expect(out()).toMatch(/no model set up yet/);
     await expect(readFile(userConfigFile(resolvePaths(env)), 'utf8')).rejects.toThrow();
   });
+
+  it('suggests a known default when probing returns no models, and accepts a bare model name', async () => {
+    const env = await isolatedEnv({ GEMINI_API_KEY: 'AIza-test-key' });
+    const cwd = await tempDir();
+    const emptyFetch: CliIO['fetch'] = () => Promise.resolve(new Response('nope', { status: 404 }));
+    const { io, stdin, out } = makeIO(env, cwd, { fetch: emptyFetch });
+    const done = ensureFirstRun(io);
+    await waitFor(out, 'Model [gemini:gemini-2.5-flash]:');
+    stdin.write('gemini-2.5-pro\n');
+    expect(await done).toBe(true);
+    const toml = await readFile(userConfigFile(resolvePaths(env)), 'utf8');
+    expect(toml).toContain('provider = "gemini"');
+    expect(toml).toContain('model = "gemini:gemini-2.5-pro"');
+  });
 });

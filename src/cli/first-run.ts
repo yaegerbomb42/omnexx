@@ -7,8 +7,18 @@ import { println, readLine, readSecret, type CliIO } from './io.js';
 import { probeProvider, setupProvider } from './provider-setup.js';
 
 const MODEL_REF = /^[a-z][a-z0-9_-]*:\S+$/;
-/** Defaults when the provider lists no models: only the ones that never change. */
-const KNOWN_DEFAULTS: Record<string, string> = { anthropic: 'anthropic:sonnet' };
+/** Defaults when the provider lists no models (e.g. offline or probe returned empty). */
+const KNOWN_DEFAULTS: Record<string, string> = {
+  anthropic: 'anthropic:sonnet',
+  openai: 'openai:gpt-4o',
+  gemini: 'gemini:gemini-2.5-flash',
+  xai: 'xai:grok-3',
+  groq: 'groq:llama-3.3-70b-versatile',
+  mistral: 'mistral:mistral-large-latest',
+  deepseek: 'deepseek:deepseek-chat',
+  openrouter: 'openrouter:anthropic/claude-sonnet-4',
+  ollama: 'ollama:llama3.2',
+};
 
 /**
  * Whether any provider can be called at all (no network): a key, or a free endpoint.
@@ -88,6 +98,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
       await readLine(io, suggested ? `Model [${suggested}]: ` : 'Model (provider:model): ')
     )?.trim();
     if (answer && MODEL_REF.test(answer)) model = answer;
+    else if (answer && !answer.includes(':') && !/\s/.test(answer)) model = `${provider}:${answer}`;
     else if (!answer && suggested) model = suggested;
     else if (answer)
       println(
