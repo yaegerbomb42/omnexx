@@ -42,11 +42,74 @@ const schema = z.strictObject({
   refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
 });
 
-interface ReadTarget {
+export interface ReadTarget {
   path: string;
   start?: number | undefined;
   end?: number | undefined;
   note?: string | undefined;
+}
+
+/**
+ * Every file (or range) one `read` call asks for: the `files` batch form, else the single
+ * `path` form. Empty for anything else. The pruning rules and the reads-cache rebuild share
+ * this so a batched read's targets are never half-seen.
+ */
+export function readTargets(input: unknown): ReadTarget[] {
+  if (typeof input !== 'object' || input === null) return [];
+  const o = input as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+  if (Array.isArray(o.files)) {
+    return o.files.flatMap((f: unknown) => {
+      if (typeof f !== 'object' || f === null) return [];
+      const { path, start, end } = f as Record<string, unknown>;
+      return typeof path === 'string'
+        ? [{ path, start: num(start), end: num(end) }]
+        : [];
+    });
+  }
+  return typeof o.path === 'string'
+    ? [{ path: o.path, start: num(o.start), end: num(o.end) }]
+    : [];
+}
+
+/** A read result's numbered rows (`    2  two`): the lines actually shown, per section. */
+const ROW = /^ {0,4}(\d+) /gm;
+const HEADING = /^== (.+?)(?: \(lines \d+-(?:\d+|end)\))? ==$/gm;
+
+function rowRange(text: string): [number, number] | undefined {
+  let lo = Infinity;
+  let hi = 0;
+  for (const m of text.matchAll(ROW)) {
+    const n = Number(m[1]);
+    if (n < lo) lo = n;
+    if (n > hi) hi = n;
+  }
+  return hi ? [lo, hi] : undefined;
+}
+
+/**
+ * The targets a read result still shows bytes for, with the line range on display. A stubbed,
+ * dedup-note, outline-fallback, or not-read section carries no numbered rows, so it drops out —
+ * that is what makes this safe for deciding what the model can still see.
+ */
+export function shownReadTargets(
+  content: string,
+  targets: readonly ReadTarget[],
+): { path: string; start: number; end: number }[] {
+  if (targets.length <= 1) {
+    const t = targets[0];
+    const r = t ? rowRange(content) : undefined;
+    return t && r ? [{ path: t.path, start: r[0], end: r[1] }] : [];
+  }
+  const out: { path: string; start: number; end: number }[] = [];
+  const heads = [...content.matchAll(HEADING)];
+  heads.forEach((h, i) => {
+    const from = h.index + h[0].length;
+    const to = heads[i + 1]?.index ?? content.length;
+    const r = rowRange(content.slice(from, to));
+    if (r && h[1]) out.push({ path: h[1], start: r[0], end: r[1] });
+  });
+  return out;
 }
 
 function clipLine(l: string): string {

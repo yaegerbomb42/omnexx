@@ -7,9 +7,11 @@ import {
   bashTool,
   DEFAULT_BASH_TIMEOUT_MS,
   readLogTool,
+  shapeOutput,
   trimOutput,
   splitHeredoc,
 } from '../../../src/tools/bash.js';
+import { MAX_COMPRESSED_CHARS } from '../../../src/tools/output-compress.js';
 import { multiEditTool, strReplaceTool, writeFileTool } from '../../../src/tools/edit.js';
 import { extractSymbols, MAX_DIR_FILES, outlineTool } from '../../../src/tools/outline.js';
 import { readTool } from '../../../src/tools/read.js';
@@ -382,6 +384,24 @@ describe('bash + read_log', () => {
     const long = trimOutput(`ok\n${'z'.repeat(5_000)}`, 'cmd-y');
     expect(long.length).toBeLessThan(600);
     expect(long).toContain('[5000 chars]');
+  });
+
+  it('shapeOutput keeps a mid-output ERROR line within the final cap', () => {
+    // Long head and tail around one ERROR line: the old compress-then-trim order clamped the
+    // middle away before trim's error rescue could see it.
+    const output = [
+      ...Array.from({ length: 120 }, (_, i) => `build step ${String(i)} ${'h'.repeat(60)}`),
+      'ERROR: widget frobnicator exploded at stage 7',
+      ...Array.from({ length: 120 }, (_, i) => `cleanup step ${String(i)} ${'t'.repeat(60)}`),
+    ].join('\n');
+    const shaped = shapeOutput(output, 'cmd-z');
+    expect(shaped).toContain('ERROR: widget frobnicator exploded at stage 7');
+    expect(shaped.length).toBeLessThanOrEqual(MAX_COMPRESSED_CHARS);
+    expect(shaped).toContain('read_log id="cmd-z"');
+    // ANSI-wrapped errors survive too (stripped before the rescue matches).
+    const ansi = shapeOutput(output.replace('ERROR:', '\u001b[31mERROR:\u001b[0m'), 'cmd-z');
+    expect(ansi).toContain('ERROR: widget frobnicator exploded at stage 7');
+    expect(ansi).not.toContain('\u001b[');
   });
 });
 

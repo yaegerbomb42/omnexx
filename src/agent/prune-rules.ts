@@ -1,4 +1,5 @@
 import type { ContentBlock, Message } from '../providers/types.js';
+import { readTargets, shownReadTargets, type ReadTarget } from '../tools/read.js';
 
 /**
  * Continuous, model-free pruning of material later steps made dead weight, on top of
@@ -33,14 +34,26 @@ const NARRATION_KEEP_CHARS = 80;
  */
 const EVICTED_HEAD_CHARS = 80;
 
-const EDIT_TOOLS = new Set(['str_replace', 'multi_edit', 'write_file', 'replace_lines']);
-const READ_TOOLS = new Set(['read']);
-const SEARCH_TOOLS = new Set(['search', 'list']);
+/**
+ * The real registry names the pruning rules key on, shared with `pruneSuperseded`. A
+ * registry-consistency test holds these to the tool objects, so a renamed tool breaks the
+ * test instead of silently disabling a rule (the old `grep`/`glob`/`edit` names matched
+ * nothing and ~40% of prune savings never fired).
+ */
+export const EDIT_TOOLS: ReadonlySet<string> = new Set([
+  'str_replace',
+  'multi_edit',
+  'write_file',
+  'replace_lines',
+]);
+export const READ_TOOLS: ReadonlySet<string> = new Set(['read']);
+export const SEARCH_TOOLS: ReadonlySet<string> = new Set(['search', 'outline', 'list']);
 
 interface Result {
   at: readonly [number, number];
   name: string;
-  path: string | undefined;
+  /** Every file the call targeted (a batched read has several; edits and searches one). */
+  targets: readonly ReadTarget[];
   isError: boolean;
   content: string;
 }
@@ -64,21 +77,12 @@ export type PruneRule =
 const isStub = (s: string): boolean =>
   s.startsWith(PRUNED_PREFIX) || OTHER_STUBS.some((p) => s.startsWith(p));
 
-function pathOf(input: unknown): string | undefined {
-  if (typeof input !== 'object' || input === null) return undefined;
+/** Targets of any call: a read's files, else its single `path` (edits, searches). */
+function targetsOf(name: string, input: unknown): readonly ReadTarget[] {
+  if (READ_TOOLS.has(name)) return readTargets(input);
+  if (typeof input !== 'object' || input === null) return [];
   const p = (input as Record<string, unknown>).path;
-  if (typeof p === 'string') return p;
-  const files = (input as Record<string, unknown>).files;
-  if (
-    Array.isArray(files) &&
-    files.length === 1 &&
-    typeof files[0] === 'object' &&
-    files[0] !== null
-  ) {
-    const fPath = (files[0] as Record<string, unknown>).path;
-    if (typeof fPath === 'string') return fPath;
-  }
-  return undefined;
+  return typeof p === 'string' ? [{ path: p }] : [];
 }
 
 function results(messages: readonly Message[]): Result[] {
@@ -95,7 +99,7 @@ function results(messages: readonly Message[]): Result[] {
       out.push({
         at: [i, j],
         name: call.name,
-        path: pathOf(call.input),
+        targets: targetsOf(call.name, call.input),
         isError: b.isError === true,
         content: b.content,
       });
@@ -105,7 +109,7 @@ function results(messages: readonly Message[]): Result[] {
 }
 
 const laterEditOf = (later: readonly Result[], path: string): boolean =>
-  later.some((l) => EDIT_TOOLS.has(l.name) && !l.isError && l.path === path);
+  later.some((l) => EDIT_TOOLS.has(l.name) && !l.isError && l.targets[0]?.path === path);
 
 function coveredBy(content: string, readPaths: ReadonlySet<string>): boolean {
   if (!readPaths.size) return false;
@@ -123,13 +127,31 @@ function ruleFor(
   later: readonly Result[],
 ): { rule: PruneRule; why: string } | undefined {
   if (r.content.length < MIN_PRUNE_CHARS || isStub(r.content)) return undefined;
-  if (r.name === 'read' && r.path && !r.isError && laterEditOf(later, r.path))
-    return { rule: 'stale_read', why: `${r.path} was edited after this read; read it again` };
-  if (EDIT_TOOLS.has(r.name) && r.isError && r.path && laterEditOf(later, r.path))
-    return { rule: 'failed_edit', why: `this edit of ${r.path} failed; a later edit succeeded` };
+  // A read is stale only when every file it shows was edited afterwards; one edited file in a
+  // batch leaves the other sections current, so the result stays.
+  if (
+    READ_TOOLS.has(r.name) &&
+    !r.isError &&
+    r.targets.length > 0 &&
+    r.targets.every((t) => laterEditOf(later, t.path))
+  )
+    return {
+      rule: 'stale_read',
+      why:
+        r.targets.length === 1
+          ? `${String(r.targets[0]?.path)} was edited after this read; read it again`
+          : 'every file in this read was edited after it; read them again',
+    };
+  const editPath = r.targets[0]?.path;
+  if (EDIT_TOOLS.has(r.name) && r.isError && editPath && laterEditOf(later, editPath))
+    return { rule: 'failed_edit', why: `this edit of ${editPath} failed; a later edit succeeded` };
   if (SEARCH_TOOLS.has(r.name) && !r.isError) {
     const read = new Set(
-      later.flatMap((l) => (l.name === 'read' && l.path && !l.isError ? [l.path] : [])),
+      later.flatMap((l) =>
+        READ_TOOLS.has(l.name) && !l.isError
+          ? shownReadTargets(l.content, l.targets).map((t) => t.path)
+          : [],
+      ),
     );
     if (coveredBy(r.content, read))
       return { rule: 'covered_search', why: 'every file it found was read afterwards' };
@@ -139,22 +161,26 @@ function ruleFor(
 
 /**
  * Position in `all` of the newest live read of each path. "Live" means it still carries the file's
- * body, so an evicted or cleared read can never be the version a pointer sends the model to.
+ * body, so an evicted or cleared read can never be the version a pointer sends the model to. A
+ * batched read registers only the sections that actually show bytes.
  */
 function newestReadOf(all: readonly Result[]): Map<string, number> {
   const newest = new Map<string, number>();
   all.forEach((r, k) => {
-    if (READ_TOOLS.has(r.name) && r.path && !r.isError && !isStub(r.content)) newest.set(r.path, k);
+    if (!READ_TOOLS.has(r.name) || r.isError || isStub(r.content)) return;
+    for (const t of shownReadTargets(r.content, r.targets)) newest.set(t.path, k);
   });
   return newest;
 }
 
 /** The one-line pointer that replaces an evicted read's body, head kept for the prompt cache. */
-function evictedStub(r: Result): string {
+function evictedStub(r: Result, shownPaths: readonly string[]): string {
   const head = r.content.slice(0, EVICTED_HEAD_CHARS).replace(/\s+$/, '');
-  return `${head}\n…${PRUNED_PREFIX} stale_read_evict] ${String(
-    r.path,
-  )} has a newer version in this history; that read is current.`;
+  const what =
+    shownPaths.length === 1
+      ? `${String(shownPaths[0])} has a newer version in this history; that read is current.`
+      : 'every file in this read has a newer version in this history; those reads are current.';
+  return `${head}\n…${PRUNED_PREFIX} stale_read_evict] ${what}`;
 }
 
 /** What to do with one result: replace it with `stub`, counting `saved` characters removed. */
@@ -172,12 +198,15 @@ function hitFor(
 ): Hit | undefined {
   if (r.content.length < MIN_PRUNE_CHARS || isStub(r.content)) return undefined;
   // Eviction beats the plain stale-read stub: when a newer version of the file is already in the
-  // history the old body is pure duplication, and the pointer says where the current one is.
-  const at = r.path === undefined ? undefined : newest.get(r.path);
-  if (READ_TOOLS.has(r.name) && !r.isError && at !== undefined && at !== k) {
-    const stub = evictedStub(r);
-    const saved = r.content.length - stub.length;
-    if (saved > 0) return { rule: 'stale_read_evict', stub, saved };
+  // history the old body is pure duplication, and the pointer says where the current one is. A
+  // batched read evicts only when every section it shows has a newer live read.
+  if (READ_TOOLS.has(r.name) && !r.isError) {
+    const shown = shownReadTargets(r.content, r.targets);
+    if (shown.length > 0 && shown.every((t) => (newest.get(t.path) ?? -1) > k)) {
+      const stub = evictedStub(r, shown.map((t) => t.path));
+      const saved = r.content.length - stub.length;
+      if (saved > 0) return { rule: 'stale_read_evict', stub, saved };
+    }
   }
   const why = ruleFor(r, later);
   if (!why) return undefined;

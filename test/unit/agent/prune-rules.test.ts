@@ -3,6 +3,13 @@ import { PRUNED_PREFIX, pruneRules } from '../../../src/agent/prune-rules.js';
 import type { Message } from '../../../src/providers/types.js';
 
 const big = (tag: string, n = 2_000) => `${tag}\n${'x'.repeat(n)}`;
+/** A read result as the read tool renders it: numbered rows, optionally under a batch heading. */
+const rows = (tag: string, n = 30): string =>
+  Array.from(
+    { length: n },
+    (_, i) => `${String(i + 1).padStart(5)}  ${tag} line ${String(i + 1)} ${'x'.repeat(20)}`,
+  ).join('\n');
+const section = (path: string, tag: string): string => `== ${path} ==\n${rows(tag)}`;
 let ids = 0;
 
 /** One turn: an assistant tool call (with optional narration) and its result. */
@@ -89,16 +96,75 @@ describe('pruneRules', () => {
     const covered = [
       goal,
       ...turn('search', { pattern: 'add' }, hits.join('\n')),
-      ...turn('read', { path: 'src/a.ts' }, big('a.ts')),
+      ...turn('read', { path: 'src/a.ts' }, rows('a.ts')),
     ];
     expect(pruneRules(covered, 10).byRule.covered_search).toBe(1);
     const mixed = [...hits, ...hits.map((h) => h.replace('src/a.ts', 'src/other.ts'))];
     const partly = [
       goal,
       ...turn('search', { pattern: 'add' }, mixed.join('\n')),
-      ...turn('read', { path: 'src/a.ts' }, big('a.ts')),
+      ...turn('read', { path: 'src/a.ts' }, rows('a.ts')),
     ];
     expect(pruneRules(partly, 10).byRule.covered_search).toBe(0);
+    // A batched read covers the files its sections actually show.
+    const batched = [
+      goal,
+      ...turn('search', { pattern: 'add' }, mixed.join('\n')),
+      ...turn(
+        'read',
+        { files: [{ path: 'src/a.ts' }, { path: 'src/other.ts' }] },
+        `${section('src/a.ts', 'a')}\n\n${section('src/other.ts', 'o')}`,
+      ),
+    ];
+    expect(pruneRules(batched, 10).byRule.covered_search).toBe(1);
+  });
+
+  it('stubs a batched read only once every file it shows was edited', () => {
+    const batch = turn(
+      'read',
+      { files: [{ path: 'src/a.ts' }, { path: 'src/b.ts' }] },
+      `${section('src/a.ts', 'a')}\n\n${section('src/b.ts', 'b')}`,
+    );
+    const oneEdited = [goal, ...batch, ...turn('str_replace', { path: 'src/a.ts' }, 'edited')];
+    expect(pruneRules(oneEdited, 10).byRule.stale_read).toBe(0);
+    const bothEdited = [
+      goal,
+      ...batch,
+      ...turn('str_replace', { path: 'src/a.ts' }, 'edited'),
+      ...turn('write_file', { path: 'src/b.ts' }, 'wrote'),
+    ];
+    const r = pruneRules(bothEdited, 10);
+    expect(r.byRule.stale_read).toBe(1);
+    expect(resultAt(r.messages, 2)).toMatch(/every file in this read was edited/);
+  });
+
+  it('evicts a read a newer live read supersedes, batched reads included', () => {
+    const single = [
+      goal,
+      ...turn('read', { path: 'src/a.ts' }, rows('a v1')),
+      ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
+    ];
+    const r1 = pruneRules(single, 10);
+    expect(r1.byRule.stale_read_evict).toBe(1);
+    expect(resultAt(r1.messages, 2)).toContain('stale_read_evict');
+    expect(resultAt(r1.messages, 2)).toContain('src/a.ts has a newer version');
+
+    const batch = turn(
+      'read',
+      { files: [{ path: 'src/a.ts' }, { path: 'src/b.ts' }] },
+      `${section('src/a.ts', 'a v1')}\n\n${section('src/b.ts', 'b v1')}`,
+    );
+    const partly = [goal, ...batch, ...turn('read', { path: 'src/a.ts' }, rows('a v2'))];
+    expect(pruneRules(partly, 10).byRule.stale_read_evict).toBe(0);
+    const fully = [
+      goal,
+      ...batch,
+      ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
+      ...turn('read', { path: 'src/b.ts' }, rows('b v2')),
+    ];
+    const r2 = pruneRules(fully, 10);
+    expect(r2.byRule.stale_read_evict).toBe(1);
+    expect(resultAt(r2.messages, 2)).toContain('every file in this read has a newer version');
   });
 
   it('shortens narration of old turns but keeps the last K turns and signed turns whole', () => {
