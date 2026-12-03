@@ -15,5 +15,4 @@ export { register as providers } from '../providers.js';
 export { register as queue } from '../queue.js';
 export { register as review } from '../review.js';
 export { register as skills } from '../skills.js';
-export { register as system1 } from '../system1-status.js';
 export { register as usage } from '../usage.js';

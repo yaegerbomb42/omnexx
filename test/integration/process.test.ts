@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { portOpen } from '../../src/browser/dev-server.js';
+import { portOpen } from '../../src/core/port.js';
 import { supervisorAlive } from '../../src/cli/commands/control.js';
 import { readEvents } from '../../src/core/events.js';
 import { readLock } from '../../src/core/lock.js';

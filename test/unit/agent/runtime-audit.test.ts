@@ -665,30 +665,6 @@ describe('Subsystem 1 audit: provider contract invariant (loop.ts runCall)', () 
     expect(results[0]?.content).toContain('kaboom');
   });
 
-  it('BUG: a throwing systemOne.afterTool hook still yields an error tool_result (loop does not throw)', async () => {
-    const read = makeLoopTool(
-      'read_file',
-      () => Promise.resolve({ content: 'file content' }),
-      true,
-    );
-    const { res } = await runLoopWith([[{ name: 'read_file', input: { id: 'a' } }]], [read], {
-      systemOne: {
-        onPrompt: () => Promise.resolve(undefined),
-        beforeTool: () => Promise.resolve(undefined),
-        afterTool: () => Promise.reject(new Error('triage boom')),
-        afterTurn: () => Promise.resolve(undefined),
-      },
-    });
-    expect(res.end).toBe('done');
-    const uses = toolUseBlocks(res.messages[1]);
-    const results = toolResultBlocks(res.messages[2]);
-    expect(uses).toHaveLength(1);
-    expect(results).toHaveLength(1);
-    expect(results[0]?.toolUseId).toBe(uses[0]?.id);
-    expect(results[0]?.isError).toBe(true);
-    expect(results[0]?.content).toContain('triage boom');
-  });
-
   it('CHAR: an unknown tool name yields an error tool_result, not a dropped call', async () => {
     const read = makeLoopTool(
       'read_file',

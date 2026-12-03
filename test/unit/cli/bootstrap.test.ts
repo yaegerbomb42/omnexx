@@ -31,14 +31,14 @@ describe('empty-folder bootstrap', () => {
   it('refuses to overwrite files in a non-empty folder', async () => {
     const dir = await tempDir();
     await writeFile(join(dir, 'package.json'), '{"name":"mine"}\n');
-    await expect(bootstrapEmptyProject(dir, { browser: false })).rejects.toThrow();
+    await expect(bootstrapEmptyProject(dir)).rejects.toThrow();
     expect(await readFile(join(dir, 'package.json'), 'utf8')).toBe('{"name":"mine"}\n');
     expect(await readdir(dir)).toEqual(['package.json']);
   });
 
   it('inits git, writes starter gates and commits once', async () => {
     const dir = await tempDir('Monkey Site ');
-    const files = await bootstrapEmptyProject(dir, { browser: false });
+    const files = await bootstrapEmptyProject(dir);
     expect(files).toEqual(['package.json', 'omnexx.toml', 'AGENTS.md', '.gitignore']);
     const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
       name: string;
@@ -51,19 +51,6 @@ describe('empty-folder bootstrap', () => {
     const log = await git(dir, ['log', '--oneline']);
     expect(log.stdout.split('\n')).toHaveLength(1);
     expect(await isEmptyProject(dir)).toBe(false);
-  });
-
-  it('adds a browser page gate when a browser is installed', async () => {
-    const dir = await tempDir();
-    await bootstrapEmptyProject(dir, { browser: true });
-    const { config } = await loadConfig({ cwd: dir, env: await isolatedEnv() });
-    expect(config.gates.at(-1)).toMatchObject({
-      name: 'page',
-      kind: 'browser',
-      run: 'npm start',
-      requires_script: 'start',
-    });
-    expect(await readFile(join(dir, 'AGENTS.md'), 'utf8')).toContain('$PORT');
   });
 });
 

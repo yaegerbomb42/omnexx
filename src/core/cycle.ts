@@ -55,7 +55,6 @@ import { runGates, toBaseline } from '../verify/gates.js';
 import { failureSignature, judgeGate } from '../verify/ratchet.js';
 import { DoomLoopRatchet } from './doom-loop-ratchet.js';
 import { createKernelIfEnabled, mcpCapabilityRuntime } from '../runtime/kernel/index.js';
-import { createSystemOneIfEnabled } from '../runtime/system-one/index.js';
 import { getActiveMcpManager } from '../tools/extra/mcp.js';
 import { knownWindow } from '../providers/context-windows.js';
 import { readTextOr, writeFileAtomic } from './atomic.js';
@@ -65,7 +64,6 @@ import { getNode, planCounts, type PlanNode } from './plan.js';
 import { foldPrompt } from './fold-prompt.js';
 import { MemoryHarness } from './memory/index.js';
 import { RunningContext } from './running-context.js';
-import { closeSession } from '../tools/extra/browser.js';
 import { subagentRunner } from '../agent/subagent.js';
 import type { PendingVerdict } from './run-store.js';
 import type { Run } from './run.js';
@@ -557,7 +555,6 @@ export async function stepAct(run: Run): Promise<void> {
   }
 
   const kernelGoalText = kernel ? (await run.store.readGoal()).text : '';
-  const systemOne = createSystemOneIfEnabled(run.config, run.worktree, run.events, process.env);
   const deps = (models: readonly ResolvedModel[]): LoopDeps => {
     const base: LoopDeps = {
       provider: run.deps.provider,
@@ -624,7 +621,6 @@ export async function stepAct(run: Run): Promise<void> {
             kernelObjective: kernelObjectiveFor(task.title, kernelGoalText),
           }
         : {}),
-      ...(systemOne ? { systemOne } : {}),
       compaction: {
         settings: {
           clearAt: run.config.context.clear_tool_results_at,
@@ -681,8 +677,6 @@ export async function stepAct(run: Run): Promise<void> {
         runChecks: () => runChecks(run, task, `${run.state.cycle}-loop`),
       })
     : await runAgentLoop(ctx, deps(route.chain));
-  // The browser (and the page it holds) lives for one cycle; the next starts fresh.
-  await closeSession(run.state.runId).catch(() => undefined);
   if (result.end === 'max_usd') run.state.budgetExhausted = true;
   if (result.end === 'providers_unavailable')
     run.state.providersUnavailable = result.detail ?? 'no model could take a call';
