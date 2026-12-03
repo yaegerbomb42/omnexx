@@ -240,7 +240,11 @@ export function clampMaxChars(
   return `${text.slice(0, headChars)}\n\n[… ${String(omitted)} characters omitted …]\n\n${text.slice(-tailChars)}`;
 }
 
-export function compressOutput(output: string): string {
+/**
+ * Fold progress bars, package manager noise, passing tests, and repeating lines
+ * WITHOUT truncating the string length so downstream `trimOutput()` can rescue errors.
+ */
+export function foldOutputNoise(output: string): string {
   const rawLines = output.replace(ANSI, '').replace(/\s+$/, '').split('\n').map(lastFrame);
   const filtered = rawLines.filter((l) => !TEST_QUEUED.test(l) && !GIT_ADVICE.test(l));
   const buildFolded = foldBuildProgress(filtered);
@@ -251,5 +255,9 @@ export function compressOutput(output: string): string {
   const compilerFolded = foldCompilerErrors(depFolded);
   const blankFolded = collapseBlankLines(compilerFolded);
   const repeatsFolded = foldRepeats(blankFolded);
-  return clampMaxChars(repeatsFolded.join('\n'));
+  return repeatsFolded.join('\n');
+}
+
+export function compressOutput(output: string): string {
+  return clampMaxChars(foldOutputNoise(output));
 }

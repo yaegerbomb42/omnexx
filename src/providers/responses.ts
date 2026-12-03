@@ -1,5 +1,6 @@
 import { ProviderError } from '../errors.js';
 import { authHeaders, type EndpointAuth } from './auth-headers.js';
+import { sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
 import { openaiReasoning } from './turn-effort.js';
 import type {
   CompletionRequest,
@@ -32,14 +33,21 @@ interface ResponsesBody {
   status?: string;
   incomplete_details?: { reason?: string };
   output?: ResponsesOutputItem[];
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    input_tokens_details?: { cached_tokens?: number };
+  };
   error?: { message?: string };
 }
 
 function toInput(req: CompletionRequest): { role: string; content: unknown }[] {
   const out: { role: string; content: unknown }[] = [];
-  if (req.system.length)
-    out.push({ role: 'system', content: req.system.map((b) => b.text).join('\n\n') });
+  const stable = req.system.filter((b) => !b.volatile).map((b) => b.text);
+  let carried = req.system.filter((b) => b.volatile).map((b) => b.text);
+  if (stable.length) out.push({ role: 'system', content: stable.join('\n\n') });
+  if (carried.length && !req.messages.some((m) => m.role === 'user'))
+    out.push({ role: 'user', content: carried.join('\n\n') });
   for (const m of req.messages) {
     if (m.role === 'assistant') {
       for (const b of m.content) {
@@ -52,12 +60,16 @@ function toInput(req: CompletionRequest): { role: string; content: unknown }[] {
                 type: 'function_call',
                 call_id: b.id,
                 name: b.name,
-                arguments: JSON.stringify(b.input ?? {}),
+                arguments: stableJsonStringify(b.input ?? {}),
               },
             ],
           });
       }
       continue;
+    }
+    if (carried.length) {
+      out.push({ role: 'user', content: carried.join('\n\n') });
+      carried = [];
     }
     for (const b of m.content) {
       if (b.type === 'tool_result')
@@ -99,18 +111,21 @@ export class ResponsesProvider implements Provider {
     this.name = opts.name;
   }
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
+    const sortedTools = [...req.tools].sort((a, b) => a.name.localeCompare(b.name));
+    const cacheKey = req.promptCacheKey ?? req.cacheKey;
     const body = {
       model: req.model,
       input: toInput(req),
       max_output_tokens: req.maxTokens,
+      ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
       ...(req.turnEffort === undefined ? {} : { reasoning: { effort: openaiReasoning(req) } }),
-      ...(req.tools.length
+      ...(sortedTools.length
         ? {
-            tools: req.tools.map((t) => ({
+            tools: sortedTools.map((t) => ({
               type: 'function',
               name: t.name,
               description: t.description,
-              parameters: t.inputSchema,
+              parameters: sortJsonKeys(t.inputSchema),
             })),
             parallel_tool_calls: true,
           }
@@ -125,7 +140,7 @@ export class ResponsesProvider implements Provider {
           'content-type': 'application/json',
           ...authHeaders(this.opts.apiKey, this.opts.auth, this.opts.headers),
         },
-        body: JSON.stringify(body),
+        body: stableJsonStringify(body),
         signal: AbortSignal.any(signals),
       });
     } catch (err) {
@@ -193,13 +208,17 @@ export class ResponsesProvider implements Provider {
         content.some((b) => b.type === 'tool_use'),
       ),
       content,
-      usage: {
-        uncached: data.usage?.input_tokens ?? 0,
-        cacheWrite5m: 0,
-        cacheWrite1h: 0,
-        cacheRead: 0,
-        output: data.usage?.output_tokens ?? 0,
-      },
+      usage: (() => {
+        const totalIn = data.usage?.input_tokens ?? 0;
+        const cached = Math.min(totalIn, data.usage?.input_tokens_details?.cached_tokens ?? 0);
+        return {
+          uncached: Math.max(0, totalIn - cached),
+          cacheWrite5m: 0,
+          cacheWrite1h: 0,
+          cacheRead: cached,
+          output: data.usage?.output_tokens ?? 0,
+        };
+      })(),
     };
   }
 }

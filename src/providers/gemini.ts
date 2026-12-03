@@ -1,4 +1,5 @@
 import { ProviderError } from '../errors.js';
+import { sortJsonKeys } from './cache-pinning.js';
 import type { GeminiCacheManager } from './gemini-cache.js';
 import { geminiThinking } from './turn-effort.js';
 import type {
@@ -39,7 +40,7 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
-function toContents(req: CompletionRequest): GeminiContent[] {
+function toContents(req: CompletionRequest, extraUserTexts: readonly string[] = []): GeminiContent[] {
   const nameForId = new Map<string, string>();
   for (const m of req.messages) {
     if (m.role !== 'assistant') continue;
@@ -48,6 +49,11 @@ function toContents(req: CompletionRequest): GeminiContent[] {
     }
   }
   const out: GeminiContent[] = [];
+  let carried = [...extraUserTexts];
+  if (carried.length && !req.messages.some((m) => m.role === 'user')) {
+    out.push({ role: 'user', parts: carried.map((text) => ({ text })) });
+    carried = [];
+  }
   for (const m of req.messages) {
     if (m.role === 'assistant') {
       const parts: GeminiPart[] = [];
@@ -59,7 +65,8 @@ function toContents(req: CompletionRequest): GeminiContent[] {
       if (parts.length) out.push({ role: 'model', parts });
       continue;
     }
-    const parts: GeminiPart[] = [];
+    const parts: GeminiPart[] = carried.map((text) => ({ text }));
+    carried = [];
     for (const b of m.content) {
       if (b.type === 'tool_result')
         parts.push({
@@ -99,41 +106,45 @@ export class GeminiProvider implements Provider {
       '',
     );
 
+    const stableSystem = req.system.filter((b) => !b.volatile);
+    const volatileTexts = req.system.filter((b) => b.volatile).map((b) => b.text);
+    const sortedTools = [...req.tools].sort((a, b) => a.name.localeCompare(b.name));
+
     let totalEstimated = 0;
-    for (const s of req.system) totalEstimated += Math.ceil(s.text.length / 4);
-    for (const t of req.tools) {
+    for (const s of stableSystem) totalEstimated += Math.ceil(s.text.length / 4);
+    for (const t of sortedTools) {
       totalEstimated += Math.ceil(
-        (t.name.length + t.description.length + JSON.stringify(t.inputSchema).length) / 4,
+        (t.name.length + t.description.length + JSON.stringify(sortJsonKeys(t.inputSchema)).length) / 4,
       );
     }
 
     const cacheEntry = this.opts.cacheManager
       ? await this.opts.cacheManager.getOrCreateCache({
           model: req.model,
-          system: req.system,
-          tools: req.tools,
+          system: stableSystem,
+          tools: sortedTools,
           estimatedTokens: totalEstimated,
         })
       : undefined;
 
     const tools =
-      req.tools.length && !cacheEntry
+      sortedTools.length && !cacheEntry
         ? [
             {
-              functionDeclarations: req.tools.map((t) => ({
+              functionDeclarations: sortedTools.map((t) => ({
                 name: t.name,
                 description: t.description,
-                parameters: t.inputSchema,
+                parameters: sortJsonKeys(t.inputSchema),
               })),
             },
           ]
         : [];
     const body: Record<string, unknown> = {
       ...(cacheEntry ? { cachedContent: cacheEntry.name } : {}),
-      ...(!cacheEntry && req.system.length
-        ? { system_instruction: { parts: req.system.map((b) => ({ text: b.text })) } }
+      ...(!cacheEntry && stableSystem.length
+        ? { system_instruction: { parts: stableSystem.map((b) => ({ text: b.text })) } }
         : {}),
-      contents: toContents(req),
+      contents: toContents(req, volatileTexts),
       ...(tools.length ? { tools } : {}),
       generationConfig: {
         maxOutputTokens: req.maxTokens,
