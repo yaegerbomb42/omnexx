@@ -2,6 +2,8 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import { readTextOr } from '../core/atomic.js';
+import { collapseSignature } from '../core/repomap/signature.js';
+import { estimateTokens } from '../core/tokens.js';
 import { isSecretPath } from '../security/paths.js';
 import { openError } from './did-you-mean.js';
 import { SKIP_DIRS } from './search.js';
@@ -132,6 +134,107 @@ export function renderOutline(symbols: readonly Symbol[], totalLines: number): s
       return `${String(s.line).padStart(5)}  ${s.kind} ${s.name}${range}`;
     }),
   ].join('\n');
+}
+
+/** Token ceiling for the outline an oversized read returns instead of the file's bytes. */
+export const OUTLINE_TOKEN_BUDGET = 400;
+/** Token ceiling for the remainder mini-outline after a clamped ranged read. */
+export const REMAINDER_OUTLINE_TOKEN_BUDGET = 150;
+/** Signatures in a budgeted outline are capped here; the range carries the rest. */
+const OUTLINE_SIGNATURE_CHARS = 100;
+
+export interface BudgetedOutline {
+  /** Symbol lines (file order) plus an elision line when the budget cut symbols. No header. */
+  text: string;
+  shown: number;
+  total: number;
+  tokens: number;
+}
+
+interface RankedSymbol {
+  symbol: Symbol;
+  score: number;
+  span: number;
+}
+
+/**
+ * Exported and top-level symbols outrank indented members; within a tier the larger span wins,
+ * so a tight budget keeps the file's public surface and its meatiest bodies.
+ */
+function rankSymbols(symbols: readonly Symbol[], lines: readonly string[]): RankedSymbol[] {
+  return symbols
+    .map((symbol) => {
+      const raw = lines[symbol.line - 1] ?? '';
+      const exported = /^\s*export\b/.test(raw);
+      const topLevel = !/^\s/.test(raw);
+      return {
+        symbol,
+        score: (exported ? 2 : 0) + (topLevel ? 1 : 0),
+        span: (symbol.endLine ?? symbol.line) - symbol.line + 1,
+      };
+    })
+    .sort((a, b) => b.score - a.score || b.span - a.span || a.symbol.line - b.symbol.line);
+}
+
+function budgetedOutlineLine(symbol: Symbol, lines: readonly string[]): string {
+  const sig =
+    collapseSignature(lines, symbol.line, OUTLINE_SIGNATURE_CHARS) ||
+    `${symbol.kind} ${symbol.name}`;
+  const range =
+    symbol.endLine && symbol.endLine > symbol.line
+      ? `${symbol.line}-${symbol.endLine}`
+      : `${symbol.line}`;
+  return `  ${range}  ${sig}`;
+}
+
+/** Name-only line: the range is the navigation data; the signature is a luxury tier. */
+function budgetedNameLine(symbol: Symbol): string {
+  const range =
+    symbol.endLine && symbol.endLine > symbol.line
+      ? `${symbol.line}-${symbol.endLine}`
+      : `${symbol.line}`;
+  return `  ${range}  ${symbol.kind} ${symbol.name}`;
+}
+
+/**
+ * The outline a read returns when it cannot show bytes: ranked symbols as `start-end signature`
+ * lines under a hard token budget, rendered in file order, with the cut tail counted on an
+ * elision line. When signatures alone would crowd out ranges, the top tier keeps signatures and
+ * the rest degrade to name-only lines, so nearly every symbol's range survives the budget. One
+ * such result carries every range the model needs for its next read, so an oversized file costs
+ * zero outline-tool round-trips. At least the top-ranked symbol is shown.
+ */
+export function renderBudgetedOutline(
+  symbols: readonly Symbol[],
+  lines: readonly string[],
+  tokenBudget: number,
+): BudgetedOutline {
+  if (!symbols.length) return { text: '', shown: 0, total: 0, tokens: 0 };
+  const ranked = rankSymbols(symbols, lines);
+  const elision = (k: number): string => `… +${k} more symbols (use outline tool for full map)`;
+  const sigLines = ranked.map((r) => budgetedOutlineLine(r.symbol, lines));
+  const totalSigCost = sigLines.reduce((sum, l) => sum + estimateTokens(l) + 1, 0);
+  // Signatures for everything when they fit; otherwise the top tier keeps them (~55% of budget).
+  const sigCeiling = totalSigCost <= tokenBudget ? tokenBudget : Math.floor(tokenBudget * 0.55);
+  const picked: { ranked: RankedSymbol; line: string }[] = [];
+  let used = 0;
+  ranked.forEach((r, i) => {
+    const sig = sigLines[i] ?? '';
+    const useSig = used + estimateTokens(sig) + 1 <= sigCeiling || !picked.length;
+    const line = useSig ? sig : budgetedNameLine(r.symbol);
+    const cost = estimateTokens(line) + 1;
+    const hiddenAfter = ranked.length - picked.length - 1;
+    const reserve = hiddenAfter > 0 ? estimateTokens(elision(hiddenAfter)) + 1 : 0;
+    if (picked.length && used + cost + reserve > tokenBudget) return;
+    picked.push({ ranked: r, line });
+    used += cost;
+  });
+  picked.sort((a, b) => a.ranked.symbol.line - b.ranked.symbol.line);
+  const body = picked.map((p) => p.line);
+  const hidden = symbols.length - picked.length;
+  if (hidden > 0) body.push(elision(hidden));
+  const text = body.join('\n');
+  return { text, shown: picked.length, total: symbols.length, tokens: estimateTokens(text) };
 }
 
 /** Files one outline call may take through `paths`. */

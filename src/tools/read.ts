@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { estimateTokens } from '../core/tokens.js';
+import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
-import { extractSymbols, renderOutline } from './outline.js';
+import {
+  extractSymbols,
+  OUTLINE_TOKEN_BUDGET,
+  REMAINDER_OUTLINE_TOKEN_BUDGET,
+  renderBudgetedOutline,
+} from './outline.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 export const MAX_READ_LINES = 400;
@@ -54,6 +59,20 @@ function clipLine(l: string): string {
   return `${l.slice(0, MAX_LINE_CHARS)}… [line is ${l.length} chars; search for text in it]`;
 }
 
+/** Below this outline budget (tokens) a section says so instead of showing a stub outline. */
+const MIN_OUTLINE_TOKENS = 50;
+
+/**
+ * Outline budget for one oversized section: the outline ceiling, shrunk to what this section's
+ * remaining characters afford. In a batch an oversized file therefore sheds outline detail
+ * before later files lose content. Undefined when even a stub outline would not fit.
+ */
+function outlineBudgetFor(maxChars: number, usedChars: number): number | undefined {
+  const afford = Math.floor((maxChars - usedChars) / CHARS_PER_TOKEN);
+  const budget = Math.min(OUTLINE_TOKEN_BUDGET, afford);
+  return budget >= MIN_OUTLINE_TOKENS ? budget : undefined;
+}
+
 /** One file (or range of it), shown in at most `maxChars`. */
 async function readOne(
   t: ReadTarget,
@@ -71,15 +90,27 @@ async function readOne(
   if (text.includes('\0')) return fail(`${t.path} looks binary; not shown`);
   const lines = text.split('\n');
   if (t.start === undefined && t.end === undefined && lines.length > MAX_READ_LINES) {
-    return ok(
-      `${t.path} has ${lines.length} lines; read it by range (start/end). Outline:\n${renderOutline(extractSymbols(text), lines.length)}`,
-    );
+    const contract = `${t.path} has ${lines.length} lines; read it by range (start/end). Outline:`;
+    // Heading + separator slack: the batch wraps this section after the fact.
+    const budget = outlineBudgetFor(maxChars, contract.length + 64);
+    if (budget === undefined)
+      return ok(
+        `${contract}\n(outline omitted: this call reached its size limit; read ${t.path} next)`,
+      );
+    const outline = renderBudgetedOutline(extractSymbols(text), lines, budget);
+    const body = outline.total
+      ? `${lines.length} lines\n${outline.text}`
+      : `(no symbols found; ${lines.length} lines)`;
+    return ok(`${contract}\n${body}`);
   }
+  if (maxChars < MIN_SECTION_CHARS)
+    return ok('(not read: this call reached its size limit; read it next)');
   const first = t.start ?? 1;
   if (t.end !== undefined && t.end < first) {
     return fail(`${t.path}: start line (${first}) cannot be greater than end line (${t.end})`);
   }
-  let last = Math.min(t.end ?? lines.length, first + MAX_READ_LINES - 1, lines.length);
+  const requestedLast = Math.min(t.end ?? lines.length, lines.length);
+  let last = Math.min(requestedLast, first + MAX_READ_LINES - 1);
   if (first > lines.length) return fail(`${t.path} has only ${lines.length} lines`);
   const shown: string[] = [];
   let size = 0;
@@ -95,7 +126,24 @@ async function readOne(
     size += row.length + 1;
   }
   const body = shown.join('\n');
-  const more = last < lines.length ? `\n(lines ${last + 1}-${lines.length} not shown)` : '';
+  let more = '';
+  if (last < lines.length) {
+    more = `\n(lines ${last + 1}-${lines.length} not shown)`;
+    // Truncated by a cap (line ceiling or char budget), not by the requested range: name the
+    // exact continuation and outline what remains, so the next read jumps straight to its target.
+    if (last < requestedLast) {
+      more += `\n… showing lines ${first}-${last} of ${lines.length}; continue with start=${last + 1}`;
+      const rest = extractSymbols(text).filter((s) => (s.endLine ?? s.line) > last);
+      const miniBudget = Math.min(
+        REMAINDER_OUTLINE_TOKEN_BUDGET,
+        Math.floor((maxChars - size) / CHARS_PER_TOKEN),
+      );
+      if (rest.length && miniBudget >= 30) {
+        const mini = renderBudgetedOutline(rest, lines, miniBudget);
+        more += `\nSymbols after line ${last}:\n${mini.text}`;
+      }
+    }
+  }
   const shownText = `${body}${more}`;
   const step = ctx.turn ?? ctx.cycle;
   // The guard measures itself against a no-guard run in bench: `OMNEXX_READ_GUARD=off`.
@@ -140,6 +188,8 @@ function heading(t: ReadTarget): string {
 /**
  * Several files in one call, each under its own heading, sharing one MAX_READ_CHARS budget.
  * A file that can't be read is reported in its section; the call fails only if none could be.
+ * Oversized files return their budgeted outline sized to the characters left, so outline
+ * detail is shed before a later file's content is.
  */
 async function readMany(
   targets: readonly ReadTarget[],
@@ -154,11 +204,7 @@ async function readMany(
   let failed = 0;
   let savedTokens = 0;
   for (const t of targets) {
-    if (left < MIN_SECTION_CHARS) {
-      sections.push(`${heading(t)}\n(not read: this call reached its size limit; read it next)`);
-      continue;
-    }
-    const out = await readOne(t, anchors, ctx, left, refresh);
+    const out = await readOne(t, anchors, ctx, Math.max(left, 0), refresh);
     if (out.isError) failed++;
     savedTokens += out.savedTokens ?? 0;
     sections.push(`${heading(t)}\n${out.content}`);
@@ -171,7 +217,7 @@ async function readMany(
 
 export const readTool: Tool<typeof schema> = {
   name: 'read',
-  description: `Read files with line numbers; a long file needs a range.`,
+  description: `Read files with line numbers; oversized files return a ranked outline (signatures + ranges) to read by range next.`,
   schema,
   readOnly: true,
   concurrent: true,
