@@ -409,13 +409,6 @@ export async function daemonPause(io: CliIO): Promise<number> {
   const activeTask =
     active && ['PLANNING', 'IMPLEMENTING', 'VERIFYING'].includes(active.status) ? active : null;
   writeDaemonControl(paths.controlPath, 'pause', activeTask?.id);
-  // Freeze the process now, and checkpoint the active task's worktree HEAD so the
-  // work survives a crash: refs/omnexx/wip/<task-id>.
-  try {
-    process.kill(lock.pid, 'SIGSTOP');
-  } catch {
-    println(io.stderr, pc.yellow(`could not SIGSTOP pid ${String(lock.pid)}`));
-  }
   if (activeTask?.worktreePath) {
     try {
       const head = (await runGit(['rev-parse', 'HEAD'], activeTask.worktreePath)).trim();
@@ -429,21 +422,16 @@ export async function daemonPause(io: CliIO): Promise<number> {
   } else {
     println(io.stdout, 'no active task to checkpoint');
   }
-  println(io.stdout, 'daemon paused (SIGSTOP; resume with `omnexx daemon resume`)');
+  println(
+    io.stdout,
+    'pause requested (safe turn-boundary pause; resume with `omnexx daemon resume`)',
+  );
   return EXIT.ok;
 }
 
 export async function daemonResume(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
   writeDaemonControl(paths.controlPath, 'resume');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGCONT');
-    } catch {
-      println(io.stderr, pc.yellow(`could not SIGCONT pid ${String(lock.pid)}`));
-    }
-  }
   println(io.stdout, 'resume requested');
   return EXIT.ok;
 }

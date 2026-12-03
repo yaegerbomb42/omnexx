@@ -138,3 +138,44 @@ export function formatPinnedTrajectoryState(state: TrajectoryState): string {
   }
   return lines.join('\n');
 }
+
+export interface TrajectoryEnvConfig {
+  toggles: TrajectoryToggles;
+  microModel?: string;
+}
+
+/**
+ * Read OMNEXX_TRAJECTORY_* flags set by `omnexx run` (or environment),
+ * falling back to DEFAULT_TRAJECTORY_TOGGLES for any unset toggle.
+ */
+export function trajectoryConfigFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): TrajectoryEnvConfig {
+  const pick = <T extends string>(val: string | undefined, allowed: readonly T[], def: T): T =>
+    val && (allowed as readonly string[]).includes(val) ? (val as T) : def;
+  const toggles: TrajectoryToggles = {
+    mode: pick(env.OMNEXX_TRAJECTORY_MODE, ['auto', 'planner', 'micro'], DEFAULT_TRAJECTORY_TOGGLES.mode),
+    priority: pick(
+      env.OMNEXX_TRAJECTORY_PRIORITY,
+      ['fast', 'deep'],
+      DEFAULT_TRAJECTORY_TOGGLES.priority,
+    ),
+    context: pick(
+      env.OMNEXX_TRAJECTORY_CONTEXT,
+      ['tight', 'balanced', 'full'],
+      DEFAULT_TRAJECTORY_TOGGLES.context,
+    ),
+    verify: pick(
+      env.OMNEXX_TRAJECTORY_VERIFY,
+      ['affected', 'strict'],
+      DEFAULT_TRAJECTORY_TOGGLES.verify,
+    ),
+    autonomy: pick(
+      env.OMNEXX_TRAJECTORY_AUTONOMY,
+      ['interactive', 'daemon'],
+      DEFAULT_TRAJECTORY_TOGGLES.autonomy,
+    ),
+  };
+  const microModel = env.OMNEXX_TRAJECTORY_MICRO_MODEL?.trim() || undefined;
+  return { toggles, ...(microModel ? { microModel } : {}) };
+}

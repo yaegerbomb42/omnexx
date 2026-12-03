@@ -51,7 +51,8 @@ export class SandboxSession {
   }
 
   /**
-   * Executes a command inside the sandbox runtime if available, or locally inside jailRoot.
+   * Executes a command inside the sandbox runtime (failing closed if configured but unavailable),
+   * or locally inside jailRoot when no runtime is attached.
    */
   async execute(options: SandboxRunOptions): Promise<SandboxRunResult> {
     if (this.disposed) {
@@ -59,12 +60,13 @@ export class SandboxSession {
     }
     if (this.runtime) {
       const isAvail = await this.runtime.isAvailable();
-      if (isAvail) {
-        return this.runtime.run({
-          ...options,
-          cwd: options.cwd ? this.assertPath(options.cwd) : this.jailRoot,
-        });
+      if (!isAvail) {
+        throw new Error('Fail-closed: configured sandbox runtime is unavailable');
       }
+      return this.runtime.run({
+        ...options,
+        cwd: options.cwd ? this.assertPath(options.cwd) : this.jailRoot,
+      });
     }
 
     const bridgeOptions: PtyBridgeOptions = {
@@ -75,20 +77,36 @@ export class SandboxSession {
     };
 
     const bridge = spawnPty(bridgeOptions);
-
+    const MAX_SANDBOX_STDOUT_CHARS = 2 * 1024 * 1024;
     let stdout = '';
+    let truncated = false;
     bridge.onData((chunk) => {
-      stdout += chunk;
+      if (stdout.length < MAX_SANDBOX_STDOUT_CHARS) {
+        const remaining = MAX_SANDBOX_STDOUT_CHARS - stdout.length;
+        stdout += chunk.slice(0, remaining);
+        if (chunk.length > remaining) truncated = true;
+      } else {
+        truncated = true;
+      }
     });
 
-    const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
-    return {
-      exitCode: exitInfo.exitCode ?? 0,
-      stdout,
-      stderr: '',
-      timedOut: exitInfo.exitCode === 124,
-      durationMs: 0,
-    };
+    const started = Date.now();
+    try {
+      const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
+      const timedOut = !bridge.exited || exitInfo.exitCode === 124;
+      if (truncated) {
+        stdout += '\n[sandbox stdout truncated at 2MB cap]';
+      }
+      return {
+        exitCode: timedOut ? 124 : (exitInfo.exitCode ?? 0),
+        stdout,
+        stderr: '',
+        timedOut,
+        durationMs: Date.now() - started,
+      };
+    } finally {
+      await bridge.dispose();
+    }
   }
 
   /**

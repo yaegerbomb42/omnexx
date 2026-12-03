@@ -136,15 +136,29 @@ export class JsonFileBudgetLedger implements BudgetLedger {
   constructor(private readonly path: string) {}
 
   entries(): LedgerEntry[] {
+    let raw: string;
     try {
-      const parsed: unknown = JSON.parse(readFileSync(this.path, 'utf8'));
-      if (!Array.isArray(parsed)) return [];
-      return (parsed as LedgerEntry[]).filter(
-        (e) => typeof e.at === 'number' && typeof e.usd === 'number',
+      raw = readFileSync(this.path, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new Error(
+        `Fail-closed: unable to read budget ledger ${this.path}: ${err instanceof Error ? err.message : String(err)}`,
       );
-    } catch {
-      return [];
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `Fail-closed: budget ledger ${this.path} contains corrupt JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(`Fail-closed: budget ledger ${this.path} must be a JSON array`);
+    }
+    return (parsed as LedgerEntry[]).filter(
+      (e) => typeof e.at === 'number' && typeof e.usd === 'number',
+    );
   }
 
   record(entry: LedgerEntry): void {

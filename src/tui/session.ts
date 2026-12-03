@@ -145,14 +145,9 @@ export const SLASH: readonly SlashCommand[] = [
     help: 'what the next request sends, with tokens: /context edit|hide|pin|note|restore',
   },
   {
-    name: 'apps',
-    help: 'connect apps: /apps lists them, /apps notion signs in, /apps github --set Authorization=<token>',
-  },
-  {
     name: 'mcp',
     help: 'MCP servers with status and tool cost; /mcp gallery, /mcp add <name>, /mcp disable <name>, /mcp import',
   },
-  { name: 'cards', help: 'agent cards: local helpers and remote A2A agents; /cards add <url>' },
   {
     name: 'settings',
     help: 'agent settings: effort per task and turn, context, time, max reply length',

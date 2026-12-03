@@ -1,12 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { htmlToMarkdown } from '../../../src/tools/extra/web_extractor.js';
 import { estimateTokens } from '../../../src/core/tokens.js';
-
-const SITES = join(dirname(fileURLToPath(import.meta.url)), '../../../bench/suites/web5');
-const page = (rel: string): string => readFileSync(join(SITES, rel), 'utf-8');
 
 /** A docs page as real sites ship it: the content is a small part of the bytes. */
 const NOISY_DOCS = `<!doctype html><html><head><title>Widget API</title>
@@ -65,17 +59,25 @@ describe('htmlToMarkdown', () => {
     expect(md / raw).toBeLessThan(0.1);
   });
 
-  it('saves tokens on the web5 docs pages too, and keeps the facts tasks need', () => {
-    const rates = page('task-03-rate-card-lookup/site/carriers/rates.html');
+  it('saves tokens on noisy docs pages too, and keeps the facts tasks need', () => {
+    const rates = `<!doctype html><html><body>
+      <header>Call 1-800-PARCELS for support</header>
+      <div class="cookie-banner">We use cookies to improve experience.</div>
+      <main><article>
+        <h1>Carrier Rates</h1>
+        <table><tr><th>Zone</th><th>Base</th><th>Per Kg</th></tr><tr><td>C</td><td>7.75</td><td>1.60</td></tr></table>
+        <p>All Zone C shipments incur a remote-area surcharge of 2.50.</p>
+        <p>Use <code>DateKit.from(str, { pattern })</code> for billing dates.</p>
+      </article></main>
+      <footer>${'<span>Terms and Conditions apply.</span>'.repeat(25)}</footer>
+    </body></html>`;
     const md = htmlToMarkdown(rates);
     expect(md).toContain('| C | 7.75 | 1.60 |');
     expect(md).toContain('remote-area surcharge of 2.50');
+    expect(md).toContain('`DateKit.from(str, { pattern })`');
     expect(md).not.toContain('1-800-PARCELS');
+    expect(md).not.toContain('We use cookies');
     expect(estimateTokens(md)).toBeLessThan(estimateTokens(rates) * 0.6);
-
-    const guide = htmlToMarkdown(page('task-04-migrate-datekit/site/migrate-v2.html'));
-    expect(guide).toContain('`DateKit.from(str, { pattern })`');
-    expect(guide).not.toContain('We use cookies');
   });
 
   it('falls back to the body text of a page with no article', () => {

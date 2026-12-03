@@ -1118,6 +1118,7 @@ export class VerificationPipeline {
     }
 
     const backupDir = await mkdtemp(join(tmpdir(), 'omnexx-revert-proof-'));
+    let restored = false;
     try {
       // Back up current src files, then revert them to HEAD (delete added ones).
       for (const file of srcFiles) {
@@ -1157,8 +1158,10 @@ export class VerificationPipeline {
       for (const file of srcFiles) {
         const backup = join(backupDir, file);
         if (!existsSync(backup)) continue;
+        await mkdir(dirname(join(root, file)), { recursive: true });
         await copyFile(backup, join(root, file));
       }
+      restored = true;
       const patched = await this.runCommand('npx', ['vitest', 'run', ...testFiles], {
         cwd: root,
         timeoutMs: 300_000,
@@ -1183,11 +1186,14 @@ export class VerificationPipeline {
         diagnostics,
       };
     } finally {
-      // Never leave the worktree reverted, even when the proof itself errors.
-      for (const file of srcFiles) {
-        const backup = join(backupDir, file);
-        if (existsSync(backup) && !existsSync(join(root, file))) {
-          await copyFile(backup, join(root, file)).catch(() => undefined);
+      // Always restore modified AND added src files when exiting early or throwing.
+      if (!restored) {
+        for (const file of srcFiles) {
+          const backup = join(backupDir, file);
+          if (existsSync(backup)) {
+            await mkdir(dirname(join(root, file)), { recursive: true }).catch(() => undefined);
+            await copyFile(backup, join(root, file)).catch(() => undefined);
+          }
         }
       }
       await rm(backupDir, { recursive: true, force: true });

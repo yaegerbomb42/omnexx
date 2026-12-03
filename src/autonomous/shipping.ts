@@ -200,10 +200,21 @@ export class ShippingController {
 
     if (risk.tier === 1) {
       // Fast-forward-only push of the worktree HEAD onto the autonomous branch.
-      // A non-FF target is rejected by the server, never forced: fall back to a PR.
-      // The destination must be fully qualified (refs/heads/...): the source
-      // here is a raw commit SHA, and git refuses an unqualified destination
-      // for a SHA source ("not a full refname").
+      // Fetch & cleanly rebase onto the remote target first so sequential Tier 1 ships
+      // keep fast-forwarding instead of degrading to PRs after the first push.
+      const fetchRes = await git(
+        task.worktreePath,
+        ['fetch', '-q', this.remote, this.targetBranch],
+        { allowFailure: true },
+      );
+      if (fetchRes.exitCode === 0) {
+        const rebaseRes = await git(task.worktreePath, ['rebase', 'FETCH_HEAD'], {
+          allowFailure: true,
+        });
+        if (rebaseRes.exitCode !== 0) {
+          await git(task.worktreePath, ['rebase', '--abort'], { allowFailure: true });
+        }
+      }
       const head = (await git(task.worktreePath, ['rev-parse', 'HEAD'])).stdout.trim();
       const push = await git(
         task.worktreePath,
