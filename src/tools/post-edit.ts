@@ -70,9 +70,12 @@ function scriptKindFor(ts: TsCompiler, abs: string): number | undefined {
 }
 
 /**
- * Render a 20-line anchored snippet centered around `focusLine` (1-based).
+ * Render an anchored snippet centered around `focusLine` (1-based).
  * When `errorMarker` is provided, annotates the offending line with `>` and an inline column pointer.
+ * Lines are clipped so one minified line cannot blow up the result.
  */
+const SNIPPET_MAX_LINE_CHARS = 200;
+
 export function renderAnchoredSnippet(
   text: string,
   focusLine: number,
@@ -91,7 +94,8 @@ export function renderAnchoredSnippet(
 
   const out: string[] = [];
   for (let ln = start; ln <= end; ln++) {
-    const raw = lines[ln - 1] ?? '';
+    const full = lines[ln - 1] ?? '';
+    const raw = full.length > SNIPPET_MAX_LINE_CHARS ? `${full.slice(0, SNIPPET_MAX_LINE_CHARS)}…` : full;
     const isFocus = errorMarker !== undefined && ln === clampedFocus;
     const prefix = isFocus ? '>' : ' ';
     out.push(`${prefix}${String(ln).padStart(5)} | ${raw}`);
@@ -102,6 +106,62 @@ export function renderAnchoredSnippet(
     }
   }
   return out.join('\n');
+}
+
+/** Where one applied edit landed, in final-file coordinates. */
+export interface EditSpanInfo {
+  /** First line of the new text in the final file (1-based). */
+  start: number;
+  /** Last line of the new text; `start - 1` for a pure deletion. */
+  end: number;
+  /** First line of the replaced text in the original file. */
+  wasStart: number;
+  wasEnd: number;
+  added: number;
+  removed: number;
+  note?: string;
+  /** 1-based index of a later edit that replaced this span's text. */
+  overwrittenBy?: number;
+}
+
+const MAX_DIGEST_SPANS = 8;
+
+function spanText(s: EditSpanInfo): string {
+  const where =
+    s.added === 0
+      ? `line ${String(s.start)} (was ${String(s.wasStart)}-${String(s.wasEnd)})`
+      : `lines ${String(s.start)}-${String(s.end)} (was ${String(s.wasStart)}-${String(s.wasEnd)})`;
+  return `${where}, +${String(s.added)}/-${String(s.removed)}`;
+}
+
+/**
+ * Compact edit-result digest: changed spans + the preflight tail (formatter note and
+ * new diagnostics), instead of echoing file text the model just sent. A short snippet
+ * rides along only when the caller passes one (formatter or fuzzy re-indent changed
+ * the landed text, so the echo carries information the model does not already have).
+ */
+export function renderEditDigest(
+  header: string,
+  spans: readonly EditSpanInfo[],
+  tail: string,
+  snippet?: string,
+): string {
+  let body: string;
+  if (spans.length === 1 && spans[0]) {
+    const s = spans[0];
+    body = `${header}: ${spanText(s)}${s.note ? `; ${s.note}` : ''}`;
+  } else {
+    const rows = spans.slice(0, MAX_DIGEST_SPANS).map((s, i) => {
+      const label = s.overwrittenBy
+        ? `(overwritten by edit ${String(s.overwrittenBy)})`
+        : spanText(s);
+      return `  ${String(i + 1)}. ${label}${s.note ? `; ${s.note}` : ''}`;
+    });
+    if (spans.length > MAX_DIGEST_SPANS)
+      rows.push(`  … +${String(spans.length - MAX_DIGEST_SPANS)} more edits`);
+    body = `${header}:\n${rows.join('\n')}`;
+  }
+  return `${body}${tail}${snippet ? `\n\n${snippet}` : ''}`;
 }
 
 /**
@@ -236,7 +296,7 @@ const pyDaemon = new PythonAstDaemon();
 
 /**
  * Pre-write syntax gate (<5ms): checks AST/parse validity in memory before disk mutation.
- * Returns a 20-line anchored echo snippet on failure so the agent can self-correct without `read_file`.
+ * Returns an 11-line anchored echo snippet on failure so the agent can self-correct without `read_file`.
  */
 export async function preWriteSyntaxCheck(
   ctx: ToolContext,
@@ -265,7 +325,7 @@ export async function preWriteSyntaxCheck(
         const line1 = line + 1;
         const col1 = character + 1;
         const msg = ts.flattenDiagnosticMessageText(err.messageText, ' ');
-        const snippet = renderAnchoredSnippet(text, line1, 20, {
+        const snippet = renderAnchoredSnippet(text, line1, 11, {
           column: col1,
           message: `TS${String(err.code)} ${msg}`,
         });
@@ -287,7 +347,7 @@ export async function preWriteSyntaxCheck(
       const line1 = res.line ?? 1;
       const col1 = res.col ?? 1;
       const msg = res.msg ?? 'invalid syntax';
-      const snippet = renderAnchoredSnippet(text, line1, 20, {
+      const snippet = renderAnchoredSnippet(text, line1, 11, {
         column: col1,
         message: `SyntaxError: ${msg}`,
       });
@@ -315,7 +375,7 @@ export async function preWriteSyntaxCheck(
         line1 = parts.length;
         col1 = (parts[parts.length - 1]?.length ?? 0) + 1;
       }
-      const snippet = renderAnchoredSnippet(text, line1, 20, {
+      const snippet = renderAnchoredSnippet(text, line1, 11, {
         column: col1,
         message: `JSONError: ${msg}`,
       });
