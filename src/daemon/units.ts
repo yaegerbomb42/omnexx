@@ -28,7 +28,10 @@ export function systemdUnit(u: UnitInput): string {
     'Documentation=https://github.com/yaegerbomb42/omnexx',
     'After=network-online.target',
     'Wants=network-online.target',
-    'StartLimitIntervalSec=0',
+    // Crash-loop cap: 5 starts per 10 min, then the unit fails visibly
+    // instead of restarting forever (StartLimitIntervalSec=0 disabled this).
+    'StartLimitIntervalSec=600',
+    'StartLimitBurst=5',
     '',
     '[Service]',
     'Type=simple',

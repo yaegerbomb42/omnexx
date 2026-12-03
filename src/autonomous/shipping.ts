@@ -11,6 +11,7 @@ import { TEST_FILE_PATTERNS } from '../verify/anticheat.js';
 import { analyzeFile, exportedSymbolsChanged } from './ast-analysis.js';
 import { listFilesRecursive } from './quality-ratchet.js';
 import { normalizeModulePath, resolveTestImport } from './verification-pipeline.js';
+import { isShipExcludedPath } from './worktree-manager.js';
 
 /**
  * Shipping controller for the 24/7 autonomous daemon.
@@ -78,12 +79,18 @@ export function computeRiskScore(input: RiskInputs): RiskScore {
  * resolve each to a module path, and count edges per module. A change to a
  * widely-imported module is riskier than one to a leaf, and the risk model
  * must see the real number — it previously defaulted to 0.
+ *
+ * Only importers OUTSIDE the change set count: blast radius is the unchanged
+ * code that depends on the changed file. An importer that is itself part of
+ * the diff (the task's own new test) is verified together with the change —
+ * counting it would penalize a fix for carrying its own proof.
  */
 export function computeMaxInboundImports(
   worktreePath: string,
   changedFiles: readonly string[],
 ): number {
   if (changedFiles.length === 0) return 0;
+  const changedSet = new Set(changedFiles);
   const changedModules = new Map<string, string>(); // module key → changed file
   for (const f of changedFiles) changedModules.set(normalizeModulePath(f), f);
   const counts = new Map<string, number>();
@@ -93,6 +100,7 @@ export function computeMaxInboundImports(
   ];
   for (const abs of repoFiles) {
     const rel = abs.slice(worktreePath.length + 1).replace(/\\/g, '/');
+    if (changedSet.has(rel)) continue; // part of the change, not blast radius
     for (const spec of analyzeFile(abs).relativeImports) {
       const resolved = resolveTestImport(rel, spec);
       if (resolved === null) continue;
@@ -109,16 +117,35 @@ export function computeMaxInboundImports(
 /**
  * Diff stats for a finished task, collected from the worktree against its
  * base, including the real max inbound-import count for the changed files.
+ * When the caller already collected the verified diff (the daemon's TOCTOU
+ * re-check does), pass it as `precollected` to skip a second collection —
+ * unless it contains ship-excluded paths, whose line counts the aggregate
+ * cannot un-mix; then collect precisely.
  */
 export async function collectChangeStats(
   worktreePath: string,
   baseSha: string,
+  precollected?: { files: readonly string[]; linesAdded: number; linesDeleted: number },
 ): Promise<Omit<RiskInputs, 'category' | 'revertProof'>> {
+  if (precollected && !precollected.files.some((f) => isShipExcludedPath(f))) {
+    const changedFiles = [...precollected.files];
+    return {
+      filesChanged: changedFiles.length,
+      netLoCChanged: precollected.linesAdded + precollected.linesDeleted,
+      maxInboundImports: computeMaxInboundImports(worktreePath, changedFiles),
+    };
+  }
   const diff = await workingTreeDiff(worktreePath, baseSha);
-  const netLoCChanged = diff.changes.reduce((s, c) => s + c.added + c.removed, 0);
-  const changedFiles = diff.changes.map((c) => c.path);
+  // Judge the file set that actually ships: ship-excluded paths (the
+  // node_modules symlink, coverage output, .omnexx state) are never
+  // committed, so they must not inflate the risk score either. (In a repo
+  // whose .gitignore misses node_modules, the symlink alone would add +5
+  // to every ship.)
+  const changes = diff.changes.filter((c) => !isShipExcludedPath(c.path));
+  const netLoCChanged = changes.reduce((s, c) => s + c.added + c.removed, 0);
+  const changedFiles = changes.map((c) => c.path);
   return {
-    filesChanged: diff.changes.length,
+    filesChanged: changes.length,
     netLoCChanged,
     maxInboundImports: computeMaxInboundImports(worktreePath, changedFiles),
   };

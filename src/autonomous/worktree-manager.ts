@@ -188,7 +188,12 @@ export class WorktreeManager {
    */
   async commit(taskId: string, message: string, files?: readonly string[]): Promise<string> {
     const path = this.pathFor(taskId);
-    await clearStaleGitLocks(path).catch(() => undefined);
+    // The daemon owns this worktree exclusively and every git call on it is
+    // awaited serially, so a lock present here is orphaned by definition —
+    // clear it regardless of age (minAgeMs: 0). The age guard in
+    // clearStaleGitLocks protects interactive checkouts where a user's git
+    // may legitimately be running; that cannot happen here.
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     const statusFiles = parseStatusPaths(status.stdout).filter((f) => !isShipExcludedPath(f));
     const toStage =
@@ -239,7 +244,7 @@ export class WorktreeManager {
     let r = await attemptCommit();
     if (r.exitCode !== 0) {
       // One retry after clearing stale locks (the common transient cause).
-      await clearStaleGitLocks(path).catch(() => undefined);
+      await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
       r = await attemptCommit();
     }
     if (r.exitCode !== 0) {
@@ -260,7 +265,7 @@ export class WorktreeManager {
     ontoSha: string,
   ): Promise<{ ok: boolean; headSha?: string }> {
     const path = this.pathFor(taskId);
-    await clearStaleGitLocks(path).catch(() => undefined);
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     const r = await git(
       path,
       [
@@ -378,7 +383,7 @@ export class WorktreeManager {
     const path = this.pathFor(taskId);
     // Clear stale git locks so a worktree left by a killed process cannot wedge
     // the removal (a stale index.lock would otherwise abort `worktree remove`).
-    await clearStaleGitLocks(path).catch(() => undefined);
+    await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     await git(this.repoRoot, ['worktree', 'remove', '--force', path], { allowFailure: true });
     await git(this.repoRoot, ['update-ref', '-d', this.wipRef(taskId)], { allowFailure: true });
     await rm(path, { recursive: true, force: true });

@@ -138,13 +138,14 @@ export interface VerificationResult {
   bloatNeedsHumanReview: boolean;
   netLoc: number;
   /**
-   * Fingerprint of the diff this verification judged. On PASS the daemon
-   * re-collects the diff before committing and requires the same fingerprint,
-   * closing the verify→ship TOCTOU window.
+   * Fingerprint of the diff this verification judged. Present only on PASS:
+   * the daemon re-collects the diff before committing and requires the same
+   * fingerprint, closing the verify→ship TOCTOU window. A non-PASS result
+   * carries no fingerprint — nothing was verified.
    */
-  verifiedDiffFingerprint: string;
-  /** The exact file set this verification judged (the ship commit stages only these). */
-  verifiedFiles: string[];
+  verifiedDiffFingerprint?: string | undefined;
+  /** The exact file set this verification judged (PASS only; the ship commit stages only these). */
+  verifiedFiles?: string[] | undefined;
   /** Blocking test failures from Stage 2's suite run (feeds flake tracking). */
   failedTestIds: string[];
 }
@@ -1136,6 +1137,9 @@ export class VerificationPipeline {
           'run',
           ...detectVitestProjectArgs(root),
           '--coverage',
+          // Red runs must still yield a coverage summary for the health
+          // vector (vitest skips coverage reports on failure by default).
+          '--coverage.reportOnFailure',
           '--coverage.reporter=json-summary',
           '--reporter=json',
           `--outputFile=${reportPath}`,
@@ -1158,15 +1162,21 @@ export class VerificationPipeline {
     for (const fileResult of report.testResults ?? []) {
       for (const assertion of fileResult.assertionResults ?? []) {
         if (assertion.status === 'failed') {
-          failedIds.push(
-            `${fileResult.name ?? ''} › ${assertion.fullName ?? assertion.title ?? ''}`,
-          );
+          // Repo-relative file part: vitest reports absolute paths, and a
+          // flake id recorded from one worktree must match the same test
+          // failing in another. Exact-match quarantine filtering below
+          // depends on this normalization.
+          const file = (fileResult.name ?? '').replace(/\\/g, '/');
+          const relFile = file.startsWith(`${root.replace(/\\/g, '/')}/`)
+            ? file.slice(root.replace(/\\/g, '/').length + 1)
+            : file;
+          failedIds.push(`${relFile} › ${assertion.fullName ?? assertion.title ?? ''}`);
         }
       }
     }
-    const blockingFailures = failedIds.filter(
-      (id) => ![...quarantined].some((q) => id.includes(q)),
-    );
+    // Exact-id quarantine match. Substring matching over-excludes: a
+    // quarantined `flaky one` would also exclude `flaky one extra`.
+    const blockingFailures = failedIds.filter((id) => !quarantined.has(id));
     const excludedCount = failedIds.length - blockingFailures.length;
 
     let lineCoveragePct = 0;
@@ -1609,6 +1619,8 @@ export function formatVerificationReceipt(result: VerificationResult): string {
       `- Health: tsc errors ${h.tscErrorCount}, lint errors ${h.lintErrorCount}, lint warnings ${h.lintWarningCount}, passing tests ${h.passingTestCount}, assertions ${h.totalAssertionCount}, line coverage ${h.lineCoveragePct}%, branch coverage ${h.branchCoveragePct}%, max complexity ${h.maxCyclomaticComplexity}, suite ${h.testSuiteDurationMs}ms`,
     );
   }
-  lines.push(`- Verified diff fingerprint: ${result.verifiedDiffFingerprint.slice(0, 16)}…`);
+  if (result.verifiedDiffFingerprint !== undefined) {
+    lines.push(`- Verified diff fingerprint: ${result.verifiedDiffFingerprint.slice(0, 16)}…`);
+  }
   return lines.join('\n');
 }

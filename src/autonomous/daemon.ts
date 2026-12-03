@@ -31,11 +31,10 @@ import { sdNotify, shouldHeartbeat } from '../daemon/sd-notify.js';
 import { git } from '../git/git.js';
 import { clearStaleGitLocks } from '../git/locks.js';
 import { isAncestor, workingTreeDiff, workingTreeHash } from '../git/repo.js';
-import { blobsChanged } from './fingerprint.js';
 import { realClock, type Clock } from '../core/clock.js';
 import { isStale, lockSchema, pidAlive } from '../core/lock.js';
 import type { AutonomousStateStore } from './state-store.js';
-import { type QueuedTask, type TaskStatus } from './state-store.js';
+import { type DoneEntry, type QueuedTask, type TaskStatus } from './state-store.js';
 import type { DiscoveryOrchestrator } from './discovery/index.js';
 import { type RawFinding as DiscoveryRawFinding } from './discovery/index.js';
 import type { TriageEngine } from './triage.js';
@@ -51,12 +50,14 @@ import {
   type VerificationOutcome,
   type VerificationResult,
   type VerificationTaskKind,
+  type WorktreeDiff,
 } from './verification-pipeline.js';
 import type { ShippingController } from './shipping.js';
 import { collectChangeStats, deriveChangeCategory, type ChangeCategory } from './shipping.js';
 import type { WorktreeManager } from './worktree-manager.js';
 import { NoChangesError } from './worktree-manager.js';
 import { TaskCircuitBreaker, WatchdogMonitor, type CircuitTrip } from './circuit-breaker.js';
+import { FlakeIsolationController } from './flake-detector.js';
 
 export type DaemonState =
   | 'idle'
@@ -250,6 +251,12 @@ export interface AutonomousDaemonOptions {
    */
   criticFn?: CriticFn | undefined;
   /**
+   * Stage 2 flake isolation: re-runs unrelated failures on a clean base
+   * worktree to tell pre-existing flakes from real regressions. Defaults to
+   * a real FlakeIsolationController; injectable for tests.
+   */
+  flakeController?: FlakeIsolationController | undefined;
+  /**
    * Branch Tier 1 fast-forwards to; worktrees are based on its fetched tip.
    * Default `omnexx/auto-main`. Must match the shipper's target branch.
    */
@@ -441,6 +448,7 @@ export class AutonomousDaemon {
   private readonly failureBackoffMaxMs: number;
   private readonly shutdownGraceMs: number;
   private readonly criticFn?: CriticFn | undefined;
+  private readonly flakeController: FlakeIsolationController;
   private readonly targetBranch: string;
   private readonly remote: string;
   private readonly macroAuditEveryShips: number;
@@ -453,6 +461,10 @@ export class AutonomousDaemon {
   private readonly quarantinedTaskIds = new Set<string>();
   private emptyStreak = 0;
   private lastHead: string | undefined;
+  /** Monotonic cycle counter; scopes the target-tip cache. */
+  private cycleSeq = 0;
+  private targetTipCache: { cycle: number; sha: string | undefined } | undefined;
+  private targetCheckedOutCache: { cycle: number; checkedOut: boolean } | undefined;
   private booted = false;
   private running = false;
   private paused = false;
@@ -513,12 +525,17 @@ export class AutonomousDaemon {
     this.failureBackoffMaxMs = options.failureBackoffMaxMs ?? 3_600_000;
     this.shutdownGraceMs = options.shutdownGraceMs ?? 5_000;
     this.criticFn = options.criticFn;
+    this.flakeController = options.flakeController ?? new FlakeIsolationController();
     this.targetBranch = options.targetBranch ?? 'omnexx/auto-main';
     this.remote = options.remote ?? 'origin';
     this.macroAuditEveryShips = options.macroAuditEveryShips ?? 10;
     this.notifyFn = options.notify ?? ((state: string) => sdNotify(state));
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
+      // Check often enough that detection latency stays a small fraction of
+      // the stall budget (a fixed 30s tick would make short stall configs
+      // detect up to 30s late).
+      intervalMs: Math.min(30_000, Math.max(50, Math.floor(this.watchdogStallMs / 4))),
       onStall: async (info) => {
         this.logger.error(
           `[daemon] watchdog: no progress for ${Math.round(info.stalledForMs / 1000)}s` +
@@ -570,6 +587,11 @@ export class AutonomousDaemon {
     // 1. Acquire the PID lock on .omnexx/daemon.lock (stale holder = reaped).
     this.releaseLock = (await acquireDaemonLock(this.daemonDir, bootId, this.clock.now())).release;
     await this.store.open();
+    // Re-arm shutdown: a stop() that raced this boot may already have run
+    // shutdown() before the lock existed, consuming its one-shot flags.
+    // Without this, the lock acquired here would never be released.
+    this.shutdownDone = false;
+    this.shutdownStepsDone = false;
 
     const now = this.clock.now();
 
@@ -579,18 +601,17 @@ export class AutonomousDaemon {
     //    bookkeeping from the durable ship outcome (or the remote) instead.
     await this.reconcileShipOutcomes();
 
-    // 3. Reclaim stale leases (see reclaimStaleLeases for why this runs
-    //    here and at the top of every cycle, not just at boot).
-    this.reclaimStaleLeases(now);
-
-    // 4. Verify each active task's worktree tree-hash against its step
+    // 3. Verify each active task's worktree tree-hash against its step
     //    journal: resume if clean, reset to the last checkpoint if corrupt.
     //    Hashes use workingTreeHash semantics (stageTree: read-tree base +
     //    stageAll into a throwaway index) — the same semantics the executor
     //    and the wip checkpoints record. (Plain `git write-tree` hashes the
     //    real index, which almost never matches, so every restart used to
     //    reset every worktree.) Per-task failures requeue the task; they
-    //    must never brick startup.
+    //    must never brick startup. This runs BEFORE lease reclaim: reclaim
+    //    moves stale tasks to QUEUED, and a diverged worktree must be
+    //    validated (and the divergence journaled) while the task is still
+    //    in its active status.
     for (const status of ACTIVE_STATUSES) {
       for (const task of this.store.listTasks(status)) {
         if (!task.worktreePath) continue;
@@ -614,6 +635,10 @@ export class AutonomousDaemon {
       }
     }
 
+    // 4. Reclaim stale leases (see reclaimStaleLeases for why this runs
+    //    here and at the top of every cycle, not just at boot).
+    this.reclaimStaleLeases(now);
+
     // 5. Sweep worktrees whose tasks are DONE / tombstoned / absent: their
     //    rows are gone from work_queue, so nothing will ever release them.
     if (this.worktrees) {
@@ -633,14 +658,23 @@ export class AutonomousDaemon {
 
     // 6. Prune done_set: drop entries whose target blobs have changed since
     //    the task shipped (the recorded work is stale; a similar finding may
-    //    legitimately recur). Entries with no target files are never pruned.
+    //    legitimately recur). "Changed" is judged against the target branch
+    //    tip — the recorded hashes are the shipped content — not the
+    //    operator checkout's working tree, which legitimately lags the
+    //    target and would prune entries this same boot just reconciled.
+    //    Entries with no target files are never pruned; an unresolvable
+    //    tip (offline) skips pruning entirely.
     let pruned = 0;
-    for (const entry of this.store.listDone()) {
-      const { changed } = blobsChanged(this.repoRoot, entry.fingerprint, entry.targetBlobHashes);
-      if (changed) {
-        this.store.deleteDone(entry.fingerprint);
-        pruned++;
+    const pruneTip = await this.fetchTargetTip();
+    if (pruneTip) {
+      for (const entry of this.store.listDone()) {
+        if (await this.doneEntryStaleAtRef(pruneTip, entry)) {
+          this.store.deleteDone(entry.fingerprint);
+          pruned++;
+        }
       }
+    } else {
+      this.logger.warn('[daemon] boot step 6: target tip unresolvable; skipping done_set prune');
     }
     this.logger.log(`[daemon] boot step 6: pruned ${pruned} stale done_set entries`);
 
@@ -674,6 +708,12 @@ export class AutonomousDaemon {
             deliveryMode: outcome.deliveryMode,
             targetBlobHashes,
           });
+          // The crash may have hit before shipTask advanced the local
+          // target ref; a landed (merged) ship must still advance it so
+          // later basing and staleness checks see the real tip.
+          if (outcome.outcome === 'merged' && outcome.shippedCommitSha) {
+            await this.advanceLocalTargetRef(outcome.shippedCommitSha);
+          }
           await this.releaseWorktree(task).catch(() => undefined);
           this.logger.log(
             `[daemon] boot: task ${task.taskId} had shipped (${outcome.outcome}) before the crash; bookkeeping completed, not re-shipped`,
@@ -736,6 +776,31 @@ export class AutonomousDaemon {
     }
   }
 
+  /**
+   * Boot step 6 staleness: a done entry is stale when its ship landed on
+   * the target and the target's blobs for the recorded files have since
+   * moved on. A ship that has not landed yet (PR pending) is never stale —
+   * its recorded blobs describe the PR branch, which the tip legitimately
+   * does not contain yet. Entries with no recorded files are never stale.
+   */
+  private async doneEntryStaleAtRef(tip: string, entry: DoneEntry): Promise<boolean> {
+    const files = Object.keys(entry.targetBlobHashes);
+    if (files.length === 0) return false;
+    if (
+      entry.shippedCommitSha &&
+      !(await isAncestor(this.repoRoot, entry.shippedCommitSha, tip))
+    ) {
+      return false;
+    }
+    for (const file of files) {
+      const r = await git(this.repoRoot, ['rev-parse', `${tip}:${file}`], {
+        allowFailure: true,
+      });
+      if (r.exitCode !== 0 || r.stdout.trim() !== entry.targetBlobHashes[file]) return true;
+    }
+    return false;
+  }
+
   /** Boot step 4 (one task): journal-vs-worktree tree-hash reconciliation. */
   private async reconcileWorktree(task: QueuedTask): Promise<void> {
     const worktreePath = task.worktreePath;
@@ -750,18 +815,9 @@ export class AutonomousDaemon {
       return;
     }
     if (last?.gitTreeHash == null || last.gitTreeHash === treeHash) return; // clean
-    // Legacy tolerance: journals written before the same-semantics fix hold
-    // plain `git write-tree` hashes. If the legacy hash matches, the
-    // worktree is clean — record the new-semantics hash and move on.
-    const legacy = await git(worktreePath, ['write-tree'], { allowFailure: true });
-    if (legacy.exitCode === 0 && legacy.stdout.trim() === last.gitTreeHash) {
-      this.store.recordStep(task.taskId, {
-        phase: 'idle',
-        gitTreeHash: treeHash,
-        errorSignature: 'worktree clean under legacy tree hash; journal migrated',
-      });
-      return;
-    }
+    // Journals are written with workingTreeHash (stageTree) semantics, so a
+    // mismatch is real divergence — post-journal edits may be half-written
+    // crash debris. Reset to the journaled checkpoint tree.
     this.logger.warn(
       `[daemon] worktree for ${task.taskId} diverged from step journal ` +
         `(journal ${last.gitTreeHash}, actual ${treeHash}); resetting to last checkpoint`,
@@ -790,10 +846,24 @@ export class AutonomousDaemon {
    * then the local branch. Best-effort — a failed fetch (offline, no
    * remote) falls back to local refs; FF-only pushes keep shipping safe.
    */
-  private async fetchTargetTip(): Promise<string | undefined> {
+  /**
+   * Fetch the target branch and resolve its tip: remote-tracking ref first,
+   * then the local branch. Best-effort — a failed fetch (offline, no
+   * remote) falls back to local refs; FF-only pushes keep shipping safe.
+   *
+   * Cached per cycle: prepareWorktree and the ship path both need the tip,
+   * and the only in-cycle change is our own Tier-1 ship (advanceLocalTargetRef
+   * refreshes the cache). The moved-target check passes `fresh` — external
+   * movement between prepare and ship is exactly what it must observe.
+   */
+  private async fetchTargetTip(fresh = false): Promise<string | undefined> {
+    if (!fresh && this.targetTipCache?.cycle === this.cycleSeq) {
+      return this.targetTipCache.sha;
+    }
     await git(this.repoRoot, ['fetch', this.remote, this.targetBranch], {
       allowFailure: true,
     }).catch(() => undefined);
+    let sha: string | undefined;
     for (const ref of [
       `refs/remotes/${this.remote}/${this.targetBranch}`,
       `refs/heads/${this.targetBranch}`,
@@ -801,10 +871,14 @@ export class AutonomousDaemon {
       const r = await git(this.repoRoot, ['rev-parse', '--verify', '--quiet', ref], {
         allowFailure: true,
       });
-      const sha = r.stdout.trim();
-      if (r.exitCode === 0 && sha) return sha;
+      const resolved = r.stdout.trim();
+      if (r.exitCode === 0 && resolved) {
+        sha = resolved;
+        break;
+      }
     }
-    return undefined;
+    this.targetTipCache = { cycle: this.cycleSeq, sha };
+    return sha;
   }
 
   /**
@@ -814,18 +888,27 @@ export class AutonomousDaemon {
    * checkout would desync the operator's tree).
    */
   private async advanceLocalTargetRef(shippedSha: string): Promise<void> {
+    this.targetTipCache = { cycle: this.cycleSeq, sha: shippedSha };
     await git(
       this.repoRoot,
       ['update-ref', `refs/remotes/${this.remote}/${this.targetBranch}`, shippedSha],
       { allowFailure: true },
     ).catch(() => undefined);
-    const list = await git(this.repoRoot, ['worktree', 'list', '--porcelain'], {
-      allowFailure: true,
-    });
-    const checkedOut = list.stdout
-      .split('\n')
-      .some((l) => l === `branch refs/heads/${this.targetBranch}`);
-    if (!checkedOut) {
+    // Whether the target branch is checked out somewhere cannot change
+    // mid-cycle (task worktrees are detached; the operator checkout is
+    // static), so resolve it once per cycle.
+    if (this.targetCheckedOutCache?.cycle !== this.cycleSeq) {
+      const list = await git(this.repoRoot, ['worktree', 'list', '--porcelain'], {
+        allowFailure: true,
+      });
+      this.targetCheckedOutCache = {
+        cycle: this.cycleSeq,
+        checkedOut: list.stdout
+          .split('\n')
+          .some((l) => l === `branch refs/heads/${this.targetBranch}`),
+      };
+    }
+    if (!this.targetCheckedOutCache.checkedOut) {
       await git(this.repoRoot, ['update-ref', `refs/heads/${this.targetBranch}`, shippedSha], {
         allowFailure: true,
       }).catch(() => undefined);
@@ -1056,11 +1139,17 @@ export class AutonomousDaemon {
   // -------------------------------------------------------------------------
 
   async runCycle(): Promise<void> {
+    // The watchdog timer is started by start(); runCycle-driven embedders
+    // (tests, one-shot runs) need it too or a hung turn wedges forever.
+    // start() is idempotent and the timer is unref'd, so this is free.
+    this.watchdog.start();
     this.noteProgress();
     this.transition('idle');
-    // Fetch the target branch at cycle start: worktrees base on its tip, so
-    // the daemon never builds on a stale operator checkout.
-    await this.fetchTargetTip();
+    this.cycleSeq++;
+    // No cycle-start target fetch: prepareWorktree fetches the target tip
+    // when a task actually starts (worktrees base on it), and the ship path
+    // re-fetches before the moved-target check. Fetching here too would
+    // cost git spawns on every idle cycle for a value nobody reads.
 
     // Reclaim orphans left by an earlier cycle (e.g. a crash between cycles
     // or a task the daemon abandoned) before picking up new work. Skipped
@@ -1199,6 +1288,7 @@ export class AutonomousDaemon {
         if (!implemented) return; // tripped / quarantined inside IMPLEMENT.
         repairNudge = undefined;
         let verification: VerificationResult | undefined;
+        let verifiedDiff: WorktreeDiff | undefined;
         let revertProof = false;
         let needsRepair = false;
         for (let drift = 0; drift <= MAX_DRIFT_REVERIFIES; drift++) {
@@ -1215,10 +1305,21 @@ export class AutonomousDaemon {
             break;
           }
           // PASS: self-validation gate first (keyed off the actual diff),
-          // then the TOCTOU fingerprint re-check.
-          if (!(await this.runEvolutionCheck(task, v.result.verifiedFiles, worktree))) return;
-          if (await this.verifiedDiffStillCurrent(worktree, v.result)) {
+          // then the TOCTOU fingerprint re-check. A PASS without a verified
+          // fingerprint/file set is a contract violation — fail closed.
+          const verifiedFiles = v.result.verifiedFiles;
+          if (verifiedFiles === undefined || v.result.verifiedDiffFingerprint === undefined) {
+            this.logger.error(
+              `[daemon] verification PASS for ${task.taskId} carried no verified diff; quarantining`,
+            );
+            await this.quarantineTask(task, 'verify_contract_violation');
+            return;
+          }
+          if (!(await this.runEvolutionCheck(task, verifiedFiles, worktree))) return;
+          const currentDiff = await this.verifiedDiffStillCurrent(worktree, v.result);
+          if (currentDiff) {
             verification = v.result;
+            verifiedDiff = currentDiff;
             revertProof = v.revertProof;
             break;
           }
@@ -1232,7 +1333,7 @@ export class AutonomousDaemon {
         }
         if (needsRepair || verification === undefined) continue;
         const shipOutcome = await this.withWatchdogHeartbeat(task.taskId, () =>
-          this.shipTask(task, plan, worktree, verification, revertProof, rebaseAttempts),
+          this.shipTask(task, plan, worktree, verification, revertProof, rebaseAttempts, verifiedDiff),
         );
         if (shipOutcome.kind === 'failed') return;
         if (shipOutcome.kind === 'needs-reverify') {
@@ -1318,15 +1419,19 @@ export class AutonomousDaemon {
   /**
    * TOCTOU re-check: re-collect the diff and require the same fingerprint
    * verification judged. Tool output (coverage/) is excluded from
-   * collectDiff, so verification's own test runs cannot drift it.
+   * collectDiff, so verification's own test runs cannot drift it. Returns
+   * the collected diff when current so the ship path can reuse it for risk
+   * stats instead of collecting the same diff a second time.
    */
   private async verifiedDiffStillCurrent(
     worktree: string,
     result: VerificationResult,
-  ): Promise<boolean> {
-    if (!this.verifier) return false;
+  ): Promise<WorktreeDiff | undefined> {
+    if (!this.verifier) return undefined;
+    // No fingerprint (non-PASS result) can never be "still current".
+    if (result.verifiedDiffFingerprint === undefined) return undefined;
     const diff = await this.verifier.collectDiff(worktree);
-    return fingerprintWorktreeDiff(diff) === result.verifiedDiffFingerprint;
+    return fingerprintWorktreeDiff(diff) === result.verifiedDiffFingerprint ? diff : undefined;
   }
 
   /** PLAN: single-turn Architect prompt producing a bounded TaskExecutionPlan. */
@@ -1554,8 +1659,6 @@ export class AutonomousDaemon {
           diagnostics: ['no verification pipeline'],
           bloatNeedsHumanReview: false,
           netLoc: 0,
-          verifiedDiffFingerprint: '',
-          verifiedFiles: [],
           failedTestIds: [],
         },
       };
@@ -1574,7 +1677,7 @@ export class AutonomousDaemon {
     if (typeof task.findingPayload === 'string') {
       verificationTask.finding = task.findingPayload;
     }
-    const result = await this.verifier.verify(verificationTask, worktree, {
+    const verifyOptions = {
       repairRound,
       baselineHealth: this.currentBaselineHealth,
       quarantinedFlakes: this.quarantinedFlakeIds(),
@@ -1582,11 +1685,37 @@ export class AutonomousDaemon {
       recentBlobHistory: this.recentBlobHistory(),
       planFiles: plan.filesToTouch,
       durationHistory: this.qualityRatchet?.getDurationHistory(),
-    });
+    };
+    let result = await this.verifier.verify(verificationTask, worktree, verifyOptions);
     if (result.health) {
       this.qualityRatchet?.recordDuration(result.health.testSuiteDurationMs);
     }
     this.observeFlakes(result);
+    // Flake isolation: a Stage 2 failure on a test this task did not touch
+    // may be a pre-existing flake, not a regression. Investigate on a clean
+    // base worktree; when every blocking failure is reclassified as a flake
+    // (and quarantined), re-verify once so the gate judges the diff without
+    // them. Real regressions keep the original outcome.
+    if (result.outcome !== 'PASS' && result.failedTestIds.length > 0) {
+      const cleared = await this.investigateFlakes(task, worktree, result.failedTestIds).catch(
+        (err: unknown) => {
+          this.logger.warn(
+            `[daemon] flake investigation failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return false;
+        },
+      );
+      if (cleared) {
+        result = await this.verifier.verify(verificationTask, worktree, {
+          ...verifyOptions,
+          quarantinedFlakes: this.quarantinedFlakeIds(),
+        });
+        if (result.health) {
+          this.qualityRatchet?.recordDuration(result.health.testSuiteDurationMs);
+        }
+        this.observeFlakes(result);
+      }
+    }
     this.store.recordStep(task.taskId, {
       phase: 'verify',
       errorSignature:
@@ -1621,6 +1750,87 @@ export class AutonomousDaemon {
     }
     const revertProof = result.stages.some((s) => s.stage === 3 && s.status === 'pass');
     return { outcome: 'PASS', revertProof, diagnostics: result.diagnostics, result };
+  }
+
+  /**
+   * Investigate Stage 2 failures the task did not target: re-run each on a
+   * clean base worktree (node_modules linked by WorktreeManager.create).
+   * Confirmed pre-existing flakes are recorded (the store quarantines them)
+   * and a remediation task is enqueued. Returns true only when EVERY
+   * blocking failure was reclassified — a single real regression (or an
+   * inconclusive investigation) keeps the original outcome. Mass failures
+   * are regressions by definition and are not investigated.
+   */
+  private async investigateFlakes(
+    task: QueuedTask,
+    worktree: string,
+    failedTestIds: readonly string[],
+  ): Promise<boolean> {
+    const quarantined = this.quarantinedFlakeIds();
+    const blocking = failedTestIds.filter((id) => !quarantined.has(id));
+    if (blocking.length === 0) return true;
+    if (blocking.length > 3) {
+      this.logger.warn(
+        `[daemon] ${blocking.length} blocking test failures for ${task.taskId}; treating as regression, no flake isolation`,
+      );
+      return false;
+    }
+    if (!this.verifier || !this.worktrees) return false;
+    const baseHead = task.baseCommitSha ?? (await this.currentHead());
+    if (!baseHead) return false;
+    const touchedFiles = (await this.verifier.collectDiff(worktree)).files;
+    const flakeWorktreeId = `flake-${task.taskId}`;
+    const clean = await this.worktrees.create(flakeWorktreeId, baseHead);
+    try {
+      for (const testId of blocking) {
+        const sep = testId.indexOf(' › ');
+        if (sep < 0) return false;
+        const file = testId.slice(0, sep);
+        const name = testId.slice(sep + 3);
+        const verdict = await this.flakeController.investigate({
+          file,
+          name,
+          worktreePath: worktree,
+          baseHead,
+          taskTouchedFiles: touchedFiles,
+          cleanWorktreePath: clean.path,
+          store: {
+            record: (flake) => {
+              this.store.recordFlakyTest(
+                flake.testId,
+                flake.failuresOnCleanHead / flake.runsOnCleanHead,
+              );
+            },
+          },
+        });
+        this.logger.log(
+          `[daemon] flake investigation ${testId}: ${verdict.verdict} (${verdict.cleanHeadRuns.failed}/${verdict.cleanHeadRuns.passed + verdict.cleanHeadRuns.failed} failed on clean HEAD) — ${verdict.details}`,
+        );
+        if (verdict.verdict !== 'pre-existing-flake') return false;
+        if (verdict.enqueue) {
+          this.store.enqueueTask({
+            fingerprint: `flake-remediation:${verdict.enqueue.testId}`,
+            sourceCollector: 'test-runner',
+            priorityScore: verdict.enqueue.score,
+            targetFiles: [verdict.enqueue.file],
+            findingPayload: {
+              kind: 'failing-test',
+              flake: {
+                testId: verdict.enqueue.testId,
+                file: verdict.enqueue.file,
+                name: verdict.enqueue.name,
+                failuresOnCleanHead: verdict.cleanHeadRuns.failed,
+                runsOnCleanHead:
+                  verdict.cleanHeadRuns.passed + verdict.cleanHeadRuns.failed,
+              },
+            },
+          });
+        }
+      }
+      return true;
+    } finally {
+      await this.worktrees.destroy(flakeWorktreeId).catch(() => undefined);
+    }
   }
 
   /** Test ids the store has quarantined as flakes (excluded from Stage 2's gate). */
@@ -1739,6 +1949,7 @@ export class AutonomousDaemon {
     verification: VerificationResult,
     revertProof: boolean,
     rebaseAttempts: number,
+    verifiedDiff?: WorktreeDiff,
   ): Promise<
     | { kind: 'shipped'; completion: ShipCompletion }
     | { kind: 'needs-reverify' }
@@ -1757,19 +1968,31 @@ export class AutonomousDaemon {
     if (!this.worktrees) {
       throw new Error('autonomous daemon: worktree manager is not configured');
     }
+    // Ship only ever runs on a PASS result, which carries the verified file
+    // set. Anything else is a contract violation — fail closed.
+    const verifiedFiles = verification.verifiedFiles;
+    if (verifiedFiles === undefined) {
+      this.store.recordStep(task.taskId, {
+        phase: 'ship',
+        errorSignature: 'ship failed: verification result carried no verified file set',
+      });
+      await this.releaseWorktree(task);
+      this.transition('idle', task.taskId);
+      return { kind: 'failed' };
+    }
     const baseSha = task.baseCommitSha ?? (await this.currentHead()) ?? 'HEAD';
-    const stats = await collectChangeStats(worktree, baseSha);
+    const stats = await collectChangeStats(worktree, baseSha, verifiedDiff);
 
     // Risk category from the actual diff (exported-symbol change ⇒
     // public-api; any src change ⇒ not test-only), falling back to the
     // finding kind only when the diff says nothing stronger.
     const headContents = new Map<string, string | undefined>();
-    for (const file of verification.verifiedFiles) {
+    for (const file of verifiedFiles) {
       const head = await git(worktree, ['show', `${baseSha}:${file}`], { allowFailure: true });
       headContents.set(file, head.exitCode === 0 ? head.stdout : undefined);
     }
     const category = deriveChangeCategory(
-      verification.verifiedFiles,
+      verifiedFiles,
       (f) => headContents.get(f),
       (f) => {
         try {
@@ -1789,7 +2012,7 @@ export class AutonomousDaemon {
       commitSha = await this.worktrees.commit(
         task.taskId,
         `daemon: ${task.sourceCollector}:${task.fingerprint.slice(0, 12)}`,
-        verification.verifiedFiles,
+        verifiedFiles,
       );
     } catch (err) {
       if (err instanceof NoChangesError) {
@@ -1808,7 +2031,7 @@ export class AutonomousDaemon {
     // base. A rebase conflict ships as a PR instead (human resolves).
     // Pushes stay fast-forward-only throughout.
     let forceTier: 2 | undefined;
-    const targetTip = await this.fetchTargetTip();
+    const targetTip = await this.fetchTargetTip(true);
     if (targetTip && targetTip !== baseSha && !(await isAncestor(worktree, targetTip, commitSha))) {
       if (rebaseAttempts < MAX_REBASE_ATTEMPTS) {
         const rebased = await this.worktrees.rebaseOnto(task.taskId, targetTip);

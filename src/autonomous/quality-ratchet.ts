@@ -326,6 +326,10 @@ export async function measureHealth(
           'run',
           ...detectVitestProjectArgs(root),
           '--coverage',
+          // A red baseline suite must still produce its coverage summary:
+          // vitest's reportOnFailure defaults to false, which would make a
+          // legitimately-failing suite look like a broken runner.
+          '--coverage.reportOnFailure',
           '--coverage.reporter=json-summary',
           '--reporter=json',
           `--outputFile=${reportPath}`,
