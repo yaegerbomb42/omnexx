@@ -448,9 +448,10 @@ export async function stepAct(run: Run): Promise<void> {
       run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
       run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
+  const intentWeights = inferPromptIntent(goal.text);
   const inferredToggles = hasExplicitTraj
     ? trajCfg.toggles
-    : togglesFromIntent(inferPromptIntent(goal.text));
+    : togglesFromIntent(intentWeights);
   const trajState: TrajectoryState = {
     goal: goal.text.slice(0, 240),
     phase: 'execute',
@@ -674,6 +675,17 @@ export async function stepAct(run: Run): Promise<void> {
         ? {
             kernel,
             kernelObjective: kernelObjectiveFor(task.title, kernelGoalText),
+          }
+        : {}),
+      ...(hasExplicitTraj
+        ? {
+            hamiltonian: {
+              weights: intentWeights,
+              failingChecks: task.evidence.length > 0 ? 1 : 0,
+              openTasks: 1,
+              microModels: effectiveChain,
+              plannerModels: [...run.chains.planner, ...route.chain],
+            },
           }
         : {}),
       compaction: {

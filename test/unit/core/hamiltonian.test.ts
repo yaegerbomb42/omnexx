@@ -86,4 +86,38 @@ describe('Hamiltonian Objective Function', () => {
     expect(whenDone.best.id).toBe('stop');
     expect(whenDone.currentPotential).toBe(0);
   });
+
+  it('escalates from micro_patch to planner_step once consecutiveStalls >= 1', () => {
+    const weights = inferPromptIntent('fix bug in auth.ts quickly');
+    const candidates: ActionCandidate[] = [
+      {
+        id: 'micro_patch',
+        expectedDeltaChecks: 0,
+        expectedDeltaTasks: 0,
+        expectedUncachedTokens: 2_500,
+        expectedLatencyMs: 500,
+        expectedUsd: 0.0004,
+      },
+      {
+        id: 'planner_step',
+        expectedDeltaChecks: 1,
+        expectedDeltaTasks: 1,
+        expectedUncachedTokens: 16_000,
+        expectedLatencyMs: 4_000,
+        expectedUsd: 0.04,
+      },
+    ];
+    const stalled = selectOptimalAction(
+      {
+        failingChecks: 1,
+        openTasks: 1,
+        consecutiveStalls: 1,
+        uncachedTokensSpent: 2_500,
+        elapsedMs: 500,
+      },
+      weights,
+      candidates,
+    );
+    expect(stalled.best.id).toBe('planner_step');
+  });
 });

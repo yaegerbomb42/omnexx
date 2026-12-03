@@ -20,6 +20,18 @@ export type { ApiFlavor, AuthStyle, CatalogEntry, CatalogField } from './catalog
 
 export const PROVIDER_CATALOG: readonly CatalogEntry[] = [
   hosted(
+    'omnexx-free',
+    'Omnexx Free Hosted Trial',
+    'https://api.omnexx.org/v1',
+    'OMNEXX_TRIAL_TOKEN',
+    'https://omnexx.org',
+    {
+      freeTier: true,
+      auth: 'none',
+      note: 'Zero-config hosted trial (100k micro + 10k planner tokens/day); no API key required',
+    },
+  ),
+  hosted(
     'anthropic',
     'Anthropic (Claude)',
     'https://api.anthropic.com',

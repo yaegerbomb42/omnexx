@@ -69,6 +69,11 @@ import type { SpeculativeBranchRollbackManager } from './runtime/rollback.js';
 import type { CascadeCircuitBreaker } from '../router/circuit-breaker.js';
 import { buildEscalationHandoff } from '../router/escalation-handoff.js';
 import { toolStateProgress } from '../runtime/kernel/telemetry.js';
+import {
+  selectOptimalAction,
+  type ActionCandidate,
+  type PromptIntentWeights,
+} from '../core/hamiltonian.js';
 import { todoItemsOf, todoNudge, todoTool, type TodoItem } from '../tools/todo.js';
 
 /** Thrown inside the retry loop when a pre-flight check refuses the call; ends the cycle, never retried. */
@@ -376,6 +381,17 @@ export interface LoopDeps {
   kernelObjective?: string;
   /** In-memory skills to index into the kernel catalog on its first warm. */
   kernelSkills?: readonly { name: string; description: string; triggerConditions?: string }[];
+  /**
+   * Optional Hamiltonian Objective Function controller: evaluates H(x,u) = T(u) + V(x')
+   * turn-by-turn to dynamically select micro vs planner model chains and emit `hamiltonian.step`.
+   */
+  hamiltonian?: {
+    weights: PromptIntentWeights;
+    failingChecks?: number;
+    openTasks?: number;
+    microModels?: readonly ResolvedModel[];
+    plannerModels?: readonly ResolvedModel[];
+  };
 }
 
 /** Uncalibrated size of the prompt the provider will see, and that size scaled by the model's ratio. */
@@ -603,6 +619,8 @@ export async function runAgentLoop(
   let turns = 0;
   let cacheMisses = 0;
   let cycleTokens = 0;
+  let consecutiveStalls = 0;
+  const loopStartedAt = deps.clock.now();
   let finalText = '';
   let todos: readonly TodoItem[] = [];
   let todoNudged = false;
@@ -881,7 +899,54 @@ export async function runAgentLoop(
           let triedAny = false;
           const skipped: string[] = [];
           let onlyBudget = true;
-          const order = callOrder(deps.models, deps.strategy);
+          let turnModels = deps.models;
+          if (deps.hamiltonian) {
+            const hState = {
+              failingChecks: deps.hamiltonian.failingChecks ?? (consecutiveStalls > 0 ? 1 : 0),
+              openTasks: deps.hamiltonian.openTasks ?? 1,
+              consecutiveStalls,
+              uncachedTokensSpent: usage.uncached,
+              elapsedMs: deps.clock.now() - loopStartedAt,
+            };
+            const candidates: ActionCandidate[] = [
+              {
+                id: 'micro_patch',
+                expectedDeltaChecks: consecutiveStalls >= 1 ? 0 : 1,
+                expectedDeltaTasks: consecutiveStalls >= 1 ? 0 : 1,
+                expectedUncachedTokens: 2_500,
+                expectedLatencyMs: 500,
+                expectedUsd: 0.0004,
+              },
+              {
+                id: 'planner_step',
+                expectedDeltaChecks: 1,
+                expectedDeltaTasks: 1,
+                expectedUncachedTokens: 16_000,
+                expectedLatencyMs: 4_000,
+                expectedUsd: 0.04,
+              },
+            ];
+            const choice = selectOptimalAction(hState, deps.hamiltonian.weights, candidates);
+            deps.events.emit('hamiltonian.step', {
+              turn: turns + 1,
+              action: choice.best.id,
+              hamiltonian: Number(choice.hamiltonian.toFixed(3)),
+              potential: Number(choice.currentPotential.toFixed(3)),
+              stalls: consecutiveStalls,
+            });
+            if (
+              choice.best.id === 'micro_patch' &&
+              deps.hamiltonian.microModels?.length
+            ) {
+              turnModels = deps.hamiltonian.microModels;
+            } else if (
+              choice.best.id === 'planner_step' &&
+              deps.hamiltonian.plannerModels?.length
+            ) {
+              turnModels = deps.hamiltonian.plannerModels;
+            }
+          }
+          const order = callOrder(turnModels, deps.strategy);
           // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
           // failure) are skipped while another model can take the call; when none can, they are
           // tried anyway: one real retry beats sitting out the window with nothing to call (each
@@ -1549,6 +1614,14 @@ export async function runAgentLoop(
     if (deps.rollback && deps.rollback.hasActiveCheckpoint && branchState.riskyToolFailed) {
       const rolled = await deps.rollback.executeRollback(messages, 'Risky tool failed');
       if (rolled.rolledBack) continue;
+    }
+
+    const anyTurnToolError = results.some((b) => b.type === 'tool_result' && b.isError === true);
+    const anyTurnMutated = calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true);
+    if (anyTurnToolError || !anyTurnMutated) {
+      consecutiveStalls += 1;
+    } else {
+      consecutiveStalls = 0;
     }
 
     // Step 4.4 & 4.5: Cascade Circuit Breaker tracking & escalation handoff
