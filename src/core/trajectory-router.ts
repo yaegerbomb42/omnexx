@@ -28,6 +28,7 @@ export const DEFAULT_TRAJECTORY_TOGGLES: TrajectoryToggles = {
 };
 
 export const MICRO_TOKEN_CEILING = 8_000;
+export const MICRO_MAX_HISTORY_TURNS = 4;
 export const MICRO_ESCALATION_THRESHOLD = 2;
 
 export interface MicroTaskPacket {
@@ -52,11 +53,12 @@ export interface RouteDecision {
   target: 'planner' | 'micro';
   reason: string;
   tokenBudget: number;
-  stateless: boolean;
+  /** Short-horizon turn cap in micro mode so the executor sees recent feedback without bloating KV cache. */
+  maxHistoryTurns: number;
 }
 
 /**
- * Decide whether the next turn should run on the big-context planner or the stateless <8k micro executor.
+ * Decide whether the next turn should run on the big-context planner or the <8k micro executor.
  */
 export function routeTrajectoryTurn(
   state: TrajectoryState,
@@ -67,7 +69,7 @@ export function routeTrajectoryTurn(
       target: 'planner',
       reason: 'explicit planner toggle',
       tokenBudget: toggles.context === 'tight' ? MICRO_TOKEN_CEILING : 64_000,
-      stateless: false,
+      maxHistoryTurns: 24,
     };
   }
 
@@ -76,7 +78,7 @@ export function routeTrajectoryTurn(
       target: 'micro',
       reason: 'explicit micro toggle',
       tokenBudget: MICRO_TOKEN_CEILING,
-      stateless: true,
+      maxHistoryTurns: MICRO_MAX_HISTORY_TURNS,
     };
   }
 
@@ -86,7 +88,7 @@ export function routeTrajectoryTurn(
       target: 'planner',
       reason: 'initial planning or missing micro-task packet',
       tokenBudget: 64_000,
-      stateless: false,
+      maxHistoryTurns: 24,
     };
   }
 
@@ -95,7 +97,7 @@ export function routeTrajectoryTurn(
       target: 'planner',
       reason: `escalated after ${state.consecutiveMicroFailures} consecutive micro failures`,
       tokenBudget: 64_000,
-      stateless: false,
+      maxHistoryTurns: 24,
     };
   }
 
@@ -104,7 +106,7 @@ export function routeTrajectoryTurn(
       target: 'planner',
       reason: `packet exceeds ${MICRO_TOKEN_CEILING} token micro ceiling`,
       tokenBudget: 64_000,
-      stateless: false,
+      maxHistoryTurns: 24,
     };
   }
 
@@ -112,7 +114,7 @@ export function routeTrajectoryTurn(
     target: 'micro',
     reason: 'scoped micro-task within 8k token ceiling',
     tokenBudget: MICRO_TOKEN_CEILING,
-    stateless: true,
+    maxHistoryTurns: MICRO_MAX_HISTORY_TURNS,
   };
 }
 

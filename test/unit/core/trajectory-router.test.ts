@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TRAJECTORY_TOGGLES,
+  MICRO_MAX_HISTORY_TURNS,
   MICRO_TOKEN_CEILING,
   formatPinnedTrajectoryState,
   routeTrajectoryTurn,
@@ -23,10 +24,10 @@ describe('trajectory-router', () => {
     },
   };
 
-  it('routes scoped micro-tasks to stateless <8k micro executor in auto mode', () => {
+  it('routes scoped micro-tasks to short-horizon <8k micro executor in auto mode', () => {
     const decision = routeTrajectoryTurn(baseState, DEFAULT_TRAJECTORY_TOGGLES);
     expect(decision.target).toBe('micro');
-    expect(decision.stateless).toBe(true);
+    expect(decision.maxHistoryTurns).toBe(MICRO_MAX_HISTORY_TURNS);
     expect(decision.tokenBudget).toBe(MICRO_TOKEN_CEILING);
   });
 
@@ -36,7 +37,7 @@ describe('trajectory-router', () => {
       DEFAULT_TRAJECTORY_TOGGLES,
     );
     expect(decision.target).toBe('planner');
-    expect(decision.stateless).toBe(false);
+    expect(decision.maxHistoryTurns).toBe(24);
     expect(decision.reason).toContain('2 consecutive micro failures');
   });
 

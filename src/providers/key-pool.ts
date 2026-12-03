@@ -1,6 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 /**
  * Lightweight, zero-dependency API key pool rotator for high-throughput
- * stateless micro-execution (e.g. 14 Groq keys, 15 Mistral keys).
+ * micro-execution (e.g. 14 Groq keys, 15 Mistral keys, 7 Nvidia keys).
  */
 
 export interface KeyEntry {
@@ -82,4 +85,34 @@ export function loadKeysFromEnvMap(
     }
   }
   return [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
+}
+
+/**
+ * Parse a `keys.env` file (`export KEY=VAL` or `KEY=VAL` lines) into an env map,
+ * without overwriting keys already present in `baseEnv`.
+ */
+export async function loadKeysEnvIntoMap(
+  configHome: string,
+  baseEnv: Readonly<Record<string, string | undefined>>,
+): Promise<Record<string, string | undefined>> {
+  const merged: Record<string, string | undefined> = { ...baseEnv };
+  try {
+    const raw = await readFile(join(configHome, 'keys.env'), 'utf8');
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const body = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+      const eq = body.indexOf('=');
+      if (eq <= 0) continue;
+      const k = body.slice(0, eq).trim();
+      let v = body.slice(eq + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (k && !merged[k] && v) merged[k] = v;
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  return merged;
 }

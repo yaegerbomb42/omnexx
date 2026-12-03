@@ -1190,20 +1190,29 @@ export async function runAgentLoop(
     const finished = { now: false };
     const branchState = { riskyToolFailed: false };
     const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
-      // Lazy mode: auto-load tool group if tool exists but isn't loaded
-      if (deps.loadedToolsState && !deps.loadedToolsState.toolToGroup.has(call.name)) {
-        // Tool not in any group (e.g., MCP tools) - allow it
-      } else if (deps.loadedToolsState) {
+      // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
+      if (deps.loadedToolsState && deps.loadedToolsState.toolToGroup.has(call.name)) {
         const loadedGroup = autoLoadToolGroup(deps.loadedToolsState, call.name);
         if (loadedGroup) {
           deps.events.emit('tool.autoload', { tool: call.name, group: loadedGroup });
-          // Return an error asking the model to retry
-          return {
-            type: 'tool_result',
-            toolUseId: call.id,
-            content: `Tool "${call.name}" was not loaded; loaded group "${loadedGroup}". Retry the call.`,
-            isError: true,
-          };
+          if (deps.refreshTools) {
+            const { tools: freshTools } = deps.refreshTools();
+            kernelPool = [...freshTools];
+            if (!deps.kernel) {
+              const ep = toolEpoch.plan({
+                mounted: freshTools,
+                fold: pendingFold,
+                suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
+                foldBustTokens:
+                  estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
+                expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
+              });
+              byName = ep.byName;
+              liveCtx = { ...liveCtx, tools: ep.specs };
+            } else {
+              byName = buildToolMap(freshTools, warnDup);
+            }
+          }
         }
       }
 

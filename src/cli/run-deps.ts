@@ -12,6 +12,7 @@ import { withStickyRandom } from '../providers/sticky.js';
 import { withToolRepair } from '../providers/repair.js';
 import { withKeyRotation } from '../providers/key-rotation.js';
 import { makeEndpointProvider } from '../providers/make.js';
+import { loadKeysEnvIntoMap, loadKeysFromEnvMap } from '../providers/key-pool.js';
 import { ProviderRouter } from '../providers/router.js';
 import { ProviderCircuitBreaker } from '../providers/circuit-breaker.js';
 import { QuotaLedger } from '../providers/quota-ledger.js';
@@ -87,6 +88,7 @@ export async function resolveRunDeps(
     );
   }
   const paths = resolvePaths(io.env);
+  const envWithKeys = await loadKeysEnvIntoMap(paths.configHome, io.env);
   // Only the providers some role's chain actually uses need a key.
   const used = new Set(
     [config.models.planner, config.models.worker, config.models.cheap, config.models.helpers ?? []]
@@ -99,7 +101,7 @@ export async function resolveRunDeps(
     io.stderr.write(`omnexx: ${msg}\n`);
   };
   if (used.has('anthropic')) {
-    const key = await findAnthropicKey(paths, io.env);
+    const key = await findAnthropicKey(paths, envWithKeys);
     if (!key && !poolListed(config, 'anthropic')) {
       throw new UsageError(
         'no Anthropic API key found',
@@ -127,7 +129,7 @@ export async function resolveRunDeps(
   }
   for (const [name, ep] of Object.entries(config.providers.endpoints)) {
     if (!used.has(name)) continue;
-    const apiKey = (await findProviderKey(paths, io.env, name, ep.api_key_env))?.key;
+    const apiKey = (await findProviderKey(paths, envWithKeys, name, ep.api_key_env))?.key;
     if (ep.api_key_env && !apiKey && !poolListed(config, name)) {
       throw new UsageError(
         `provider "${name}" needs ${ep.api_key_env}`,
@@ -150,16 +152,19 @@ export async function resolveRunDeps(
       ...(io.fetch ? { fetch: io.fetch } : {}),
     };
     const extraNamed = (ep.api_key_envs ?? []).flatMap((n) => {
-      const k = io.env[n]?.trim();
+      const k = envWithKeys[n]?.trim();
       return k && k !== apiKey ? [{ env: n, key: k }] : [];
     });
-    const extra = extraNamed.map((x) => x.key);
+    const envPrefix = (ep.api_key_env ?? `${name}_API_KEY`).replace(/_API_KEY$/, '').toUpperCase();
+    const poolKeys = loadKeysFromEnvMap(envWithKeys, envPrefix);
+    const extra = [...extraNamed.map((x) => x.key), ...poolKeys.filter((k) => k !== apiKey)];
     secrets.push(...extra);
     // Key slots by env var NAME only (never the key) so a rejected key can be reported.
     const slots: { env: string; key: string }[] = [];
     for (const x of [
       ...(apiKey ? [{ env: ep.api_key_env ?? name, key: apiKey }] : []),
       ...extraNamed,
+      ...poolKeys.map((k, idx) => ({ env: `${envPrefix}_POOL_${String(idx + 1)}`, key: k })),
     ])
       if (!slots.some((y) => y.key === x.key)) slots.push(x);
     const keys = slots.map((x) => x.key);
