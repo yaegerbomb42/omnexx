@@ -64,6 +64,94 @@ export class TestRerunGuard {
 /** Process-wide guard; runs are distinguished by the scope half of each key. */
 export const sharedTestRerunGuard = new TestRerunGuard();
 
+/** Marker prepended to a replayed bash result so the model knows no re-execution happened. */
+export const RERUN_MARKER =
+  '[cached: working tree unchanged since this command last ran; edit a file to re-run for real]';
+
+export interface RerunHit {
+  /** The tool text the original run returned. */
+  text: string;
+  failed: boolean;
+}
+
+interface CacheEntry extends RerunHit {
+  /** Session cwd the stored run executed in (its reported post-run cwd). */
+  cwd: string;
+}
+
+/** Commands that mutate session env; a replay after one could reproduce the wrong outcome. */
+const ENV_MUTATION = /(^|[;&|]\s*)(export|source|\.)\s/;
+
+/**
+ * The bash-tool counterpart of the gate guard: identical test commands issued through the
+ * bash tool on an unchanged tree replay their recorded result instead of re-executing.
+ * Keyed by (repo root, session, command, tree hash) and valid only while the session
+ * still sits in the cwd the stored run executed in — `cd` moves it, `export`/`source`
+ * clear it. Timed-out runs are never stored (a timeout may be load, not the tree).
+ */
+export class TestRerunCache {
+  private readonly entries = new Map<string, CacheEntry>();
+  private readonly sessionCwd = new Map<string, string>();
+
+  private scope(repoRoot: string, session: string): string {
+    return `${repoRoot}\0${session}`;
+  }
+
+  private key(repoRoot: string, session: string, command: string, treeHash: string): string {
+    return `${this.scope(repoRoot, session)}\0${command}\0${treeHash}`;
+  }
+
+  lookup(
+    repoRoot: string,
+    session: string,
+    command: string,
+    treeHash: string,
+  ): RerunHit | undefined {
+    const entry = this.entries.get(this.key(repoRoot, session, command, treeHash));
+    if (!entry) return undefined;
+    // The session moved since the stored run: the same command would run elsewhere.
+    if (this.sessionCwd.get(this.scope(repoRoot, session)) !== entry.cwd) return undefined;
+    return { text: entry.text, failed: entry.failed };
+  }
+
+  store(
+    repoRoot: string,
+    session: string,
+    command: string,
+    treeHash: string,
+    text: string,
+    failed: boolean,
+    cwd: string,
+  ): void {
+    const key = this.key(repoRoot, session, command, treeHash);
+    this.entries.delete(key);
+    this.entries.set(key, { text, failed, cwd });
+    this.sessionCwd.set(this.scope(repoRoot, session), cwd);
+    while (this.entries.size > MAX_ENTRIES) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  /**
+   * Record a completed bash call in the session: track its cwd, and forget cached
+   * results when the command mutated the session env they were recorded under.
+   */
+  noteSession(repoRoot: string, session: string, cwd: string, command: string): void {
+    const scope = this.scope(repoRoot, session);
+    this.sessionCwd.set(scope, cwd);
+    if (ENV_MUTATION.test(command)) {
+      for (const key of [...this.entries.keys()]) {
+        if (key.startsWith(`${scope}\0`)) this.entries.delete(key);
+      }
+    }
+  }
+}
+
+/** Process-wide: one harness process serves one run's tools, keyed by repo root regardless. */
+export const sharedTestRerunCache = new TestRerunCache();
+
 const UNTRACKED_CAP = 100;
 
 /**

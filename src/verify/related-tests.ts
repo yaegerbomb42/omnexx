@@ -5,6 +5,7 @@ import type { Baseline } from '../core/run-store.js';
 import {
   affectedCommand,
   cwdRootsChanges,
+  narrowingBlocker,
   selectAffectedTests,
   verifyModeFromEnv,
   type AffectedSelection,
@@ -19,7 +20,8 @@ const MAX_FILES = 40;
 /** Compound commands are left alone: there's no telling which part runs the tests. */
 const SHELL_OPS = /[;&|<>`$()\n]/;
 const ENV = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*`;
-const JS_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+/** Files a JS test can import: code plus the assets bundlers and runners resolve as modules. */
+const JS_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|json|css|scss|sass|less)$/;
 const PY_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 
 const VITEST = new RegExp(
@@ -58,6 +60,8 @@ export interface NarrowOptions {
   cwd?: string;
   /** 'strict' never narrows. Defaults to `OMNEXX_TRAJECTORY_VERIFY` (affected unless strict). */
   mode?: VerifyMode;
+  /** Deleted paths: a related graph built from surviving files can't see their importers. */
+  deleted?: readonly string[];
 }
 
 const NODE_TEST = new RegExp(String.raw`^(${ENV}node\s+--test)((?:\s+.*)?)$`);
@@ -98,11 +102,12 @@ function narrowWithSelection(
   const js = files.filter((f) => JS_FILE.test(f));
   const isJsRunner = VITEST.test(cmd) || JEST.test(cmd) || NODE_TEST.test(cmd);
   const isPyRunner = PYTEST.test(cmd);
+  const isGoRunner = GO_TEST.test(cmd);
+  const cwd =
+    opts.cwd ??
+    (cwdRootsChanges(process.cwd(), files) ? process.cwd() : undefined);
 
-  if (isJsRunner || isPyRunner) {
-    const cwd =
-      opts.cwd ??
-      (cwdRootsChanges(process.cwd(), files) ? process.cwd() : undefined);
+  if (isJsRunner || isPyRunner || isGoRunner) {
     if (cwd) {
       const selection = selectAffectedTests(files, { cwd });
       if (!selection.fallback) {
@@ -116,6 +121,14 @@ function narrowWithSelection(
       // Graph unavailable: fall through to the runner's own related mode.
     }
   }
+  // The runner's own related mode cannot price config, setup, fixture, or deletion
+  // changes either; an unavailable graph must not let it try.
+  const blocker = narrowingBlocker(files, {
+    ...(cwd ? { cwd } : {}),
+    ...(opts.deleted ? { deleted: opts.deleted } : {}),
+    pyActive: isPyRunner || files.some((f) => f.endsWith('.py')),
+  });
+  if (blocker) return {};
   if (files.length > MAX_FILES) return {};
   let m = VITEST.exec(cmd);
   if (m) {
@@ -299,3 +312,30 @@ export function relatedRed(r: GateResult, baseline: Baseline | undefined): boole
 /** A narrowed run that passed real tests (it found some, and none failed). */
 export const relatedGreen = (r: GateResult): boolean =>
   r.structured && !r.timedOut && r.exitCode === 0 && (r.tests?.total ?? 0) > 0;
+
+export type AffectedSettle = 'red' | 'green' | 'run-full';
+
+/**
+ * Whether a narrowed gate pass settles the round, for two-phase checks that run narrowed
+ * gates first and full gates after. Red when a narrowed gate names real failures or a
+ * full gate fails. Green only in `affected` mode, when every narrowed gate ran real
+ * tests and passed them (`relatedGreen`) and every other gate passed in full: the
+ * narrowed set is graph-complete (the import graph, with full-suite fallbacks whenever
+ * coverage can't be proven), so a green affected pass is a green suite for everything
+ * the change can reach. Anything unsettled runs the full gates.
+ */
+export function settleAffected(
+  results: readonly GateResult[],
+  related: ReadonlyMap<string, unknown>,
+  baseline: Baseline | undefined,
+  mode: 'affected' | 'strict',
+): AffectedSettle {
+  let green = mode === 'affected';
+  for (const r of results) {
+    if (related.has(r.name)) {
+      if (relatedRed(r, baseline)) return 'red';
+      if (!relatedGreen(r)) green = false;
+    } else if (!judgeGate(r, baseline).pass) return 'red';
+  }
+  return green ? 'green' : 'run-full';
+}

@@ -5,22 +5,28 @@ import { compareCodeUnits } from '../providers/cache-pinning.js';
 /**
  * Affected-test selection from the import graph: a spec runs when its transitive import
  * closure (bounded depth) reaches a changed file, when its name mirrors a changed source
- * file, or when it changed itself. Selection is computed in-process so the verify layer
- * knows the spec list, the reason, and the fallback decision before anything runs —
- * runner-native `vitest related` cannot report any of those, and it pays a graph walk
- * even when the answer is "almost everything".
+ * file, or when it changed itself. Go selection is package-granular: a package runs when
+ * it or a package it transitively imports changed. Selection is computed in-process so the
+ * verify layer knows the spec list, the reason, and the fallback decision before anything
+ * runs — runner-native `vitest related` cannot report any of those, and it pays a graph
+ * walk even when the answer is "almost everything".
  *
  * Fallbacks (run the full suite) are deliberate: config/infra changes can affect every
- * spec; an empty selection on a source change means the graph missed an edge (dynamic
- * imports, aliases); a selection covering ≥80% of the suite saves nothing. When the
- * graph itself is unavailable (no specs discovered, scan budget exceeded) the selection
- * is marked `unavailable` so callers may defer to runner-native narrowing instead.
+ * spec; fixture/data changes have readers the graph cannot see; a deleted file's importers
+ * are invisible once it is gone; an empty selection on a source change means the graph
+ * missed an edge; a selection covering ≥80% of the suite saves nothing. Specs whose
+ * closure contains a non-literal dynamic import are always selected (their dynamic target
+ * cannot be proven disjoint from the change). When the graph itself is unavailable (no
+ * specs discovered, scan budget exceeded) the selection is marked `unavailable` so
+ * callers may defer to runner-native narrowing instead.
  */
 
 export interface AffectedSelection {
   /** Repo-relative spec paths to run, code-unit sorted. Empty when `fallback`. */
   tests: string[];
-  /** Specs discovered in the selected languages. */
+  /** Go package dirs to run (`./a/b`, `.` for the root package); absent when no Go selection. */
+  goPackages?: string[];
+  /** Specs (plus Go test packages) discovered in the selected languages. */
   total: number;
   /** Why these specs (or why the full suite) — recorded on the gate result. */
   reason: string;
@@ -37,7 +43,7 @@ export interface AffectedOptions {
   /** Selection share at/above which narrowing is pointless. Default 0.8. */
   fallbackRatio?: number;
   /** Languages to select for; inferred from the changed files when omitted. */
-  languages?: readonly ('js' | 'py')[];
+  languages?: readonly ('js' | 'py' | 'go')[];
 }
 
 export type VerifyMode = 'affected' | 'strict';
@@ -74,16 +80,54 @@ const IGNORE_DIRS = new Set([
 
 /** Changes that can invalidate every spec: runner/build config, lockfiles, test setup. */
 const CONFIG_FILE =
-  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig(?:\..*)?\.json|jsconfig\.json|vitest\.config\.[^/]+|jest\.config\.[^/]+|vite\.config\.[^/]+|webpack\.config\.[^/]+|babel\.config\.[^/]+|\.babelrc[^/]*|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|conftest\.py|setupTests?\.[^/]+|vitest\.setup\.[^/]+|test[-_.]?setup\.[^/]+)$/;
+  /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig(?:\..*)?\.json|jsconfig\.json|vitest\.config\.[^/]+|jest\.config\.[^/]+|vite\.config\.[^/]+|webpack\.config\.[^/]+|babel\.config\.[^/]+|\.babelrc[^/]*|pytest\.ini|pyproject\.toml|setup\.cfg|tox\.ini|conftest\.py|setupTests?\.[^/]+|vitest\.setup\.[^/]+|test[-_.]?setup\.[^/]+|go\.mod|go\.sum)$/;
+/** Setup files loaded through config rather than imports: no graph edge names their specs. */
+const SETUP_FILE =
+  /(?:^|\/)(?:global-setup|test-setup|setup-tests?)\.[cm]?[jt]sx?$|(?:^|\/)(?:tests?|__tests__)\/[^/]*setup[^/]*\.[cm]?[jt]sx?$/;
+/** Data files tests may read from disk (not import): a related graph can't see their readers. */
+const FIXTURE_FILE = /\.(?:snap|txt|sql|ya?ml|csv|toml)$|(?:^|\/)(?:__fixtures__|fixtures|testdata)\//;
 /** Non-spec files inside test trees are shared infrastructure (helpers, fixtures, setup). */
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|spec)\//;
 
 const isJsTest = (p: string): boolean =>
   JS_TEST.test(p) || (/(?:^|\/)__tests__\//.test(p) && JS_EXT.test(p));
 const isPyTest = (p: string): boolean => PY_TEST.test(p);
+const isGoTest = (p: string): boolean => p.endsWith('_test.go');
 const isTestFile = (p: string): boolean => isJsTest(p) || isPyTest(p);
 const isSourceFile = (p: string): boolean =>
   (JS_EXT.test(p) || p.endsWith('.py')) && !isTestFile(p);
+
+/**
+ * Why narrowing `files` cannot be proven safe, or undefined when it can. Shared by the
+ * selector and the runner-native narrowing path so an unavailable graph never lets a
+ * runner's own related mode second-guess a config, fixture, or deletion change.
+ * `cwd` enables the on-disk deletion check; `deleted` names deletions explicitly.
+ */
+export function narrowingBlocker(
+  files: readonly string[],
+  opts: { cwd?: string; deleted?: readonly string[]; pyActive?: boolean } = {},
+): string | undefined {
+  const deleted = new Set(opts.deleted ?? []);
+  for (const f of files) {
+    if (CONFIG_FILE.test(f)) return `changed config/infra file ${f}`;
+    if (SETUP_FILE.test(f)) return `changed test setup file ${f}`;
+    if (TEST_DIR.test(f) && !isTestFile(f) && !isGoTest(f)) {
+      return `changed test infrastructure ${f}`;
+    }
+    if (FIXTURE_FILE.test(f)) return `changed fixture/data file ${f} (readers are not in the import graph)`;
+    // Python reads JSON from disk; JS imports it, so the graph prices JS JSON changes.
+    if (opts.pyActive && f.endsWith('.json')) {
+      return `changed data file ${f} (readers are not in the import graph)`;
+    }
+    const gone =
+      deleted.has(f) ||
+      (opts.cwd !== undefined &&
+        (isSourceFile(f) || isTestFile(f) || f.endsWith('.go')) &&
+        !existsSync(toAbs(resolve(opts.cwd), f)));
+    if (gone) return `changed file ${f} was deleted (its importers are invisible to the graph)`;
+  }
+  return undefined;
+}
 
 const toRel = (cwd: string, abs: string): string => relative(cwd, abs).split('\\').join('/');
 const toAbs = (cwd: string, p: string): string => (isAbsolute(p) ? p : resolve(cwd, p));
@@ -96,10 +140,11 @@ function isFile(abs: string): boolean {
   }
 }
 
-/** Every spec and source file under `cwd` (bounded walk), repo-relative. */
-function discoverFiles(cwd: string): { tests: string[]; sources: string[] } {
+/** Every spec, source, and Go file under `cwd` (bounded walk), repo-relative. */
+function discoverFiles(cwd: string): { tests: string[]; sources: string[]; goFiles: string[] } {
   const tests: string[] = [];
   const sources: string[] = [];
+  const goFiles: string[] = [];
   let visited = 0;
   const walk = (dir: string, depth: number): void => {
     if (depth > MAX_WALK_DEPTH || visited > MAX_WALK_ENTRIES) return;
@@ -117,13 +162,15 @@ function discoverFiles(cwd: string): { tests: string[]; sources: string[] } {
         if (!IGNORE_DIRS.has(e.name) && !e.name.startsWith('.')) walk(abs, depth + 1);
       } else if (e.isFile() && isTestFile(e.name)) {
         tests.push(toRel(cwd, abs));
+      } else if (e.isFile() && e.name.endsWith('.go')) {
+        goFiles.push(toRel(cwd, abs));
       } else if (e.isFile() && (JS_EXT.test(e.name) || e.name.endsWith('.py'))) {
         sources.push(toRel(cwd, abs));
       }
     }
   };
   walk(cwd, 0);
-  return { tests: tests.sort(compareCodeUnits), sources };
+  return { tests: tests.sort(compareCodeUnits), sources, goFiles };
 }
 
 const JS_SPECIFIER =
@@ -148,6 +195,10 @@ function resolveJs(fromDir: string, spec: string, cwd: string): string | undefin
 
 const PY_FROM = /^\s*from\s+(\.*)([\w.]*)\s+import\s+\(?([^)\n]+)/gm;
 const PY_IMPORT = /^\s*import\s+([\w.,\s]+)/gm;
+/** Literal dynamic imports name their target; non-literal ones make coverage unprovable. */
+const PY_DYNAMIC_LITERAL = /(?:import_module|__import__)\(\s*['"]([\w.]+)['"]\)/g;
+const PY_DYNAMIC = /(?:import_module|__import__)\(\s*[^'")\s]/;
+const JS_DYNAMIC = /\bimport\(\s*[^'")\s]/;
 
 function pyCandidates(roots: readonly string[], dotted: string): string[] {
   const parts = dotted.split('.').filter(Boolean);
@@ -181,8 +232,15 @@ function resolvePy(fromDir: string, cwd: string, dots: string, mod: string, name
   return [...found];
 }
 
-/** Absolute paths `abs` imports (bounded, memoized by the caller's cache). */
-function importsOf(abs: string, cwd: string, cache: Map<string, string[]>): string[] {
+interface FileScan {
+  /** Absolute paths the file imports (bounded). */
+  deps: string[];
+  /** The file loads a module by a computed name: its importers' coverage is unprovable. */
+  dynamic: boolean;
+}
+
+/** Imports and dynamic-load flag of `abs` (bounded, memoized by the caller's cache). */
+function scanFile(abs: string, cwd: string, cache: Map<string, FileScan>): FileScan {
   const hit = cache.get(abs);
   if (hit) return hit;
   let text = '';
@@ -192,8 +250,10 @@ function importsOf(abs: string, cwd: string, cache: Map<string, string[]>): stri
     text = '';
   }
   const out = new Set<string>();
+  let dynamic = false;
   const fromDir = dirname(abs);
   if (JS_EXT.test(abs)) {
+    dynamic = JS_DYNAMIC.test(text);
     for (const m of text.matchAll(JS_SPECIFIER)) {
       const spec = m[1] ?? m[2] ?? m[3];
       if (!spec) continue;
@@ -202,6 +262,7 @@ function importsOf(abs: string, cwd: string, cache: Map<string, string[]>): stri
       if (out.size >= MAX_IMPORTS_PER_FILE) break;
     }
   } else if (abs.endsWith('.py')) {
+    dynamic = PY_DYNAMIC.test(text);
     for (const m of text.matchAll(PY_FROM)) {
       for (const f of resolvePy(fromDir, cwd, m[1] ?? '', m[2] ?? '', m[3] ?? '')) out.add(f);
       if (out.size >= MAX_IMPORTS_PER_FILE) break;
@@ -216,10 +277,16 @@ function importsOf(abs: string, cwd: string, cache: Map<string, string[]>): stri
         if (out.size >= MAX_IMPORTS_PER_FILE) break;
       }
     }
+    if (out.size < MAX_IMPORTS_PER_FILE) {
+      for (const m of text.matchAll(PY_DYNAMIC_LITERAL)) {
+        for (const f of resolvePy(fromDir, cwd, '', m[1] ?? '', '')) out.add(f);
+        if (out.size >= MAX_IMPORTS_PER_FILE) break;
+      }
+    }
   }
-  const list = [...out];
-  cache.set(abs, list);
-  return list;
+  const scan: FileScan = { deps: [...out], dynamic };
+  cache.set(abs, scan);
+  return scan;
 }
 
 /** Mirror spec paths for a changed source file (same dir, __tests__, src→test mirrors). */
@@ -251,6 +318,111 @@ function mirrorCandidates(rel: string): string[] {
     }
   }
   return out;
+}
+
+const GO_BUILD_TAG = /\/\/go:build|\/\/ \+build/;
+
+/** Import paths one Go source names. */
+function goImports(text: string): string[] {
+  const out: string[] = [];
+  const block = /import\s*\(([^)]*)\)/.exec(text)?.[1];
+  if (block) for (const m of block.matchAll(/"([^"]+)"/g)) out.push(m[1] ?? '');
+  for (const m of text.matchAll(/^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm)) out.push(m[1] ?? '');
+  return out;
+}
+
+type GoOutcome =
+  | { packages: string[]; total: number; tainted: number }
+  | { fallbackReason: string; total: number; unavailable?: boolean };
+
+/**
+ * Test-bearing Go packages that can observe the changed Go files: the changed packages
+ * plus every package that transitively imports them (changed-packages-only narrowing
+ * misses reverse dependents). Build tags and `plugin` loads make coverage unprovable
+ * for the packages that reach them.
+ */
+function selectGoPackages(
+  changed: readonly string[],
+  cwd: string,
+  goFiles: readonly string[],
+  maxDepth: number,
+): GoOutcome {
+  const changedGo = changed.filter((f) => f.endsWith('.go'));
+  const testPkgs = new Set(
+    goFiles.filter(isGoTest).map((f) => dirname(f)),
+  );
+  const total = testPkgs.size;
+  let modText: string;
+  try {
+    modText = readFileSync(join(cwd, 'go.mod'), 'utf8');
+  } catch {
+    modText = '';
+  }
+  const mod = /^\s*module\s+(\S+)/m.exec(modText)?.[1];
+  if (!mod) return { fallbackReason: 'no go.mod module graph to narrow Go packages with', total };
+  if (goFiles.length > MAX_SCANNED_FILES) {
+    return { fallbackReason: 'import graph exceeded the scan budget', total, unavailable: true };
+  }
+  const pkgOf = (f: string): string => {
+    const dir = dirname(f);
+    return dir === '.' ? mod : `${mod}/${dir}`;
+  };
+  const importers = new Map<string, Set<string>>();
+  const pluginPkgs = new Set<string>();
+  for (const f of goFiles) {
+    let text = '';
+    try {
+      if (statSync(toAbs(cwd, f)).size <= MAX_FILE_BYTES) text = readFileSync(toAbs(cwd, f), 'utf8');
+    } catch {
+      text = '';
+    }
+    if (changedGo.includes(f) && GO_BUILD_TAG.test(text)) {
+      return { fallbackReason: `changed Go file ${f} is build-tagged (tag sets change the graph)`, total };
+    }
+    const from = pkgOf(f);
+    for (const imp of goImports(text)) {
+      if (imp === 'plugin') pluginPkgs.add(from);
+      if (!imp.startsWith(mod) || imp === from) continue;
+      const set = importers.get(imp) ?? new Set<string>();
+      set.add(from);
+      importers.set(imp, set);
+    }
+  }
+  const walkImporters = (seeds: ReadonlySet<string>): Set<string> => {
+    const seen = new Set(seeds);
+    let frontier = [...seeds];
+    for (let depth = 0; depth < maxDepth && frontier.length; depth++) {
+      const next: string[] = [];
+      for (const pkg of frontier) {
+        for (const up of importers.get(pkg) ?? []) {
+          if (!seen.has(up)) {
+            seen.add(up);
+            next.push(up);
+          }
+        }
+      }
+      frontier = next;
+    }
+    return seen;
+  };
+  const reached = walkImporters(new Set(changedGo.map(pkgOf)));
+  // Packages reaching a `plugin` load can observe any package at runtime: always run them.
+  const taintedPkgs = pluginPkgs.size ? walkImporters(pluginPkgs) : new Set<string>();
+  const dirs = new Set<string>();
+  let tainted = 0;
+  for (const pkg of reached) {
+    const dir = pkg === mod ? '.' : pkg.slice(mod.length + 1);
+    if (testPkgs.has(dir)) dirs.add(dir);
+  }
+  for (const pkg of taintedPkgs) {
+    const dir = pkg === mod ? '.' : pkg.slice(mod.length + 1);
+    if (testPkgs.has(dir) && !dirs.has(dir)) {
+      dirs.add(dir);
+      tainted++;
+    }
+  }
+  const packages = [...dirs].sort(compareCodeUnits).map((d) => (d === '.' ? '.' : `./${d}`));
+  return { packages, total, tainted };
 }
 
 const fallback = (
@@ -285,25 +457,37 @@ export function selectAffectedTests(
     ([
       ...(changed.some((f) => JS_EXT.test(f)) ? ['js' as const] : []),
       ...(changed.some((f) => f.endsWith('.py')) ? ['py' as const] : []),
-    ] as ('js' | 'py')[]);
+      ...(changed.some((f) => f.endsWith('.go')) ? ['go' as const] : []),
+    ] as ('js' | 'py' | 'go')[]);
   if (!languages.length) return fallback(0, 'no source changes');
 
   const found = discoverFiles(cwd);
   const discovered = found.tests.filter((t) => languages.includes(isPyTest(t) ? 'py' : 'js'));
-  const total = discovered.length;
+  const goActive = languages.includes('go');
+  const go = goActive ? selectGoPackages(changed, cwd, found.goFiles, maxDepth) : undefined;
+  const goTotal = go ? go.total : 0;
+  const total = discovered.length + goTotal;
   if (!total) return fallback(0, `no test files discovered under ${cwd}`, true);
 
-  for (const f of changed) {
-    if (CONFIG_FILE.test(f)) return fallback(total, `changed config/infra file ${f}`);
-    if (TEST_DIR.test(f) && !isTestFile(f)) {
-      return fallback(total, `changed test infrastructure ${f}`);
-    }
-  }
+  const blocker = narrowingBlocker(changed, { cwd, pyActive: languages.includes('py') });
+  if (blocker) return fallback(total, blocker);
+  if (go && 'fallbackReason' in go) return fallback(total, go.fallbackReason, go.unavailable);
 
   const discoveredAbs = new Set(discovered.map((t) => toAbs(cwd, t)));
   const changedAbs = new Set(changed.map((f) => toAbs(cwd, f)));
   const selected = new Set<string>();
   let mirrors = 0;
+  let taintedSpecs = 0;
+  let conftestSpecs = 0;
+
+  // A package __init__ change can alter every module in the package: seed them all.
+  for (const f of changed) {
+    if (f !== '__init__.py' && !f.endsWith('/__init__.py')) continue;
+    const dir = dirname(f);
+    for (const s of [...found.sources, ...discovered]) {
+      if (s.endsWith('.py') && dirname(s) === dir) changedAbs.add(toAbs(cwd, s));
+    }
+  }
 
   // Changed specs run; mirror specs run even when the graph cannot see the edge
   // (dynamic imports, fixtures loaded by name).
@@ -319,46 +503,82 @@ export function selectAffectedTests(
     }
   }
 
-  // Graph reachability, computed once in reverse: scan every candidate file's imports
-  // (each file read once), invert the edges, then walk importers outward from the
-  // changed set. A spec at reverse distance d reaches a changed file in d hops.
-  const candidates = [
-    ...discovered,
-    ...found.sources.filter((s) => languages.includes(s.endsWith('.py') ? 'py' : 'js')),
-  ];
-  if (candidates.length > MAX_SCANNED_FILES) {
-    return fallback(total, 'import graph exceeded the scan budget', true);
-  }
-  const cache = new Map<string, string[]>();
-  const importers = new Map<string, string[]>();
-  for (const rel of candidates) {
-    const abs = toAbs(cwd, rel);
-    for (const dep of importsOf(abs, cwd, cache)) {
-      const list = importers.get(dep);
-      if (list) list.push(abs);
-      else importers.set(dep, [abs]);
+  if (discovered.length) {
+    // Graph reachability, computed once in reverse: scan every candidate file's imports
+    // (each file read once), invert the edges, then walk importers outward from the
+    // changed set. A spec at reverse distance d reaches a changed file in d hops.
+    const candidates = [
+      ...discovered,
+      ...found.sources.filter((s) => languages.includes(s.endsWith('.py') ? 'py' : 'js')),
+    ];
+    if (candidates.length > MAX_SCANNED_FILES) {
+      return fallback(total, 'import graph exceeded the scan budget', true);
     }
-  }
-  const specAbs = new Map(discovered.map((t) => [toAbs(cwd, t), t]));
-  const seen = new Set<string>(changedAbs);
-  let frontier = [...changedAbs];
-  for (let depth = 0; depth < maxDepth && frontier.length; depth++) {
-    const next: string[] = [];
-    for (const file of frontier) {
-      for (const importer of importers.get(file) ?? []) {
-        if (seen.has(importer)) continue;
-        seen.add(importer);
-        next.push(importer);
-        const spec = specAbs.get(importer);
-        if (spec) selected.add(spec);
+    const cache = new Map<string, FileScan>();
+    const importers = new Map<string, string[]>();
+    const dynamicFiles: string[] = [];
+    for (const rel of candidates) {
+      const abs = toAbs(cwd, rel);
+      const scan = scanFile(abs, cwd, cache);
+      if (scan.dynamic) dynamicFiles.push(abs);
+      for (const dep of scan.deps) {
+        const list = importers.get(dep);
+        if (list) list.push(abs);
+        else importers.set(dep, [abs]);
       }
     }
-    frontier = next;
+    const specAbs = new Map(discovered.map((t) => [toAbs(cwd, t), t]));
+    const walkImporters = (seeds: Iterable<string>): Set<string> => {
+      const seen = new Set<string>(seeds);
+      let frontier = [...seen];
+      for (let depth = 0; depth < maxDepth && frontier.length; depth++) {
+        const next: string[] = [];
+        for (const file of frontier) {
+          for (const importer of importers.get(file) ?? []) {
+            if (seen.has(importer)) continue;
+            seen.add(importer);
+            next.push(importer);
+          }
+        }
+        frontier = next;
+      }
+      return seen;
+    };
+    const seen = walkImporters(changedAbs);
+    for (const abs of seen) {
+      const spec = specAbs.get(abs);
+      if (spec) selected.add(spec);
+    }
+    // Specs whose closure loads a module by computed name can observe any change: run them.
+    if (dynamicFiles.length) {
+      for (const abs of walkImporters(dynamicFiles)) {
+        const spec = specAbs.get(abs);
+        if (spec && !selected.has(spec)) {
+          selected.add(spec);
+          taintedSpecs++;
+        }
+      }
+    }
+    // A conftest in the blast radius re-fixtures its whole directory subtree: specs under
+    // it observe the change through fixtures even without an import edge to it.
+    for (const abs of seen) {
+      const rel = toRel(cwd, abs);
+      if (rel !== 'conftest.py' && !rel.endsWith('/conftest.py')) continue;
+      const dir = dirname(rel);
+      for (const t of discovered) {
+        if (isPyTest(t) && (dir === '.' || t.startsWith(`${dir}/`)) && !selected.has(t)) {
+          selected.add(t);
+          conftestSpecs++;
+        }
+      }
+    }
   }
 
   const tests = [...selected].sort(compareCodeUnits);
-  const sourceChanged = changed.some(isSourceFile);
-  if (!tests.length) {
+  const goPackages = go && 'packages' in go ? go.packages : [];
+  const selectedCount = tests.length + goPackages.length;
+  const sourceChanged = changed.some((f) => isSourceFile(f) || (f.endsWith('.go') && !isGoTest(f)));
+  if (!selectedCount) {
     return fallback(
       total,
       sourceChanged
@@ -366,17 +586,28 @@ export function selectAffectedTests(
         : 'no spec reaches the changed files',
     );
   }
-  if (tests.length >= Math.ceil(total * ratio)) {
+  if (selectedCount >= Math.ceil(total * ratio)) {
     return fallback(
       total,
-      `selection covers ${tests.length} of ${total} specs (≥${Math.round(ratio * 100)}%) — narrowing saves nothing`,
+      `selection covers ${selectedCount} of ${total} specs (≥${Math.round(ratio * 100)}%) — narrowing saves nothing`,
     );
   }
-  const mirrorNote = mirrors ? ` + ${mirrors} mirror match${mirrors === 1 ? '' : 'es'}` : '';
+  const notes = [
+    ...(mirrors ? [`${mirrors} mirror match${mirrors === 1 ? '' : 'es'}`] : []),
+    ...(taintedSpecs ? [`${taintedSpecs} dynamic-import spec${taintedSpecs === 1 ? '' : 's'}`] : []),
+    ...(conftestSpecs ? [`${conftestSpecs} conftest-subtree spec${conftestSpecs === 1 ? '' : 's'}`] : []),
+    ...(go && 'tainted' in go && go.tainted ? [`${go.tainted} plugin-loading package${go.tainted === 1 ? '' : 's'}`] : []),
+  ];
+  const parts: string[] = [];
+  if (discovered.length) {
+    parts.push(`${tests.length} of ${discovered.length} specs reach the change (import graph ≤${maxDepth} hops)`);
+  }
+  if (goActive) parts.push(`${goPackages.length} of ${goTotal} Go packages reach the change`);
   return {
     tests,
+    ...(goActive ? { goPackages } : {}),
     total,
-    reason: `${tests.length} of ${total} specs reach the change (import graph ≤${maxDepth} hops${mirrorNote})`,
+    reason: `${parts.join('; ')}${notes.length ? ` + ${notes.join(' + ')}` : ''}`,
     fallback: false,
   };
 }
@@ -390,6 +621,7 @@ const PYTEST = new RegExp(
   String.raw`^(${ENV}(?:(?:uv\s+run|poetry\s+run|pipenv\s+run)\s+)?(?:python3?\s+-m\s+)?(?:\S*/)?pytest)((?:\s+.*)?)$`,
 );
 const NODE_TEST = new RegExp(String.raw`^(${ENV}node\s+--test)((?:\s+.*)?)$`);
+const GO_TEST = new RegExp(String.raw`^(${ENV}go\s+test)((?:\s+.*)?)$`);
 
 /** Options whose value is the next token; the value is never a spec positional. */
 const VALUE_OPTS = new Set([
@@ -449,7 +681,9 @@ export function affectedCommand(
   command: string,
   selection: AffectedSelection,
 ): string | undefined {
-  if (selection.fallback || !selection.tests.length) return undefined;
+  if (selection.fallback || (!selection.tests.length && !selection.goPackages?.length)) {
+    return undefined;
+  }
   const cmd = command.trim();
   if (SHELL_OPS.test(cmd) || /\s--watch\b/.test(cmd)) return undefined;
   const js = selection.tests.filter((t) => !t.endsWith('.py'));
@@ -475,6 +709,13 @@ export function affectedCommand(
   if (m) {
     if (!js.length) return undefined;
     return [m[1] ?? '', ...cleanOpts(m[2] ?? ''), ...js.map(quote)].join(' ');
+  }
+  m = GO_TEST.exec(cmd);
+  if (m) {
+    const pkgs = selection.goPackages ?? [];
+    if (!pkgs.length) return undefined;
+    const opts = cleanOpts(m[2] ?? '').filter((t) => !t.includes('...'));
+    return [m[1] ?? '', ...opts, ...pkgs.map(quote)].join(' ');
   }
   return undefined;
 }

@@ -128,11 +128,110 @@ describe('selectAffectedTests', () => {
     expect(mirror.tests).toEqual(['tests/test_lonely.py']);
   });
 
+  it('widens a package __init__ change to the whole package', async () => {
+    const cwd = await fixture({
+      'pkg/__init__.py': 'VERSION = 1\n',
+      'pkg/sub.py': 'def sub():\n    return 1\n',
+      'pkg/other.py': 'def other():\n    return 2\n',
+      'tests/test_sub.py': 'from pkg.sub import sub\n\ndef test_sub():\n    assert sub() == 1\n',
+      'tests/test_other.py': 'from pkg.other import other\n\ndef test_other():\n    assert other() == 2\n',
+      'tests/test_f1.py': 'def test_f1():\n    assert True\n',
+      'tests/test_f2.py': 'def test_f2():\n    assert True\n',
+      'tests/test_f3.py': 'def test_f3():\n    assert True\n',
+    });
+    // Without widening, only test_other is reachable and test_sub is silently skipped:
+    // importing pkg.sub executes pkg/__init__.py.
+    const sel = selectAffectedTests(['pkg/__init__.py', 'pkg/other.py'], { cwd });
+    expect(sel.fallback).toBe(false);
+    expect(sel.tests).toEqual(['tests/test_other.py', 'tests/test_sub.py']);
+  });
+
+  it('a conftest importing the change re-fixtures its directory subtree', async () => {
+    const cwd = await fixture({
+      'pkg/core.py': 'def core():\n    return 1\n',
+      'tests/sub/conftest.py': 'from pkg.core import core\n\ndef make():\n    return core()\n',
+      'tests/sub/test_a.py': 'def test_a(make):\n    assert make == 1\n',
+      'tests/test_b.py': 'from pkg.core import core\n\ndef test_b():\n    assert core() == 1\n',
+      'tests/test_f1.py': 'def test_f1():\n    assert True\n',
+      'tests/test_f2.py': 'def test_f2():\n    assert True\n',
+      'tests/test_f3.py': 'def test_f3():\n    assert True\n',
+    });
+    const sel = selectAffectedTests(['pkg/core.py'], { cwd });
+    expect(sel.fallback).toBe(false);
+    // test_a has no import edge to core; it observes the change through the conftest fixture.
+    expect(sel.tests).toEqual(['tests/sub/test_a.py', 'tests/test_b.py']);
+    expect(sel.reason).toContain('conftest');
+  });
+
+  it('always runs specs whose closure loads a module by computed name', async () => {
+    const cwd = await fixture({
+      ...GRAPH,
+      'src/loader.ts': 'export const load = (name: string): Promise<unknown> => import(name);\n',
+      'test/loader.test.ts': "import { load } from '../src/loader.js';\nvoid load;\n",
+    });
+    const sel = selectAffectedTests(['src/other.ts'], { cwd });
+    expect(sel.fallback).toBe(false);
+    expect(sel.tests).toContain('test/loader.test.ts');
+    expect(sel.tests).toContain('test/other.test.ts');
+    expect(sel.reason).toContain('dynamic-import');
+  });
+
+  it('falls back on fixture/data changes and deletions the graph cannot price', async () => {
+    const cwd = await fixture(GRAPH);
+    const data = selectAffectedTests(['src/util.ts', 'src/data/seed.csv'], { cwd });
+    expect(data.fallback).toBe(true);
+    expect(data.reason).toContain('fixture/data');
+    const deleted = selectAffectedTests(['src/util.ts', 'src/gone.ts'], { cwd });
+    expect(deleted.fallback).toBe(true);
+    expect(deleted.reason).toContain('deleted');
+  });
+
   it('is unavailable (not merely empty) when no specs are discovered', async () => {
     const cwd = await fixture({ 'src/a.ts': 'export const a = 1;\n' });
     const sel = selectAffectedTests(['src/a.ts'], { cwd });
     expect(sel.fallback).toBe(true);
     expect(sel.unavailable).toBe(true);
+  });
+});
+
+describe('selectAffectedTests: go packages', () => {
+  const GO_GRAPH: Record<string, string> = {
+    'go.mod': 'module example.com/m\n\ngo 1.22\n',
+    'a/a.go': 'package a\n\nfunc A() int { return 1 }\n',
+    'a/a_test.go': 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {}\n',
+    'b/b.go': 'package b\n\nimport "example.com/m/a"\n\nfunc B() int { return a.A() }\n',
+    'b/b_test.go': 'package b\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n',
+    'c/c.go': 'package c\n\nfunc C() int { return 3 }\n',
+    'c/c_test.go': 'package c\n\nimport "testing"\n\nfunc TestC(t *testing.T) {}\n',
+    'd/d.go': 'package d\n\nimport "example.com/m/b"\n\nfunc D() int { return b.B() }\n',
+    'd/d_test.go': 'package d\n\nimport "testing"\n\nfunc TestD(t *testing.T) {}\n',
+    'e/e.go': 'package e\n\nfunc E() int { return 5 }\n',
+    'e/e_test.go': 'package e\n\nimport "testing"\n\nfunc TestE(t *testing.T) {}\n',
+  };
+
+  it('includes reverse dependents of a changed package, transitively', async () => {
+    const cwd = await fixture(GO_GRAPH);
+    const sel = selectAffectedTests(['a/a.go'], { cwd });
+    expect(sel.fallback).toBe(false);
+    expect(sel.goPackages).toEqual(['./a', './b', './d']);
+    expect(sel.total).toBe(5);
+    expect(affectedCommand('go test ./...', sel)).toBe('go test ./a ./b ./d');
+    expect(affectedCommand('go test -run TestX -count=1 ./...', sel)).toBe(
+      'go test -run TestX -count=1 ./a ./b ./d',
+    );
+  });
+
+  it('declines on module changes and build-tagged files', async () => {
+    const cwd = await fixture(GO_GRAPH);
+    const mod = selectAffectedTests(['go.mod', 'a/a.go'], { cwd });
+    expect(mod.fallback).toBe(true);
+    const tagged = await fixture({
+      ...GO_GRAPH,
+      'a/a.go': '//go:build linux\n\npackage a\n\nfunc A() int { return 1 }\n',
+    });
+    const sel = selectAffectedTests(['a/a.go'], { cwd: tagged });
+    expect(sel.fallback).toBe(true);
+    expect(sel.reason).toContain('build-tagged');
   });
 });
 
@@ -303,7 +402,10 @@ describe('selectAffectedTests at repo scale', () => {
     expect(sel.unavailable).toBeUndefined();
     expect(sel.fallback).toBe(false);
     expect(sel.tests).toContain('test/unit/tools/test-digest.test.ts');
-    expect(sel.tests.length).toBeLessThan(sel.total / 2);
+    // Substantial narrowing, not a scan-budget fallback. The bound sits above half
+    // because specs reaching a non-literal dynamic import (tree-sitter's `import(name)`)
+    // always run: their coverage of a change cannot be proven from the graph.
+    expect(sel.tests.length).toBeLessThan(sel.total * 0.55);
     expect(ms).toBeLessThan(5_000);
   });
 });

@@ -144,7 +144,9 @@ describe('testDigest', () => {
   });
 
   it('jest: test name, assertion, and the project frame', () => {
-    expectDigest('npx jest --ci', JEST_FAIL, 'adds two numbers', 'Expected: 5');
+    // Labelled values render structured (`expected:`/`actual:`) under the expect headline.
+    expectDigest('npx jest --ci', JEST_FAIL, 'adds two numbers', 'expected: 5');
+    expect(testDigest('npx jest --ci', JEST_FAIL, 'cmd-7')).toContain('actual: 4');
     expect(testDigest('npx jest --ci', JEST_FAIL, 'cmd-7')).toContain('src/add.test.js:11:24');
   });
 
@@ -311,5 +313,99 @@ describe('testDigest compression depth', () => {
     const garbage = `${'noise line\n'.repeat(200)}FAIL src/x.test.ts something broke\n${'more noise\n'.repeat(200)}`;
     const out = testDigest('npx vitest run', garbage, 'cmd-14') ?? trimOutput(garbage, 'cmd-14');
     expect(out).toContain('FAIL src/x.test.ts something broke');
+  });
+
+  it('keeps every differing line of a multi-key diff, not just the first', () => {
+    const output = [
+      ' FAIL  test/cart.test.ts > cart > totals',
+      'AssertionError: expected { total: 41, items: [ …(2) ] } to deeply equal { total: 42, items: [ …(2) ] }',
+      '',
+      '- Expected',
+      '+ Received',
+      '',
+      '  {',
+      '    "items": [',
+      '      {',
+      '        "id": 1,',
+      '-       "qty": 3,',
+      '+       "qty": 2,',
+      '      },',
+      '    ],',
+      '-   "total": 42,',
+      '+   "total": 41,',
+      '  }',
+      '',
+      ' ❯ test/cart.test.ts:16:24',
+      '',
+      ' Test Files  1 failed (1)',
+      '      Tests  1 failed (1)',
+    ].join('\n');
+    const out = testDigest('npx vitest run', output, 'cmd-15');
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).toContain('"qty": 3');
+    expect(out).toContain('"qty": 2');
+    expect(out).toContain('"total": 42');
+    expect(out).toContain('"total": 41');
+    expect(out).toContain('test/cart.test.ts:16:24');
+  });
+
+  it('reads jest diff headers with counts (`- Expected  - 1`)', () => {
+    const output = [
+      ' FAIL  test/cart.test.ts',
+      '  ● cart › totals',
+      '',
+      '    expect(received).toEqual(expected) // deep equality',
+      '',
+      '    - Expected  - 1',
+      '    + Received  + 1',
+      '',
+      '      Object {',
+      '    -   "total": 42,',
+      '    +   "total": 41,',
+      '      }',
+      '',
+      '      at Object.<anonymous> (test/cart.test.ts:16:24)',
+      '',
+      'Test Suites: 1 failed, 1 total',
+      'Tests:       1 failed, 1 total',
+    ].join('\n');
+    const out = testDigest('npx jest', output, 'cmd-16');
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).toContain('"total": 42');
+    expect(out).toContain('"total": 41');
+    expect(out).toContain('test/cart.test.ts:16:24');
+  });
+
+  it('keeps pytest where-provenance alongside the assertion', () => {
+    const output = [
+      '=================================== FAILURES ===================================',
+      '_________________________________ test_total __________________________________',
+      '',
+      '    def test_total():',
+      '>       assert total() == 42',
+      'E       assert 41 == 42',
+      'E        +  where 41 = total()',
+      '',
+      'tests/test_cart.py:8: AssertionError',
+      '=========================== short test summary info ============================',
+      'FAILED tests/test_cart.py::test_total - assert 41 == 42',
+      '============================== 1 failed in 0.03s ==============================',
+    ].join('\n');
+    const out = testDigest('pytest', output, 'cmd-17');
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).toContain('assert 41 == 42');
+    expect(out).toContain('where 41 = total()');
+    expect(out).toContain('tests/test_cart.py:8');
+  });
+
+  it('digests without a log id for task-check output', () => {
+    const out = testDigest('npx vitest run', DEEP_EQUAL_FAIL);
+    expect(out).toBeDefined();
+    if (!out) return;
+    expect(out).not.toContain('read_log');
+    expect(out).toContain('expected: "retries": 5,');
   });
 });

@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parseGoTest, parseJestLike, parsePytest } from '../verify/parsers/index.js';
-import { relevantLines } from '../verify/triage.js';
+import { assertionOf, relevantLines } from '../verify/triage.js';
 import { testSummary } from './output-summary.js';
 
 /**
@@ -9,8 +9,9 @@ import { testSummary } from './output-summary.js';
  * baseline, and a diff, so they cannot eat a raw runner log. `parseJestLike` and `parseGoTest`
  * read JSON reporters (`--reporter=json`, `go test -json`); `parsePytest` reads `FAILED path::test`
  * short lines. Those are used when the log is actually in that shape. The human transcripts vitest,
- * jest, go, and cargo print from a normal `bash` call are parsed here. `relevantLines` still
- * chooses the assertion text versus project frames once a failure block is isolated.
+ * jest, go, and cargo print from a normal `bash` call are parsed here. `assertionOf` extracts
+ * the expected/received values by shape (runner diffs, pytest E lines); `relevantLines` is the
+ * fallback selection for blocks with no recognizable assertion.
  */
 
 const MAX_DIGEST_CHARS = 1200;
@@ -50,6 +51,8 @@ interface DigestFailure {
   expected?: string | undefined;
   /** The actual/received value, paired with `expected`. */
   actual?: string | undefined;
+  /** Assertion provenance the runner printed (pytest `where` lines, the asserted source line). */
+  detail?: string[] | undefined;
   frame?: string | undefined;
   /** The failing source line's text, read from disk when the output didn't show it. */
   sourceLine?: string | undefined;
@@ -113,50 +116,6 @@ function messageAfterLocation(text: string, frame: string | undefined): string {
   return '';
 }
 
-/** The first `- `/`+ ` value line after a diff header, skipping context and the opposite header. */
-function diffValue(lines: readonly string[], from: number, sign: '-' | '+'): string | undefined {
-  const opposite = sign === '-' ? '+ Received' : '- Expected';
-  const otherSign = sign === '-' ? '+' : '-';
-  for (let i = from; i < Math.min(lines.length, from + 12); i++) {
-    const raw = lines[i] ?? '';
-    if (raw.startsWith(`${sign} `)) return clipText(raw.slice(2), 160);
-    const l = raw.trim();
-    // Blank lines, the opposite header/value, and space-prefixed diff context are skippable.
-    if (l === '' || l === opposite || raw.startsWith(' ') || raw.startsWith(`${otherSign} `)) {
-      continue;
-    }
-    return undefined;
-  }
-  return undefined;
-}
-
-/**
- * Expected/actual values the runner printed as separate lines: vitest/jest `- Expected` /
- * `+ Received` diff blocks, jest `Expected:` / `Received:`, cargo `left:` / `right:`.
- * These carry the failure's whole signal and are kept even when the assertion line is terse.
- */
-function expectedActual(text: string): { expected?: string; actual?: string } {
-  const lines = text.split('\n');
-  let expected: string | undefined;
-  let actual: string | undefined;
-  for (let i = 0; i < lines.length; i++) {
-    const l = (lines[i] ?? '').trim();
-    if (l === '- Expected') expected ??= diffValue(lines, i + 1, '-');
-    else if (l === '+ Received') actual ??= diffValue(lines, i + 1, '+');
-    else {
-      expected ??= /^Expected:\s*(.+)$/.exec(l)?.[1];
-      actual ??= /^(?:Received|Actual):\s*(.+)$/.exec(l)?.[1];
-    }
-    expected ??= /^left:\s*(.+)$/.exec(l)?.[1];
-    actual ??= /^right:\s*(.+)$/.exec(l)?.[1];
-    if (expected && actual) break;
-  }
-  return {
-    ...(expected ? { expected: clipText(expected, 160) } : {}),
-    ...(actual ? { actual: clipText(actual, 160) } : {}),
-  };
-}
-
 const FRAME_PARTS = /^(.*\.[a-z]+):(\d+)(?::\d+)?$/i;
 const MAX_SOURCE_BYTES = 512_000;
 
@@ -185,10 +144,43 @@ function sourceLineFor(
   }
 }
 
-/** Assertion text via `relevantLines`, expected/actual values, then the first project span. */
+/**
+ * Assertion text, expected/actual values, provenance, then the first project span.
+ * `assertionOf` pulls the values out of runner diffs (every differing line, not just the
+ * first) and pytest E lines; blocks with no recognizable assertion shape fall back to the
+ * relevant-lines selection.
+ */
 function parts(block: string, cwd?: string): Omit<DigestFailure, 'name'> {
   const text = normalizeBlock(block);
-  const frame = projectFrame(text);
+  const a = assertionOf(text);
+  const frame = a.frames[0] ?? projectFrame(text);
+  const sourceLine = sourceLineFor(frame, text, cwd);
+  if (a.headline || a.expected !== undefined || a.received !== undefined) {
+    const assertion = clipText(a.headline ?? messageAfterLocation(text, frame), 300) || 'failed';
+    // The assertion often already states both values ("expected 4 to be 5"); repeat them
+    // only when it doesn't.
+    const stated =
+      a.expected !== undefined &&
+      a.received !== undefined &&
+      assertion.includes(a.expected) &&
+      assertion.includes(a.received);
+    const detail = a.detail
+      .filter((d) => d !== sourceLine)
+      .slice(0, 2)
+      .map((d) => clipText(d, 160));
+    return {
+      assertion,
+      ...(stated
+        ? {}
+        : {
+            ...(a.expected !== undefined ? { expected: a.expected } : {}),
+            ...(a.received !== undefined ? { actual: a.received } : {}),
+          }),
+      ...(detail.length ? { detail } : {}),
+      ...(frame ? { frame } : {}),
+      ...(sourceLine ? { sourceLine } : {}),
+    };
+  }
   const kept = relevantLines(
     text
       .split('\n')
@@ -198,18 +190,8 @@ function parts(block: string, cwd?: string): Omit<DigestFailure, 'name'> {
   const interesting = kept.filter((l) => ASSERT_LINE.test(l));
   const chosen = (interesting.length > 0 ? interesting : kept).slice(0, 4).join('\n');
   const assertion = clipText(chosen || messageAfterLocation(text, frame)) || 'failed';
-  const pair = expectedActual(text);
-  // The assertion often already states both values ("expected 4 to be 5"); repeat them
-  // only when it doesn't.
-  const stated =
-    pair.expected !== undefined &&
-    pair.actual !== undefined &&
-    assertion.includes(pair.expected) &&
-    assertion.includes(pair.actual);
-  const sourceLine = sourceLineFor(frame, text, cwd);
   return {
     assertion,
-    ...(stated ? {} : pair),
     ...(frame ? { frame } : {}),
     ...(sourceLine ? { sourceLine } : {}),
   };
@@ -408,8 +390,9 @@ function formatFailure(f: DedupedFailure): string {
   return [
     `- ${f.name}${countTag}`,
     `  ${assertion}`,
-    ...(f.expected ? [`  expected: ${f.expected}`] : []),
-    ...(f.actual ? [`  actual: ${f.actual}`] : []),
+    ...(f.expected ? [`  expected: ${f.expected.replace(/\n/g, '\n    ')}`] : []),
+    ...(f.actual ? [`  actual: ${f.actual.replace(/\n/g, '\n    ')}`] : []),
+    ...(f.detail ?? []).map((d) => `  ${d}`),
     ...(f.frame ? [`  ${f.frame}`] : []),
     ...(f.sourceLine ? [`    ${f.sourceLine}`] : []),
   ].join('\n');
@@ -422,10 +405,10 @@ function joinDigest(header: string, kept: readonly string[], omitted: number): s
 
 function renderDigest(
   summary: string,
-  logId: string,
+  logId: string | undefined,
   rawFailures: readonly DigestFailure[],
 ): string {
-  const header = `tests: ${summary}\nread_log id="${logId}"`;
+  const header = logId ? `tests: ${summary}\nread_log id="${logId}"` : `tests: ${summary}`;
   const failures = deduplicateFailures(rawFailures);
   const blocks = failures.map(formatFailure);
   const kept: string[] = [];
@@ -445,19 +428,21 @@ function renderDigest(
   const text = joinDigest(header, kept, blocks.length - kept.length);
   if (text.length <= MAX_DIGEST_CHARS) return text;
   const cut = text.slice(0, MAX_DIGEST_CHARS - 1);
-  return cut.includes(`read_log id="${logId}"`) ? `${cut}…` : `${header}\n…`;
+  return !logId || cut.includes(`read_log id="${logId}"`) ? `${cut}…` : `${header}\n…`;
 }
 
 /**
- * Failing-test digest (≤ 1200 chars) plus the read_log id, or undefined when `command` is not a
- * single test run or the output has no recognizable failure. Callers then use `trimOutput`.
- * Each failure keeps its name, assertion, expected/actual values, first project span, and
- * (with `cwd`, when the output didn't already show it) the failing source line's text.
+ * Failing-test digest (≤ 1200 chars) or undefined when `command` is not a single test run
+ * or the output has no recognizable failure. Callers then use `trimOutput`. Each failure
+ * keeps its name, assertion, expected/actual values, provenance detail, first project span,
+ * and (with `cwd`, when the output didn't already show it) the failing source line's text.
+ * With `logId` the header points at the full log; without one (task-check output, which
+ * has no read_log id) the digest stands alone.
  */
 export function testDigest(
   command: string,
   output: string,
-  logId: string,
+  logId?: string,
   opts: { cwd?: string } = {},
 ): string | undefined {
   const kind = testCommandKind(command);

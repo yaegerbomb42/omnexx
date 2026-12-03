@@ -3,9 +3,17 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { gateSchema, type GateConfig } from '../../../src/config/schema.js';
 import type { ExecResult, Executor } from '../../../src/core/exec.js';
-import { TestRerunGuard, workingTreeHash } from '../../../src/guard/test-rerun.js';
+import { git } from '../../../src/git/git.js';
+import {
+  RERUN_MARKER,
+  TestRerunCache,
+  TestRerunGuard,
+  workingTreeHash,
+} from '../../../src/guard/test-rerun.js';
+import { bashTool } from '../../../src/tools/bash.js';
 import { runGate, type GateResult, type GateRunContext } from '../../../src/verify/gates.js';
 import { tempDir, tempRepo } from '../../support/tmp.js';
+import { toolContext } from '../../support/tool-context.js';
 
 const failingResult = (over: Partial<GateResult> = {}): GateResult => ({
   name: 'test',
@@ -160,5 +168,104 @@ describe('workingTreeHash', () => {
   it('is undefined outside a git worktree', async () => {
     const dir = await tempDir('omnexx-nogit-');
     expect(await workingTreeHash(dir)).toBeUndefined();
+  });
+});
+
+describe('TestRerunCache (bash tool)', () => {
+  it('hits only on the same repo, session, command, and tree', () => {
+    const cache = new TestRerunCache();
+    cache.store('/repo', 'main', 'npm test', 'tree1', 'result', true, '/repo');
+    expect(cache.lookup('/repo', 'main', 'npm test', 'tree1')).toEqual({
+      text: 'result',
+      failed: true,
+    });
+    expect(cache.lookup('/repo', 'main', 'npm test', 'tree2')).toBeUndefined();
+    expect(cache.lookup('/repo', 'test', 'npm test', 'tree1')).toBeUndefined();
+    expect(cache.lookup('/repo', 'main', 'npm run build', 'tree1')).toBeUndefined();
+    expect(cache.lookup('/other', 'main', 'npm test', 'tree1')).toBeUndefined();
+  });
+
+  it('misses after the session moves cwd or mutates env', () => {
+    const cache = new TestRerunCache();
+    cache.store('/repo', 'main', 'npm test', 'tree1', 'result', true, '/repo');
+    cache.noteSession('/repo', 'main', '/repo/sub', 'cd sub');
+    expect(cache.lookup('/repo', 'main', 'npm test', 'tree1')).toBeUndefined();
+    cache.noteSession('/repo', 'main', '/repo', 'cd ..');
+    expect(cache.lookup('/repo', 'main', 'npm test', 'tree1')).toBeDefined();
+    cache.noteSession('/repo', 'main', '/repo', 'export CI=1');
+    expect(cache.lookup('/repo', 'main', 'npm test', 'tree1')).toBeUndefined();
+  });
+
+  it('stays bounded, evicting the oldest entries', () => {
+    const cache = new TestRerunCache();
+    for (let i = 0; i < 70; i++) cache.store('/repo', 'main', `cmd ${i}`, 't', 'x', false, '/repo');
+    expect(cache.lookup('/repo', 'main', 'cmd 0', 't')).toBeUndefined();
+    expect(cache.lookup('/repo', 'main', 'cmd 69', 't')).toBeDefined();
+  });
+});
+
+const FAILING_VITEST = `
+ FAIL  src/add.test.ts > adds two numbers
+AssertionError: expected 4 to be 5
+ ❯ src/add.test.ts:7:28
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+`;
+
+async function committedRepo(): Promise<string> {
+  const root = await tempRepo();
+  await writeFile(join(root, 'a.ts'), 'export const a = 1;\n');
+  await git(root, ['add', '-A']);
+  await git(root, ['commit', '-q', '-m', 'init']);
+  return root;
+}
+
+describe('bash test re-run guard', () => {
+  it('replays an identical test run on an unchanged tree, re-runs after an edit', async () => {
+    const root = await committedRepo();
+    let executions = 0;
+    const exec: Executor = async () => {
+      executions++;
+      return { exitCode: 1, output: FAILING_VITEST, durationMs: 5, timedOut: false, cwd: root };
+    };
+    const ctx = await toolContext(root, { exec });
+
+    const first = await bashTool.run({ command: 'npx vitest run' }, ctx);
+    expect(first.isError).toBe(true);
+    expect(first.content).toContain('adds two numbers');
+    expect(executions).toBe(1);
+
+    const second = await bashTool.run({ command: 'npx vitest run' }, ctx);
+    expect(executions).toBe(1);
+    expect(second.isError).toBe(true);
+    expect(second.content).toContain(RERUN_MARKER);
+    expect(second.content).toContain('adds two numbers');
+
+    await writeFile(join(root, 'a.ts'), 'export const a = 2;\n');
+    const third = await bashTool.run({ command: 'npx vitest run' }, ctx);
+    expect(executions).toBe(2);
+    expect(third.content).not.toContain(RERUN_MARKER);
+  });
+
+  it('never replays a timed-out run or a non-test command', async () => {
+    const root = await committedRepo();
+    let executions = 0;
+    const exec: Executor = async (command) => {
+      executions++;
+      return command.includes('vitest')
+        ? { exitCode: 1, output: FAILING_VITEST, durationMs: 5, timedOut: true, cwd: root }
+        : { exitCode: 0, output: 'built', durationMs: 5, timedOut: false, cwd: root };
+    };
+    const ctx = await toolContext(root, { exec });
+
+    await bashTool.run({ command: 'npx vitest run' }, ctx);
+    await bashTool.run({ command: 'npx vitest run' }, ctx);
+    expect(executions).toBe(2);
+
+    await bashTool.run({ command: 'npm run build' }, ctx);
+    const again = await bashTool.run({ command: 'npm run build' }, ctx);
+    expect(executions).toBe(4);
+    expect(again.content).not.toContain(RERUN_MARKER);
   });
 });
