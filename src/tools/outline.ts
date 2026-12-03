@@ -125,13 +125,98 @@ export function extractSymbols(text: string): Symbol[] {
 
 export function renderOutline(symbols: readonly Symbol[], totalLines: number): string {
   if (!symbols.length) return `(no symbols found; ${totalLines} lines)`;
-  return [
-    `${totalLines} lines`,
-    ...symbols.map((s) => {
-      const range = s.endLine && s.endLine > s.line ? ` (lines ${s.line}-${s.endLine})` : '';
-      return `${String(s.line).padStart(5)}  ${s.kind} ${s.name}${range}`;
-    }),
-  ].join('\n');
+  return [`${totalLines} lines`, ...symbols.map(symbolLine)].join('\n');
+}
+
+function symbolLine(s: Symbol): string {
+  const range = s.endLine && s.endLine > s.line ? ` (lines ${s.line}-${s.endLine})` : '';
+  return `${String(s.line).padStart(5)}  ${s.kind} ${s.name}${range}`;
+}
+
+/** Total chars one `paths` outline result may return, headers and separators included. */
+export const MAX_PATHS_CHARS = 12_000;
+
+interface OutlineSection {
+  path: string;
+  totalLines: number;
+  symbols: Symbol[];
+  error?: string;
+}
+
+function sectionHead(s: OutlineSection): string {
+  return `== ${s.path} ==`;
+}
+
+function renderSectionFull(s: OutlineSection): string {
+  if (s.error !== undefined) return `${sectionHead(s)}\n${s.error}`;
+  return `${sectionHead(s)}\n${renderOutline(s.symbols, s.totalLines)}`;
+}
+
+/**
+ * One paths-mode section within `maxChars`: header and line count always shown, symbol lines
+ * packed until the budget runs out, the remainder counted with its one-call recovery. Error
+ * sections are short and kept whole. A section that fits renders exactly as `renderSectionFull`.
+ */
+function renderSectionWithin(s: OutlineSection, maxChars: number): string {
+  const full = renderSectionFull(s);
+  if (full.length <= maxChars || s.error !== undefined || !s.symbols.length) return full;
+  const lines = [`${s.totalLines} lines`];
+  let used = sectionHead(s).length + 1 + (lines[0]?.length ?? 0);
+  let shown = 0;
+  for (const sym of s.symbols) {
+    const line = symbolLine(sym);
+    const omittedAfter = s.symbols.length - shown - 1;
+    const note =
+      omittedAfter > 0
+        ? `\n… +${String(omittedAfter)} more symbols (outline ${s.path} directly for the full list)`
+        : '';
+    if (used + 1 + line.length + note.length > maxChars) break;
+    lines.push(line);
+    used += 1 + line.length;
+    shown++;
+  }
+  const omitted = s.symbols.length - shown;
+  if (omitted > 0)
+    lines.push(`… +${String(omitted)} more symbols (outline ${s.path} directly for the full list)`);
+  return `${sectionHead(s)}\n${lines.join('\n')}`;
+}
+
+/**
+ * Fair per-section caps under one total budget (water-filling): every section gets an equal
+ * cap, sections shorter than the cap hand their surplus to longer ones, and leftover chars go
+ * to still-truncated sections in request order — never first-file-takes-all.
+ */
+function allocateSections(fullLengths: readonly number[], budget: number): number[] {
+  const separators = 2 * Math.max(0, fullLengths.length - 1);
+  const room = Math.max(0, budget - separators);
+  const total = fullLengths.reduce((a, b) => a + b, 0);
+  if (total <= room) return [...fullLengths];
+  let lo = 0;
+  let hi = Math.max(...fullLengths);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const used = fullLengths.reduce((a, len) => a + Math.min(len, mid), 0);
+    if (used <= room) lo = mid;
+    else hi = mid - 1;
+  }
+  const caps = fullLengths.map((len) => Math.min(len, lo));
+  let leftover = room - caps.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < caps.length && leftover > 0; i++) {
+    const grow = Math.min(leftover, (fullLengths[i] ?? 0) - (caps[i] ?? 0));
+    caps[i] = (caps[i] ?? 0) + grow;
+    leftover -= grow;
+  }
+  return caps;
+}
+
+/** Join paths-mode sections under MAX_PATHS_CHARS; under budget the join is today's verbatim. */
+export function renderPathsSections(sections: readonly OutlineSection[]): string {
+  const fulls = sections.map(renderSectionFull);
+  const caps = allocateSections(
+    fulls.map((f) => f.length),
+    MAX_PATHS_CHARS,
+  );
+  return sections.map((s, i) => renderSectionWithin(s, caps[i] ?? 0)).join('\n\n');
 }
 
 /** Files one outline call may take through `paths`. */
@@ -150,13 +235,13 @@ const schema = z.strictObject({
   path: z
     .string()
     .optional()
-    .describe('File or directory; a directory returns its codebase-map slice'),
+    .describe('File or directory (directory = codebase-map slice)'),
   paths: z
     .array(z.string())
     .min(1)
     .max(MAX_OUTLINE_FILES)
     .optional()
-    .describe(`Several files in one call (up to ${MAX_OUTLINE_FILES})`),
+    .describe(`Several files (max ${MAX_OUTLINE_FILES})`),
 });
 
 interface SliceEntry {
@@ -298,13 +383,19 @@ async function outlineDirectory(
   return ok(renderDirSlice(dirRel, disk.entries, disk.truncated));
 }
 
-async function outlineOne(path: string, ctx: ToolContext): Promise<ToolOutput> {
+async function outlineData(path: string, ctx: ToolContext): Promise<OutlineSection> {
   try {
     const text = await readFile(ctx.jail.resolve(path, 'read'), 'utf8');
-    return ok(renderOutline(extractSymbols(text), text.split('\n').length));
+    return { path, totalLines: text.split('\n').length, symbols: extractSymbols(text) };
   } catch (err) {
-    return fail(await openError(ctx, path, err, '', 'outline'));
+    const error = await openError(ctx, path, err, '', 'outline');
+    return { path, totalLines: 0, symbols: [], error };
   }
+}
+
+async function outlineOne(path: string, ctx: ToolContext): Promise<ToolOutput> {
+  const s = await outlineData(path, ctx);
+  return s.error !== undefined ? fail(s.error) : ok(renderOutline(s.symbols, s.totalLines));
 }
 
 /** A directory path is the map slice; a file path is today's symbol outline. `paths` stays files. */
@@ -329,7 +420,7 @@ async function outlineTarget(path: string, ctx: ToolContext): Promise<ToolOutput
 export const outlineTool: Tool<typeof schema> = {
   name: 'outline',
   description:
-    "A file's symbols with line numbers, or a directory's codebase-map slice. Use before reading large files.",
+    "File symbols with line numbers, or a directory's codebase-map slice. Use before large reads.",
   schema,
   readOnly: true,
   concurrent: true,
@@ -340,8 +431,8 @@ export const outlineTool: Tool<typeof schema> = {
       if (input.path === undefined) return fail('outline needs path, or paths: [...]');
       return outlineTarget(input.path, ctx);
     }
-    const outs = await Promise.all(input.paths.map((p) => outlineOne(p, ctx)));
-    const content = input.paths.map((p, i) => `== ${p} ==\n${outs[i]?.content ?? ''}`).join('\n\n');
-    return outs.every((o) => o.isError) ? fail(content) : ok(content);
+    const sections = await Promise.all(input.paths.map((p) => outlineData(p, ctx)));
+    const content = renderPathsSections(sections);
+    return sections.every((s) => s.error !== undefined) ? fail(content) : ok(content);
   },
 };

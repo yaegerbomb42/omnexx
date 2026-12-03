@@ -9,7 +9,7 @@ import { checkCommand } from '../security/command-policy.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
-import { fail, ok, type Tool } from './types.js';
+import { fail, ok, type Tool, type ToolOutput } from './types.js';
 
 export const HEAD_LINES = 12;
 export const TAIL_LINES = 20;
@@ -325,12 +325,90 @@ const readLogSchema = z.strictObject({
     .describe('Log id from a bash result'),
   start: z.number().int().positive().optional(),
   end: z.number().int().positive().optional(),
+  match: z.string().min(1).optional().describe('Regex; matching lines only'),
+  context: z
+    .number()
+    .int()
+    .min(0)
+    .max(10)
+    .optional()
+    .describe('Context lines per match (2)'),
 });
+
+/** Matches one read_log call shows; the rest are counted, recoverable by narrowing. */
+export const MAX_LOG_MATCHES = 50;
+/** Total chars one read_log match result may return, header included. */
+export const MAX_LOG_MATCH_CHARS = 12_000;
+
+function renderLogMatches(
+  lines: readonly string[],
+  id: string,
+  pattern: string,
+  from: number,
+  to: number,
+  context: number,
+): ToolOutput {
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern);
+  } catch (err) {
+    return fail(`invalid match regex: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const hits: number[] = [];
+  for (let i = from; i <= to; i++) if (re.test(lines[i - 1] ?? '')) hits.push(i);
+  if (!hits.length) return ok(`no matches for /${pattern}/ in log ${id} (${lines.length} lines)`);
+  const shown = hits.slice(0, MAX_LOG_MATCHES);
+  const groups: [number, number][] = [];
+  for (const h of shown) {
+    const lo = Math.max(from, h - context);
+    const hi = Math.min(to, h + context);
+    const last = groups[groups.length - 1];
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else groups.push([lo, hi]);
+  }
+  const hitSet = new Set(shown);
+  const header = `${hits.length} match${hits.length === 1 ? '' : 'es'} for /${pattern}/ in log ${id}${
+    shown.length < hits.length ? ` (showing first ${shown.length})` : ''
+  }`;
+  const parts: string[] = [header];
+  let used = header.length;
+  let rendered = 0;
+  let capped = false;
+  for (const [lo, hi] of groups) {
+    if (rendered > 0) {
+      if (used + 2 > MAX_LOG_MATCH_CHARS) {
+        capped = true;
+        break;
+      }
+      parts.push('…');
+      used += 2;
+    }
+    for (let i = lo; i <= hi; i++) {
+      const mark = hitSet.has(i) ? '>' : ' ';
+      const row = `${String(i).padStart(6)}${mark} ${clipLine(lines[i - 1] ?? '')}`;
+      if (used + 1 + row.length > MAX_LOG_MATCH_CHARS) {
+        capped = true;
+        break;
+      }
+      parts.push(row);
+      used += 1 + row.length;
+      if (hitSet.has(i)) rendered++;
+    }
+    if (capped) break;
+  }
+  const omitted = hits.length - rendered;
+  if (omitted > 0)
+    parts.push(
+      `(${omitted} more match${omitted === 1 ? '' : 'es'}; narrow the pattern or page with start/end)`,
+    );
+  else if (capped) parts.push('(more context lines omitted; page with start/end for the rest)');
+  return ok(parts.join('\n'));
+}
 
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
   description:
-    'Page through the full output of an earlier command or gate run, 400 lines at a time.',
+    'Page a command/gate log (400 lines); match returns only matching lines.',
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,
@@ -346,6 +424,15 @@ export const readLogTool: Tool<typeof readLogSchema> = {
     if (start > lines.length) return fail(`log ${input.id} has only ${lines.length} lines`);
     if (input.end !== undefined && input.end < start)
       return fail(`start (${start}) cannot be greater than end (${input.end})`);
+    if (input.match !== undefined)
+      return renderLogMatches(
+        lines,
+        input.id,
+        input.match,
+        start,
+        Math.min(input.end ?? lines.length, lines.length),
+        input.context ?? 2,
+      );
     const end = Math.min(input.end ?? start + 399, start + 399, lines.length);
     return ok(
       `${lines
