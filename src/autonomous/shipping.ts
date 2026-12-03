@@ -352,10 +352,9 @@ export class ShippingController {
 
     if (tier === 1) {
       // Fast-forward-only push of the worktree HEAD onto the autonomous branch.
-      // A non-FF target is rejected by the server, never forced: fall back to a PR.
-      // The destination must be fully qualified (refs/heads/...): the source
-      // here is a raw commit SHA, and git refuses an unqualified destination
-      // for a SHA source ("not a full refname").
+      // The daemon already fetched the target tip, rebased onto it, and
+      // re-verified before calling ship(); rebasing again here would push
+      // code that never passed verification, so the shipper only pushes.
       const head = (await git(task.worktreePath, ['rev-parse', 'HEAD'])).stdout.trim();
       const push = await git(
         task.worktreePath,

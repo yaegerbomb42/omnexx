@@ -1,12 +1,27 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { keyFile } from '../../../src/auth/keys.js';
-import { VERSION } from '../../../src/cli/program.js';
+import { PassThrough, Readable } from 'node:stream';
+import type { CliIO } from '../../../src/cli/io.js';
+import {
+  createProgram,
+  INTERNAL_COMMANDS,
+  PUBLIC_COMMANDS,
+  VERSION,
+} from '../../../src/cli/program.js';
 import { resolvePaths } from '../../../src/core/paths.js';
 import { cli } from '../../support/cli.js';
 import { secretCorpus } from '../../support/secrets.js';
 import { isolatedEnv, tempDir } from '../../support/tmp.js';
+
+const ioFor = (env: NodeJS.ProcessEnv, cwd: string): CliIO => ({
+  stdout: new PassThrough(),
+  stderr: new PassThrough(),
+  stdin: Readable.from([]),
+  env,
+  cwd,
+  isTTY: false,
+});
 
 describe('omnexx program', () => {
   it('--version and --help', async () => {
@@ -17,7 +32,7 @@ describe('omnexx program', () => {
     expect(v.stdout.trim()).toBe(VERSION);
     const h = await cli(['--help'], { cwd, env });
     expect(h.code).toBe(0);
-    for (const cmd of ['init', 'doctor', 'auth']) expect(h.stdout).toContain(cmd);
+    for (const cmd of ['run', 'daemon', 'providers']) expect(h.stdout).toContain(cmd);
   });
 
   it('unknown commands exit 1', async () => {
@@ -25,45 +40,71 @@ describe('omnexx program', () => {
     expect(r.code).toBe(1);
   });
 
-  it('--help shows eight commands by default; --experimental shows the rest', async () => {
+  it('the surface is exactly omnexx, run, daemon and providers', async () => {
     const env = await isolatedEnv();
     const cwd = await tempDir();
     const h = await cli(['--help'], { cwd, env });
     expect(h.code).toBe(0);
-    const shown = h.stdout.split('\n').filter((l) => /^ {2}[a-z]/.test(l));
-    expect(shown).toHaveLength(8);
-    for (const cmd of ['init', 'run', 'watch', 'status', 'logs', 'plan', 'doctor', 'auth']) {
-      expect(h.stdout).toContain(cmd);
+    const commands = h.stdout.split('Commands:')[1]?.split('\n\n')[0] ?? '';
+    const listed = commands
+      .split('\n')
+      .filter((l) => /^ {2}[a-z]/.test(l))
+      .map((l) => l.trim().split(/[\s|[]/)[0]);
+    expect(listed.filter((c) => c !== 'help').sort()).toEqual(['daemon', 'providers', 'run']);
+    const program = createProgram({ ...ioFor(env, cwd) }, () => undefined);
+    const visible = program.commands.filter(
+      (c) => !(c as unknown as { _hidden?: boolean })._hidden,
+    );
+    expect(visible.map((c) => c.name()).sort()).toEqual([...PUBLIC_COMMANDS].sort());
+    // Hidden plumbing is pinned: adding to it must be a deliberate change to INTERNAL_COMMANDS.
+    const hidden = program.commands.filter((c) => (c as unknown as { _hidden?: boolean })._hidden);
+    expect(hidden.map((c) => c.name()).sort()).toEqual([...INTERNAL_COMMANDS].sort());
+    for (const gone of [
+      'agent-cards',
+      'skills-market',
+      'connect',
+      'migrate',
+      'system1',
+      'facts',
+      'ps',
+      'runs',
+      'checkpoints',
+      'report',
+      'service',
+      'kernel',
+      'usage',
+      'queue',
+      'review',
+      'chats',
+    ]) {
+      expect((await cli([gone], { cwd, env })).code, gone).toBe(1);
     }
-    for (const cmd of ['pause', 'resume', 'stop', 'runs', 'connect', 'models', 'providers']) {
-      expect(h.stdout).not.toMatch(new RegExp(`^  ${cmd}[ |\\[]`, 'm'));
-    }
-    const exp = await cli(['--experimental', '--help'], { cwd, env });
-    expect(exp.stdout.split('\n').filter((l) => /^ {2}[a-z]/.test(l)).length).toBeGreaterThan(8);
-    for (const cmd of ['pause', 'connect', 'models', 'providers']) {
-      expect(exp.stdout).toContain(cmd);
-    }
-    // The env var and the config key open the same gate.
-    const envExp = await cli(['--help'], { cwd, env: { ...env, OMNEXX_EXPERIMENTAL: '1' } });
-    expect(envExp.stdout).toContain('pause');
-    await mkdir(String(env.OMNEXX_CONFIG_HOME), { recursive: true });
-    await writeFile(join(String(env.OMNEXX_CONFIG_HOME), 'config.toml'), 'experimental = true\n');
-    const fileExp = await cli(['--help'], { cwd, env });
-    expect(fileExp.stdout).toContain('pause');
+    // --experimental and --no-system-one are gone.
+    expect((await cli(['--experimental'], { cwd, env })).code).toBe(1);
+    expect((await cli(['--no-system-one'], { cwd, env })).code).toBe(1);
   });
 
-  it('run --help hides the mode and preset options unless experimental', async () => {
+  it('daemon lists its six controls plus queue and review', async () => {
+    const env = await isolatedEnv();
+    const h = await cli(['daemon', '--help'], { cwd: await tempDir(), env });
+    for (const sub of ['start', 'status', 'pause', 'resume', 'stop', 'logs', 'queue', 'review'])
+      expect(h.stdout).toMatch(new RegExp(`^  ${sub}\\b`, 'm'));
+  });
+
+  it('run --help shows the trajectory toggles and hides presets', async () => {
     const env = await isolatedEnv();
     const cwd = await tempDir();
     const h = await cli(['run', '--help'], { cwd, env });
     expect(h.code).toBe(0);
-    for (const opt of ['--mode', '--plan ', '--kind', '--sandbox', '--for ']) {
+    for (const opt of ['--mode <mode>', '--priority', '--context', '--verify', '--micro-model'])
+      expect(h.stdout).toContain(opt);
+    expect(h.stdout).toContain('--trajectory-autonomy');
+    for (const opt of ['--domain', '--plan ', '--kind', '--sandbox', '--for ', '--trajectory-mode'])
       expect(h.stdout).not.toContain(opt);
-    }
     for (const opt of ['--goal-file', '--budget', '--detach']) expect(h.stdout).toContain(opt);
-    const exp = await cli(['--experimental', 'run', '--help'], { cwd, env });
-    for (const opt of ['--mode', '--plan ', '--kind', '--sandbox'])
-      expect(exp.stdout).toContain(opt);
+    const bad = await cli(['run', 'x', '--mode', 'turbo'], { cwd, env });
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toMatch(/auto, planner, micro/);
   });
 
   it('auth set stores a 0600 file without echoing; clear removes it', async () => {

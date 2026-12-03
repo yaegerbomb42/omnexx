@@ -516,6 +516,57 @@ function summarizeInput(input: unknown): string {
 }
 
 /**
+ * After partial compaction or rolling condensation, retain read-dedup entries for files
+ * whose full `read` tool_result still survives intact inside `messages`. Only evict entries
+ * whose earlier output was cleared/summarized out of context.
+ */
+function pruneReadCacheToSurviving(
+  reads: Map<string, string> | undefined,
+  messages: readonly Message[],
+): void {
+  if (!reads || reads.size === 0) return;
+  const intactIds = new Set<string>();
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (
+        b.type === 'tool_result' &&
+        !b.isError &&
+        !b.content.startsWith('[superseded by omnexx:') &&
+        !b.content.startsWith('[cleared')
+      ) {
+        intactIds.add(b.toolUseId);
+      }
+    }
+  }
+  const survivingPaths = new Set<string>();
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (b.type === 'tool_use' && b.name === 'read' && intactIds.has(b.id)) {
+        const inp = b.input as { path?: unknown; files?: readonly { path?: unknown }[] };
+        if (typeof inp?.path === 'string') survivingPaths.add(inp.path);
+        if (Array.isArray(inp?.files)) {
+          for (const f of inp.files) {
+            if (typeof f?.path === 'string') survivingPaths.add(f.path);
+          }
+        }
+      }
+    }
+  }
+  for (const key of [...reads.keys()]) {
+    if (!key.startsWith('cov:')) {
+      reads.delete(key);
+      continue;
+    }
+    const rest = key.slice(4);
+    const pathPart = rest.endsWith(':a') ? rest.slice(0, -2) : rest;
+    const stillPresent = [...survivingPaths].some(
+      (p) => pathPart === p || pathPart.endsWith(`/${p}`) || p.endsWith(`/${pathPart}`),
+    );
+    if (!stillPresent) reads.delete(key);
+  }
+}
+
+/**
  * The agent loop for one cycle: turn → tools → turn … until the model stops calling tools, a
  * cap would be crossed (checked before every call), or a control request arrives. Pause blocks
  * here at a turn boundary; no tokens are spent while paused or while a command runs.
@@ -586,11 +637,25 @@ export async function runAgentLoop(
   let turnDirective = '';
   for (;;) {
     // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
-    if (deps.refreshTools) {
-      const { tools: freshTools, specs: freshSpecs } = deps.refreshTools();
-      byName = buildToolMap(freshTools, warnDup);
+    // Route non-kernel refreshTools through ToolEpoch so Slot 0 stays prefix-cached until a fold.
+    if (deps.refreshTools && !deps.kernel) {
+      const { tools: freshTools } = deps.refreshTools();
+      const ep = toolEpoch.plan({
+        mounted: freshTools,
+        fold: pendingFold,
+        suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
+        foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
+        expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
+      });
+      pendingFold = false;
+      byName = ep.byName;
       kernelPool = [...freshTools];
-      liveCtx = { ...liveCtx, tools: freshSpecs };
+      liveCtx = { ...liveCtx, tools: ep.specs };
+      const extraDirective = capabilityDirective(ep.extra);
+      if (extraDirective) turnDirective = extraDirective;
+    } else if (deps.refreshTools) {
+      const { tools: freshTools } = deps.refreshTools();
+      kernelPool = [...freshTools];
     }
     turnMaxTokens = deps.maxTokens;
     let currentTier: 1 | 2 | 3 = 2;
@@ -601,6 +666,7 @@ export async function runAgentLoop(
         allTools: kernelPool,
         defaultMaxTokens: deps.maxTokens,
         messages,
+        ...(previousPromptTokens > 0 ? { promptTokens: previousPromptTokens } : {}),
         ...(deps.kernelSkills ? { skills: deps.kernelSkills } : {}),
         turn: turns + 1,
       });
@@ -608,7 +674,7 @@ export async function runAgentLoop(
       turnMaxTokens = plan.maxTokens;
       if (plan.compactedMessages) {
         messages = plan.compactedMessages;
-        deps.toolCtx.reads?.clear();
+        pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
         pendingFold = true;
         deps.events.emit('kernel.gc', {
           turn: turns,
@@ -691,8 +757,8 @@ export async function runAgentLoop(
           messages = condensed.messages;
           lastCondenseTurn = turns;
           pendingFold = true;
-          // Earlier read results are gone from the context now; let `read` return them again.
-          deps.toolCtx.reads?.clear();
+          // Evict read dedup only for files whose read results fell out of the kept tail.
+          pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
           rolling.onNote?.(condensed.note, turns);
           deps.events.emit('context.condensed', {
             turn: turns,
@@ -715,8 +781,9 @@ export async function runAgentLoop(
         ctx.pinned ? { ...effective, pinned: ctx.pinned } : effective,
         deps.compaction.summarize,
         ({ kind, ...rest }) => {
-          // Earlier read results are gone from the context now; let `read` return them again.
-          if (kind === 'cleared' || kind === 'compacted') deps.toolCtx.reads?.clear();
+          // Evict read dedup only for files whose read results fell out of the kept tail.
+          if (kind === 'cleared' || kind === 'compacted')
+            pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
           deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
         },
       );
@@ -1060,6 +1127,7 @@ export async function runAgentLoop(
       previousPromptTokens: lastPreviousPrompt,
     });
     const input = totalInput(res.usage);
+    deps.kernel?.telemetry.setPromptTokens(input);
     deps.events.emit('turn', {
       turn: turns,
       model: res.model,
@@ -1122,20 +1190,29 @@ export async function runAgentLoop(
     const finished = { now: false };
     const branchState = { riskyToolFailed: false };
     const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
-      // Lazy mode: auto-load tool group if tool exists but isn't loaded
-      if (deps.loadedToolsState && !deps.loadedToolsState.toolToGroup.has(call.name)) {
-        // Tool not in any group (e.g., MCP tools) - allow it
-      } else if (deps.loadedToolsState) {
+      // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
+      if (deps.loadedToolsState && deps.loadedToolsState.toolToGroup.has(call.name)) {
         const loadedGroup = autoLoadToolGroup(deps.loadedToolsState, call.name);
         if (loadedGroup) {
           deps.events.emit('tool.autoload', { tool: call.name, group: loadedGroup });
-          // Return an error asking the model to retry
-          return {
-            type: 'tool_result',
-            toolUseId: call.id,
-            content: `Tool "${call.name}" was not loaded; loaded group "${loadedGroup}". Retry the call.`,
-            isError: true,
-          };
+          if (deps.refreshTools) {
+            const { tools: freshTools } = deps.refreshTools();
+            kernelPool = [...freshTools];
+            if (!deps.kernel) {
+              const ep = toolEpoch.plan({
+                mounted: freshTools,
+                fold: pendingFold,
+                suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
+                foldBustTokens:
+                  estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
+                expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
+              });
+              byName = ep.byName;
+              liveCtx = { ...liveCtx, tools: ep.specs };
+            } else {
+              byName = buildToolMap(freshTools, warnDup);
+            }
+          }
         }
       }
 
@@ -1284,6 +1361,15 @@ export async function runAgentLoop(
       }
       const rawToolOutput = content;
       content = deps.toolCtx.redactor.text(content);
+      if (budgetPlan && !isError) {
+        const maxToolChars = Math.max(2_400, budgetPlan.toolOutputCeiling * 3);
+        if (content.length > maxToolChars) {
+          const head = Math.floor(maxToolChars * 0.65);
+          const tail = maxToolChars - head;
+          const omitted = content.length - head - tail;
+          content = `${content.slice(0, head)}\n\n[… ${omitted} chars clipped to fit turn toolOutputCeiling (${budgetPlan.toolOutputCeiling} tok) …]\n\n${content.slice(-tail)}`;
+        }
+      }
       if (deps.deadlineMs && !isError) {
         const toolMs = deps.clock.now() - toolStart;
         const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());

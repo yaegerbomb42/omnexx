@@ -154,7 +154,7 @@ export function helperRunner(
     try {
       result = await runAgentLoop(
         {
-          system: [{ text: system }],
+          system: [{ text: system, cacheBreakpoint: true }],
           first: {
             role: 'user',
             content: [
@@ -172,6 +172,15 @@ export function helperRunner(
             env.strategy === 'random' || env.strategy === 'priority' ? env.strategy : 'fallback',
           tools,
           toolCtx: ctx,
+          compaction: {
+            settings: {
+              clearAt: 12_000,
+              keepToolResults: 4,
+              compactAt: 28_000,
+              keepTurns: 4,
+            },
+            summarize: () => Promise.resolve(undefined),
+          },
           budget: {
             ...env.loop.budget,
             max_tokens_per_cycle: env.limits.tokens,

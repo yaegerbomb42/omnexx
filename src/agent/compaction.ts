@@ -262,6 +262,14 @@ function sameSearchInput(a: Record<string, unknown>, b: Record<string, unknown>)
  * restores the file's contents? A read becomes stale when a later edit/write_file of the same
  * path is followed by a later read of that path (any range), but keep it if no later read exists.
  */
+const MUTATING_FILE_TOOLS = new Set([
+  'edit',
+  'str_replace',
+  'multi_edit',
+  'replace_lines',
+  'write_file',
+]);
+
 function readSupersededByEditThenRead(
   path: unknown,
   later: readonly { call: CallInfo }[],
@@ -269,8 +277,7 @@ function readSupersededByEditThenRead(
   if (path === undefined) return false;
   let sawEdit = false;
   for (const { call: c } of later) {
-    if ((c.name === 'edit' || c.name === 'write_file') && field(c.input, 'path') === path)
-      sawEdit = true;
+    if (MUTATING_FILE_TOOLS.has(c.name) && field(c.input, 'path') === path) sawEdit = true;
     else if (sawEdit && c.name === 'read' && field(c.input, 'path') === path) return true;
   }
   return false;
@@ -359,10 +366,12 @@ function searchReason(r: OrderEntry, later: readonly OrderEntry[]): string | und
     : undefined;
 }
 
+const SEARCH_TOOLS = new Set(['search', 'outline', 'list', 'grep', 'glob']);
+
 function supersededReason(r: OrderEntry, later: readonly OrderEntry[]): string | undefined {
   if (r.call.name === 'read') return readReason(r, later);
   if (r.call.name === 'bash') return bashReason(r, later);
-  if (r.call.name === 'grep' || r.call.name === 'glob') return searchReason(r, later);
+  if (SEARCH_TOOLS.has(r.call.name)) return searchReason(r, later);
   return undefined;
 }
 

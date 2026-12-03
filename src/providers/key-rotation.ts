@@ -12,27 +12,36 @@ const isKeyRejected = (s: number | undefined): boolean => s === 401 || s === 403
  * when every key failed this way does the error reach the retry and failover logic: 429 when
  * any key was merely rate-limited, otherwise the auth error.
  */
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
+
 export function withKeyRotation(
   clients: readonly Provider[],
   onRotate?: (from: number, to: number) => void,
   onKeyRejected?: (index: number, status: number) => void,
+  cooldownMs = RATE_LIMIT_COOLDOWN_MS,
 ): Provider {
   const first = clients[0];
   if (!first) throw new Error('withKeyRotation needs at least one client');
   if (clients.length === 1) return first;
   let current = 0;
   const benched = new Set<number>();
+  const cooledUntil = new Array<number>(clients.length).fill(0);
   return {
     name: first.name,
     async complete(req: CompletionRequest): Promise<CompletionResponse> {
+      const now = Date.now();
       let lastErr: unknown;
       let lastLimit: unknown;
+      const anyNotCooled = cooledUntil.some((t, idx) => !benched.has(idx) && t <= now);
       for (let tried = 0; tried < clients.length; tried++) {
         const i = (current + tried) % clients.length;
         // Benched keys are skipped while any other key is still usable.
         if (benched.has(i) && benched.size < clients.length) continue;
+        // Skip recently rate-limited keys while at least one healthy uncooled key remains.
+        if (anyNotCooled && (cooledUntil[i] ?? 0) > now) continue;
         try {
           const res = await (clients[i] as Provider).complete(req);
+          cooledUntil[i] = 0;
           if (i !== current) {
             onRotate?.(current, i);
             current = i;
@@ -49,6 +58,7 @@ export function withKeyRotation(
             continue;
           }
           if (!isRateLimit(err.status)) throw err;
+          cooledUntil[i] = Date.now() + cooldownMs;
           lastLimit = err;
         }
       }

@@ -30,7 +30,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv, cwd: string) {
 }
 
 describe('inspection commands on a finished run', () => {
-  it('status, status --json, runs, logs, plan, diff, checkpoints, report, and control requests', async () => {
+  it('status, status --json, logs, plan, diff, and control requests', async () => {
     const plan = planner([
       { id: 'M1', title: 'First', checks: ['test -f out/M1.T01.txt'], tasks: [fileTask('M1.T01')] },
       { id: 'M2', title: 'Second', dependsOn: ['M1'], tasks: [fileTask('M2.T01')] },
@@ -66,19 +66,6 @@ describe('inspection commands on a finished run', () => {
       tokens: { cacheRead: expect.any(Number) as number },
     });
 
-    expect((await run(['runs'])).out).toContain(`${id}  finished`);
-    const runsJson = JSON.parse((await run(['runs', '--json'])).out) as Record<string, unknown>[];
-    expect(runsJson).toEqual([
-      expect.objectContaining({
-        runId: id,
-        status: 'finished',
-        repoRoot: t.run.state.repoRoot,
-        worktree: t.run.state.worktree,
-        commits: 2,
-        supervisorAlive: false,
-        startedAt: expect.any(Number) as number,
-      }),
-    ]);
     const planJson = JSON.parse((await run(['plan', id, '--json'])).out) as {
       goal: string;
       currentTask: string | null;
@@ -103,10 +90,6 @@ describe('inspection commands on a finished run', () => {
     expect((await run(['diff', '--since', 'M1'])).out).toContain('out/M2.T01.txt');
     expect((await run(['diff', '--since', 'M1'])).out).not.toContain('out/M1.T01.txt');
     expect((await run(['diff', '--since', 'M9'])).err).toMatch(/no checkpoint for M9/);
-    const cps = (await run(['checkpoints'])).out;
-    expect(cps).toMatch(/^M1 +[0-9a-f]{10}/m);
-    expect(cps).toContain(`omnexx/${id}/M2`);
-    expect((await run(['report', id])).out).toContain('## 8. How to review and merge');
 
     expect((await run(['pause'])).out).toMatch(/no supervisor is running/);
     expect((await run(['stop', '--now'])).out).toMatch(/stop-now requested/);
@@ -123,7 +106,5 @@ describe('inspection commands on a finished run', () => {
     });
     const empty = { ...t.env, OMNEXX_HOME: `${String(t.env.OMNEXX_HOME)}-empty` };
     expect((await cli(['status'], empty, t.repo)).err).toMatch(/no runs yet/);
-    expect((await cli(['runs'], empty, t.repo)).out).toContain('no runs yet');
-    expect(JSON.parse((await cli(['runs', '--json'], empty, t.repo)).out)).toEqual([]);
   });
 });

@@ -10,7 +10,7 @@
  * (`.omnexx/daemon.lock`), the state DB and the control file, so they are honest
  * about a daemon that is not running.
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, openSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -72,10 +72,22 @@ import {
 import { EXIT } from '../exit-codes.js';
 import { println, type CliIO } from '../io.js';
 import type { CommandRegistrar } from './extra/types.js';
+import { register as registerQueue } from './queue.js';
+import { register as registerReview } from './review.js';
+import { serviceCommand } from './service.js';
 
 async function autonomousPaths(io: CliIO) {
   const { config } = await loadConfig({ cwd: io.cwd, env: io.env });
   return { config, paths: resolveAutonomousPaths(io.cwd, config.autonomous) };
+}
+
+function runGit(args: string[], cwd: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, timeout: 30_000 }, (err, stdout) => {
+      if (err) reject(err instanceof Error ? err : new Error('git failed'));
+      else resolve(stdout);
+    });
+  });
 }
 
 export async function daemonStatus(io: CliIO, json = false): Promise<number> {
@@ -518,6 +530,22 @@ export async function daemonStart(
 
 export async function daemonPause(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
+  // Checkpoint the active task's worktree HEAD to a wip ref first, so the
+  // pause has a durable git anchor even if the daemon dies before its
+  // turn-boundary freeze lands.
+  const last = await readLastActivity(paths);
+  const active = last ? await findTask(paths, last.taskId) : null;
+  const activeTask =
+    active && ['PLANNING', 'IMPLEMENTING', 'VERIFYING'].includes(active.status) ? active : null;
+  if (activeTask?.worktreePath) {
+    try {
+      const head = (await runGit(['rev-parse', 'HEAD'], activeTask.worktreePath)).trim();
+      await runGit(['update-ref', `refs/omnexx/wip/${activeTask.id}`, head], io.cwd);
+      println(io.stdout, `checkpointed ${activeTask.id} to refs/omnexx/wip/${activeTask.id}`);
+    } catch {
+      println(io.stdout, pc.yellow(`could not checkpoint ${activeTask.id} (no worktree HEAD)`));
+    }
+  }
   // Turn-boundary pause (src/autonomous/pause-control.ts): control-file
   // request → daemon checkpoints + parks + acks; SIGSTOP only as a
   // verified-lock escalation. The old SIGSTOP-first flow froze the daemon
@@ -617,4 +645,27 @@ export const register: CommandRegistrar = (program, io, setExit) => {
       const n = Number(opts.lines ?? '50');
       setExit(await daemonLogs(io, Number.isFinite(n) && n > 0 ? Math.floor(n) : 50));
     });
+  daemon
+    .command('service')
+    .argument('<action>', 'install | uninstall | status')
+    .option('--dry-run', 'print the unit file instead of installing it')
+    .option('--supervisor', 'target the resume-supervisor unit instead of the daemon unit')
+    .description(
+      'systemd user unit (Linux) or launchd agent (macOS) that keeps the 24/7 daemon running and supervised',
+    )
+    .action(async (action: string, opts: { dryRun?: boolean; supervisor?: boolean }) => {
+      setExit(
+        await serviceCommand(
+          io,
+          action,
+          opts.dryRun === true,
+          undefined,
+          undefined,
+          opts.supervisor === true ? 'supervisor' : 'daemon',
+        ),
+      );
+    });
+  // The daemon's work queue and the human verdict on its finished tasks live under it.
+  registerQueue(daemon, io, setExit);
+  registerReview(daemon, io, setExit);
 };

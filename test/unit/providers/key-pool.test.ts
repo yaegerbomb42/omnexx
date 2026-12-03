@@ -1,5 +1,12 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ProviderKeyPool, loadKeysFromEnvMap } from '../../../src/providers/key-pool.js';
+import {
+  ProviderKeyPool,
+  loadKeysEnvIntoMap,
+  loadKeysFromEnvMap,
+} from '../../../src/providers/key-pool.js';
 
 describe('ProviderKeyPool', () => {
   it('rotates round-robin and skips rate-limited keys', () => {
@@ -31,5 +38,59 @@ describe('ProviderKeyPool', () => {
       'GROQ',
     );
     expect(keys).toEqual(['gsk_0', 'gsk_2', 'gsk_3', 'gsk_1']);
+  });
+
+  it('loads keys.env without overwriting explicit baseEnv vars', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'omnexx-keys-'));
+    try {
+      await writeFile(
+        join(dir, 'keys.env'),
+        'export GROQ_API_KEY="from_file"\nexport GROQ_API_KEY_1=extra_1\n# comment\n',
+      );
+      const merged = await loadKeysEnvIntoMap(dir, { GROQ_API_KEY: 'explicit_env' });
+      expect(merged.GROQ_API_KEY).toBe('explicit_env');
+      expect(merged.GROQ_API_KEY_1).toBe('extra_1');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('keys.env and pool names', () => {
+  it('parses dotenv lines: export, quotes, comments, junk', async () => {
+    const { parseKeysEnv } = await import('../../../src/providers/key-pool.js');
+    expect(
+      parseKeysEnv(
+        [
+          '# c',
+          'A=1',
+          'export B="two words"',
+          "C='x#y'",
+          'D=v # note',
+          'not a line',
+          '',
+          'E=',
+        ].join('\n'),
+      ),
+    ).toEqual({ A: '1', B: 'two words', C: 'x#y', D: 'v', E: '' });
+  });
+
+  it('keyEnvNames lists set names in rotation order, never values', async () => {
+    const { keyEnvNames, poolFromEnv } = await import('../../../src/providers/key-pool.js');
+    const env = {
+      X_API_KEY_10: 'j',
+      X_API_KEY: 'a',
+      X_API_KEY_2: 'c',
+      X_API_KEY_1: 'b',
+      X_API_KEY_3: '',
+    };
+    expect(keyEnvNames(env, 'X')).toEqual([
+      'X_API_KEY',
+      'X_API_KEY_1',
+      'X_API_KEY_2',
+      'X_API_KEY_10',
+    ]);
+    expect(keyEnvNames({}, 'X')).toEqual([]);
+    expect(poolFromEnv(env, 'X').size).toBe(4);
   });
 });

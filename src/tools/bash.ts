@@ -6,7 +6,7 @@ import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
-import { compressOutput } from './output-compress.js';
+import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
@@ -334,7 +334,7 @@ export const bashTool: Tool<typeof schema> = {
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // A recognized test failure becomes a short digest; anything else stays on trimOutput.
     const body =
-      (testDigest(command, r.output, id) ?? trimOutput(compressOutput(r.output), id)) +
+      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;

@@ -25,7 +25,14 @@ import {
   refreshRunRepoMap,
 } from './repomap-slot.js';
 import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
-import type { ResolvedModel } from '../providers/pricing.js';
+import { resolveChain, type ResolvedModel } from '../providers/pricing.js';
+import {
+  formatPinnedTrajectoryState,
+  MICRO_TOKEN_CEILING,
+  routeTrajectoryTurn,
+  trajectoryConfigFromEnv,
+  type TrajectoryState,
+} from './trajectory-router.js';
 import { actAsThinkLoop, renderGateFailures, usesThinkLoop } from './think-loop-run.js';
 import { getWorkerPrompt } from '../agent/prompts.js';
 import { workModeOf } from '../config/work-mode.js';
@@ -434,6 +441,45 @@ export async function stepAct(run: Run): Promise<void> {
   const allTools = await workerTools(run.config, { repoRoot: run.worktree, env: run.deps.env });
   const tools = buildToolListSync(allTools, run.config, exposureOpts, run.loadedToolsState);
   const route = await run.router.pick(cycleRoute(task));
+  const trajCfg = trajectoryConfigFromEnv(run.deps.env);
+  const hasExplicitTraj = Boolean(
+    run.deps.env.OMNEXX_TRAJECTORY_MODE ||
+      run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ||
+      run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
+  );
+  const trajState: TrajectoryState = {
+    goal: goal.text.slice(0, 240),
+    phase: 'execute',
+    filesTouched: [],
+    ...(task.lastRejection ? { lastError: task.lastRejection } : {}),
+    verifyStatus: task.evidence.length ? 'failed' : 'pending',
+    consecutiveMicroFailures: task.consecutiveRejections,
+    activePacket: {
+      id: task.id,
+      targetFiles: task.allow.slice(0, 5),
+      intent: task.title,
+      ...(task.checks[0] ? { verifyCommand: task.checks[0] } : {}),
+      estimatedTokens: task.size === 'L' ? 12_000 : 4_000,
+    },
+  };
+  const trajDecision = routeTrajectoryTurn(trajState, trajCfg.toggles);
+  const effectiveChain: readonly ResolvedModel[] = (() => {
+    if (!hasExplicitTraj && !trajCfg.microModel) return route.chain;
+    if (trajDecision.target === 'micro') {
+      if (trajCfg.microModel) {
+        try {
+          return [...resolveChain([trajCfg.microModel], run.config), ...route.chain];
+        } catch {
+          // Fall through to cheap/route chain when custom micro-model ref is unavailable.
+        }
+      }
+      return [...run.chains.cheap, ...route.chain];
+    }
+    if (trajCfg.toggles.mode === 'planner' || task.consecutiveRejections >= 2) {
+      return [...run.chains.planner, ...route.chain];
+    }
+    return route.chain;
+  })();
   const shownNotes = task.id === FAST_TASK ? keepNewestNotes(notes, FAST_NOTES_TOKENS) : notes;
 
   // Build tool index for lazy mode with available tool names
@@ -449,7 +495,12 @@ export async function stepAct(run: Run): Promise<void> {
   const cycleEvidence = [...task.evidence.slice(-3), ...(zoom ? [zoom] : [])];
 
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
-  const tokensPerTurn = tokensPerTurnOf(run.config);
+  const rawTokensPerTurn = tokensPerTurnOf(run.config);
+  const tokensPerTurn =
+    hasExplicitTraj &&
+    (trajCfg.toggles.context === 'tight' || trajDecision.target === 'micro')
+      ? Math.min(rawTokensPerTurn ?? MICRO_TOKEN_CEILING, MICRO_TOKEN_CEILING)
+      : rawTokensPerTurn;
   const budgetPlan =
     tokensPerTurn !== undefined ? new TurnBudgetAllocator().planFor(tokensPerTurn) : undefined;
 
@@ -668,15 +719,17 @@ export async function stepAct(run: Run): Promise<void> {
     }
     return base;
   };
+  const pinnedTrajectory = hasExplicitTraj ? formatPinnedTrajectoryState(trajState) : undefined;
+  const loopCtx = pinnedTrajectory ? { ...ctx, pinned: pinnedTrajectory } : ctx;
   const loop = usesThinkLoop(run, task);
   const result = loop
     ? await actAsThinkLoop(run, task, {
-        ctx,
+        ctx: loopCtx,
         deps,
-        workChain: route.chain,
+        workChain: effectiveChain,
         runChecks: () => runChecks(run, task, `${run.state.cycle}-loop`),
       })
-    : await runAgentLoop(ctx, deps(route.chain));
+    : await runAgentLoop(loopCtx, deps(effectiveChain));
   if (result.end === 'max_usd') run.state.budgetExhausted = true;
   if (result.end === 'providers_unavailable')
     run.state.providersUnavailable = result.detail ?? 'no model could take a call';

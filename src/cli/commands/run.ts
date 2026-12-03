@@ -21,6 +21,12 @@ import { EventTail, LiveFeed } from '../../telemetry/feed.js';
 import { verbosityFrom } from '../../telemetry/humanize.js';
 import { println, type CliIO } from '../io.js';
 import { RUN_FLAGS_FILE, superviseForeground } from './control.js';
+import {
+  resolveTrajectory,
+  TRAJECTORY_FILE,
+  trajectoryEnv,
+  type TrajectoryChoice,
+} from './run-trajectory.js';
 import { resolveRunDeps } from '../run-deps.js';
 import { EXIT } from '../exit-codes.js';
 import { bootstrapEmptyProject, isEmptyProject, projectFolderFor } from '../bootstrap.js';
@@ -52,7 +58,7 @@ export interface RunFlags {
   /** auto | code | writing */
   kind?: string;
   /** swe | general: the work domain (documents/data/research instead of code). */
-  mode?: string;
+  domain?: string;
   planHelpers?: string;
   planMilestones?: string;
   /** full | lazy: tool discovery mode */
@@ -130,15 +136,15 @@ function beyondFlag(f: RunFlags): ConfigInput {
 
 const WORK_DOMAIN_FLAG = ['swe', 'general'] as const;
 
-/** `--mode <swe|general>` as an [execution] domain layer (highest precedence). */
+/** `--domain <swe|general>` as an [execution] domain layer (highest precedence). */
 function domainFlag(f: RunFlags): ConfigInput {
-  if (f.mode === undefined) return {};
-  if (!(WORK_DOMAIN_FLAG as readonly string[]).includes(f.mode))
+  if (f.domain === undefined) return {};
+  if (!(WORK_DOMAIN_FLAG as readonly string[]).includes(f.domain))
     throw new UsageError(
-      `--mode is one of ${WORK_DOMAIN_FLAG.join(', ')}, got "${f.mode}"`,
+      `--domain is one of ${WORK_DOMAIN_FLAG.join(', ')}, got "${f.domain}"`,
       'swe is software engineering; general is documents, data and research',
     );
-  return { execution: { domain: f.mode as (typeof WORK_DOMAIN_FLAG)[number] } };
+  return { execution: { domain: f.domain as (typeof WORK_DOMAIN_FLAG)[number] } };
 }
 
 const PLAN_MODES = ['auto', 'fast', 'full'] as const;
@@ -184,6 +190,12 @@ function autonomousHours(f: RunFlags): number | undefined {
   return ms / 3_600_000;
 }
 
+/** The run's trajectory toggles as OMNEXX_TRAJECTORY_* env (config loads and child processes see them). */
+export function withTrajectory(io: CliIO, choice: TrajectoryChoice): CliIO {
+  const env = trajectoryEnv(choice);
+  return Object.keys(env).length ? { ...io, env: { ...io.env, ...env } } : io;
+}
+
 export async function readGoal(
   io: CliIO,
   goal: string | undefined,
@@ -197,7 +209,12 @@ export async function readGoal(
 }
 
 /** `run --plan-only`: create the run, build the codemap, run the cycle-0 planner, print the plan. */
-export async function runPlanOnly(io: CliIO, goal: string, flags: RunFlags): Promise<number> {
+export async function runPlanOnly(
+  callerIo: CliIO,
+  goal: string,
+  flags: FullRunFlags,
+): Promise<number> {
+  const io = withTrajectory(callerIo, resolveTrajectory({ ...flags }));
   const { paths, clock, deps } = await resolveRunDeps(io, io.cwd, flagsToConfig(flags));
   const store = await createRun({
     paths,
@@ -226,7 +243,18 @@ export async function runPlanOnly(io: CliIO, goal: string, flags: RunFlags): Pro
   return EXIT.ok;
 }
 
+/** `run` flags plus the trajectory toggles (short and long spellings, see run-trajectory.ts). */
 export interface FullRunFlags extends RunFlags {
+  mode?: string;
+  priority?: string;
+  context?: string;
+  verify?: string;
+  trajectoryMode?: string;
+  trajectoryPriority?: string;
+  trajectoryContext?: string;
+  trajectoryVerify?: string;
+  trajectoryAutonomy?: string;
+  microModel?: string;
   detach?: boolean;
   iKnowThereAreNoChecks?: boolean;
   quiet?: boolean;
@@ -241,7 +269,8 @@ export async function runCommand(
   flags: FullRunFlags,
 ): Promise<number> {
   const folder = await projectFolderFor(callerIo.cwd, goal);
-  const io: CliIO = { ...callerIo, cwd: folder.dir };
+  const trajectory = resolveTrajectory({ ...flags });
+  const io: CliIO = { ...withTrajectory(callerIo, trajectory), cwd: folder.dir };
   if (folder.created)
     println(io.stderr, `started from ${callerIo.cwd}: working in a new folder, ${folder.dir}`);
   const overrides = flagsToConfig(flags);
@@ -281,6 +310,8 @@ export async function runCommand(
     ...(flags.from ? { from: flags.from } : {}),
   });
   await writeJsonAtomic(store.file(RUN_FLAGS_FILE), overrides);
+  if (Object.keys(trajectory).length)
+    await writeJsonAtomic(store.file(TRAJECTORY_FILE), trajectory);
   const estimate = await estimateForRun(paths, config, io.cwd, goal);
   println(io.stderr, formatEstimate(estimate));
   if (flags.detach) {
