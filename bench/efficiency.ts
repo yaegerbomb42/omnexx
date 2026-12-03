@@ -116,6 +116,122 @@ export function efficiency(
   };
 }
 
+/** Re-read behaviour of one run: how often it re-read a file slice it already had. */
+export interface RereadStats {
+  /** Read-like tool calls (`read`, plus the sim harness's `read_file`). */
+  reads: number;
+  /** Reads repeating a slice already read, with no intervening mutation of that path. */
+  rereads: number;
+  /** rereads / reads; 0 when the run made no reads. */
+  reread_rate: number;
+  /** Tokens the redundant-read guard saved by short-circuiting unchanged re-reads. */
+  guard_saved_tokens: number;
+}
+
+const READ_LIKE_TOOLS: ReadonlySet<string> = new Set(['read', 'read_file']);
+const EDIT_LIKE_TOOLS: ReadonlySet<string> = new Set([
+  'str_replace',
+  'multi_edit',
+  'write_file',
+  'replace_lines',
+  'edit_file',
+  'apply_patch',
+  'patch',
+]);
+
+/**
+ * The file slices a tool-call event targeted, as `path:start-end` keys. Mirrors the read
+ * tool's input shapes (`{path,start,end}` or batched `{files:[…]}`); the event's `input`
+ * is a JSON summary string, possibly truncated, so a path regex is the fallback. Empty
+ * when no target is identifiable — such reads count toward `reads` but never as re-reads.
+ */
+function sliceKeysOf(e: RunEvent): { path: string; key: string }[] {
+  const raw = e.input;
+  const targets: { path: string; start?: number; end?: number }[] = [];
+  const collect = (v: unknown): void => {
+    if (typeof v !== 'object' || v === null) return;
+    const o = v as Record<string, unknown>;
+    if (Array.isArray(o.files)) {
+      for (const f of o.files) collect(f);
+      return;
+    }
+    if (typeof o.path === 'string') {
+      targets.push({
+        path: o.path,
+        ...(typeof o.start === 'number' ? { start: o.start } : {}),
+        ...(typeof o.end === 'number' ? { end: o.end } : {}),
+      });
+    }
+  };
+  if (typeof raw === 'string') {
+    try {
+      collect(JSON.parse(raw) as unknown);
+    } catch {
+      const m = /"path"\s*:\s*"([^"]+)"/.exec(raw);
+      if (m?.[1]) {
+        const start = /"start"\s*:\s*(\d+)/.exec(raw)?.[1];
+        const end = /"end"\s*:\s*(\d+)/.exec(raw)?.[1];
+        targets.push({
+          path: m[1],
+          ...(start ? { start: Number(start) } : {}),
+          ...(end ? { end: Number(end) } : {}),
+        });
+      }
+    }
+  } else {
+    collect(raw);
+  }
+  return targets.map((t) => ({ path: t.path, key: `${t.path}:${t.start ?? 1}-${t.end ?? 'end'}` }));
+}
+
+/**
+ * Re-read stats from a run's events. A read is a re-read when its exact slice was read
+ * before and nothing mutated that path since (an edit to the path, or any `bash` call,
+ * clears the memory — mirroring the loop's redundant-read tracker). This is the metric
+ * the trajectory A/B gate compares between arms: micro segments must not make the
+ * planner re-read what a micro turn already fetched.
+ */
+export function rereadStats(events: readonly RunEvent[]): RereadStats {
+  const sorted = [...events].filter((e) => Number.isFinite(e.ts)).sort((a, b) => a.ts - b.ts);
+  const seen = new Map<string, Set<string>>();
+  let reads = 0;
+  let rereads = 0;
+  let guardSaved = 0;
+  for (const e of sorted) {
+    if (e.type !== 'tool.call') continue;
+    const tool = String(e.tool);
+    guardSaved += num(e.savedTokens);
+    if (tool === 'bash') {
+      seen.clear();
+      continue;
+    }
+    if (EDIT_LIKE_TOOLS.has(tool)) {
+      for (const { path } of sliceKeysOf(e)) seen.delete(path);
+      continue;
+    }
+    if (!READ_LIKE_TOOLS.has(tool) || e.isError) continue;
+    const slicesOfCall = sliceKeysOf(e);
+    // A batched read fetches several slices in one call; count slices so the rate's
+    // denominator matches the re-read numerator. Unidentifiable targets count once.
+    reads += Math.max(1, slicesOfCall.length);
+    for (const { path, key } of slicesOfCall) {
+      let slices = seen.get(path);
+      if (!slices) {
+        slices = new Set<string>();
+        seen.set(path, slices);
+      }
+      if (slices.has(key)) rereads++;
+      else slices.add(key);
+    }
+  }
+  return {
+    reads,
+    rereads,
+    reread_rate: reads ? Number((rereads / reads).toFixed(3)) : 0,
+    guard_saved_tokens: guardSaved,
+  };
+}
+
 /** Time-budget metrics derived from a run's `time.report` events. */
 export function timeMetrics(
   events: readonly RunEvent[],
