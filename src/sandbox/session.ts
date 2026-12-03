@@ -96,6 +96,8 @@ export class SandboxSession {
   private readonly allowHostFallback: boolean;
   private readonly envPassthrough: boolean;
   private activePty: PtyBridge | null = null;
+  /** Bridges spawned by in-flight `execute()` calls, so cleanup can kill them all. */
+  private readonly inFlight = new Set<PtyBridge>();
   private disposed = false;
 
   private constructor(
@@ -170,29 +172,58 @@ export class SandboxSession {
       cwd: options.cwd ? this.assertPath(options.cwd) : this.jailRoot,
       ...(options.env ? { env: options.env } : {}),
       ...(this.envPassthrough ? { envPassthrough: true } : {}),
+      ...(options.onSpawn ? { onSpawn: options.onSpawn } : {}),
     };
 
     const started = Date.now();
     const bridge = spawnPty(bridgeOptions);
+    this.inFlight.add(bridge);
     const output = new OutputWindow();
     bridge.onData((chunk) => {
       output.push(chunk);
     });
+    if (options.onExit) {
+      const onExit = options.onExit;
+      bridge.onExit(() => {
+        if (bridge.pid > 0) onExit({ pid: bridge.pid, pgid: bridge.pid });
+      });
+    }
+    if (options.stdin !== undefined) {
+      bridge.write(options.stdin);
+      bridge.endInput();
+    }
+
+    // Abort kills the process (bridge dispose = group TERM→KILL) instead of
+    // waiting out the timeout; the result reports `aborted`, never success.
+    let aborted = false;
+    const onAbort = (): void => {
+      aborted = true;
+      void bridge.dispose().catch(() => undefined);
+    };
+    if (options.signal) {
+      if (options.signal.aborted) onAbort();
+      else options.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     try {
       const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
       return {
-        exitCode:
-          exitInfo.timedOut === true
+        exitCode: aborted
+          ? 124
+          : exitInfo.timedOut === true
             ? 124
             : (exitInfo.exitCode ?? exitCodeForSignal(exitInfo.signal)),
         stdout: output.toString(),
         stderr: '',
-        timedOut: exitInfo.timedOut === true,
+        timedOut: !aborted && exitInfo.timedOut === true,
+        ...(aborted ? { aborted: true } : {}),
         durationMs: Date.now() - started,
         executionPath: 'host',
+        ...(bridge.pid > 0 ? { pgid: bridge.pid } : {}),
       };
     } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      this.inFlight.delete(bridge);
       // The bridge is always torn down: a timeout already killed the process,
       // and dispose() unregisters it and awaits any straggler exit.
       await bridge.dispose();
@@ -220,16 +251,26 @@ export class SandboxSession {
     };
 
     const pty = spawnPty(bridgeOptions);
+    // Replacing the interactive bridge must not leak the previous one: its
+    // process would run on, registered but unreachable.
+    const previous = this.activePty;
     this.activePty = pty;
+    if (previous !== null) void previous.dispose().catch(() => undefined);
     return pty;
   }
 
   /**
    * Releases active PTY processes and tears down shadow workspace copies.
+   * In-flight `execute()` bridges are disposed (and awaited) first, so no
+   * sandboxed process outlives the session or holds the shadow tree open
+   * while it is removed.
    */
   async cleanup(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    const bridges = [...this.inFlight];
+    this.inFlight.clear();
+    await Promise.all(bridges.map((b) => b.dispose().catch(() => undefined)));
     if (this.activePty) {
       await this.activePty.dispose();
       this.activePty = null;

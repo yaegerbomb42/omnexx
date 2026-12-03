@@ -230,3 +230,94 @@ describe('Step 8.6: SandboxSession and Execution Loop Wiring', () => {
     await session.cleanup();
   });
 });
+
+describe('SandboxSession stdin / abort / spawn tracking (daemon wiring)', () => {
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    const raw = await mkdtemp(join(tmpdir(), 'omnexx-session-io-'));
+    tempRoot = realpathSync.native(raw);
+  });
+
+  afterEach(async () => {
+    await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  it('delivers stdin and closes it so stdin-reading commands terminate', async () => {
+    const session = await SandboxSession.create({ workspaceRoot: tempRoot });
+    try {
+      const r = await session.execute({ command: 'cat', stdin: 'hello-stdin\n', timeoutMs: 5_000 });
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout).toContain('hello-stdin');
+      expect(r.timedOut).toBe(false);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  it('abort kills the running command group and reports aborted', async () => {
+    if (process.platform === 'win32') return;
+    const session = await SandboxSession.create({ workspaceRoot: tempRoot });
+    try {
+      const ac = new AbortController();
+      let spawnedPid = 0;
+      const p = session.execute({
+        command: 'sleep 30',
+        signal: ac.signal,
+        timeoutMs: 60_000,
+        onSpawn: (info) => {
+          spawnedPid = info.pid;
+        },
+      });
+      const deadline = Date.now() + 5_000;
+      while (spawnedPid === 0 && Date.now() < deadline) await sleep(10);
+      expect(spawnedPid).toBeGreaterThan(0);
+      ac.abort();
+      const r = await p;
+      expect(r.aborted).toBe(true);
+      expect(r.timedOut).toBe(false);
+      expect(r.exitCode).toBe(124);
+      expect(await waitForDead(spawnedPid)).toBe(true);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  it('reports onSpawn/onExit and pgid for host execution', async () => {
+    const session = await SandboxSession.create({ workspaceRoot: tempRoot });
+    try {
+      const events: string[] = [];
+      const r = await session.execute({
+        command: 'echo tracked',
+        timeoutMs: 5_000,
+        onSpawn: (info) => events.push(`spawn:${info.pid}:${info.pgid}`),
+        onExit: (info) => events.push(`exit:${info.pid}:${info.pgid}`),
+      });
+      expect(r.exitCode).toBe(0);
+      expect(r.pgid).toBeGreaterThan(0);
+      expect(events).toEqual([`spawn:${r.pgid}:${r.pgid}`, `exit:${r.pgid}:${r.pgid}`]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  it('cleanup disposes an in-flight command', async () => {
+    if (process.platform === 'win32') return;
+    const session = await SandboxSession.create({ workspaceRoot: tempRoot });
+    let spawnedPid = 0;
+    const p = session.execute({
+      command: 'sleep 30',
+      timeoutMs: 60_000,
+      onSpawn: (info) => {
+        spawnedPid = info.pid;
+      },
+    });
+    const deadline = Date.now() + 5_000;
+    while (spawnedPid === 0 && Date.now() < deadline) await sleep(10);
+    expect(spawnedPid).toBeGreaterThan(0);
+    await session.cleanup();
+    const r = await p;
+    expect(r.exitCode).not.toBe(0);
+    expect(await waitForDead(spawnedPid)).toBe(true);
+  });
+});
