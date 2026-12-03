@@ -28,7 +28,7 @@ async function rig(env: QuotaProxyEnv) {
       return Promise.resolve(
         Response.json({ usage: { total_tokens: 1200 }, choices: [{ message: { content: 'ok' } }] }),
       );
-    }) as typeof fetch,
+    }),
   });
   let text = '';
   const stdout = new PassThrough();
@@ -43,7 +43,7 @@ async function rig(env: QuotaProxyEnv) {
     cwd: await tempDir(),
     isTTY: false,
     fetch: ((input: string | URL | Request, init?: RequestInit) =>
-      proxy.handle(new Request(input, init))) as typeof fetch,
+      proxy.handle(new Request(input, init))),
   };
   return { io, proxy, upstreamCalls, out: () => text };
 }
@@ -68,7 +68,7 @@ describe('free tier, CLI side', () => {
       ok: true,
       line: expect.stringMatching(
         /^free trial: 100,000 of 100,000 micro tokens left · 10,000 of 10,000 planner · resets in/,
-      ) as unknown as string,
+      ),
     });
     // Spend through the proxy with the stored token, then read again.
     await proxy.handle(
@@ -101,7 +101,7 @@ describe('free tier, CLI side', () => {
     const { io } = await rig({});
     const down: CliIO = {
       ...io,
-      fetch: (() => Promise.reject(new Error('ECONNREFUSED'))) as typeof fetch,
+      fetch: (() => Promise.reject(new Error('ECONNREFUSED'))),
     };
     await expect(mintTrialToken(down)).rejects.toThrow(/could not reach http:\/\/proxy\.test\/v1/);
     expect((await freeTierStatus(down, URL_BASE, undefined)).ok).toBe(false);
