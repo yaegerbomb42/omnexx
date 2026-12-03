@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import type { OmnexxConfig } from '../config/schema.js';
 import type { PlanNode } from '../core/plan.js';
 import type { FileChange } from '../git/repo.js';
 import { blobAt, hashWorkingFile } from '../git/repo.js';
+import { errorHeadline, StreakEngine, type CallOutcome } from './stagnation.js';
 
 export type StuckSignal =
   'consecutive_rejections' | 'repeated_signature' | 'task_cycles' | 'oscillation' | InCycleSignal;
@@ -32,14 +32,17 @@ export interface InCycleLimits {
 /**
  * Tracks one cycle's tool calls and edits. `afterTurn` returns a finding once a limit is hit.
  *
- * Identical calls are compared by outcome, not just identity: when a caller supplies the
- * result, the key includes a hash of it, so re-reading a file that changed between reads
- * (different result) does not count as a repeat. An errored call is never counted: retrying
- * after a failure is recovery, and an error loop that changes nothing is still caught by
- * the no-edits signal and the run-level idle-cycle detector (see isIdleCycle).
+ * Calls are compared by stagnation signature (see stagnation.ts), not byte identity:
+ * cosmetic variance collapses (search token families, normalized commands), so a loop
+ * with trivially varied queries still accumulates a streak. Outcomes matter as much as
+ * identity: re-reading a file that changed between reads (different result) resets the
+ * streak. Errored calls count under their error signature — retrying after a change
+ * resets it, but the identical failure repeated (including across edits that never
+ * change it) is a loop, and the finding says which kind it is and what to do instead.
+ * The tools layer surfaces the same streaks one repeat earlier as soft hints.
  */
 export class InCycleWatch {
-  private readonly calls = new Map<string, number>();
+  private readonly engine = new StreakEngine();
   private lastEditTurn = 0;
   private lastEdits = 0;
 
@@ -57,23 +60,31 @@ export class InCycleWatch {
     if (edits > this.lastEdits) {
       this.lastEdits = edits;
       this.lastEditTurn = turn;
-      // Files changed: reading or running the same thing again is checking the change, not a loop.
-      this.calls.clear();
+      // Files changed: re-checking is work, not a loop — ok streaks reset. Error
+      // streaks survive and count the edit: the same failure afterwards is the loop.
+      this.engine.noteEdit();
     }
     for (const c of calls) {
-      if (c.isError) continue;
-      const base = `${c.name} ${JSON.stringify(c.input)}`;
-      const key =
-        c.result === undefined
-          ? base
-          : `${base} ${createHash('sha256').update(c.result).digest('hex').slice(0, 16)}`;
-      const n = (this.calls.get(key) ?? 0) + 1;
-      this.calls.set(key, n);
-      if (n >= this.limits.repeatedToolCall)
+      const outcome: CallOutcome = c.isError
+        ? 'error'
+        : c.name === 'search' && isEmptySearchResult(c.result)
+          ? 'empty'
+          : 'ok';
+      const info = this.engine.observe({
+        name: c.name,
+        input: c.input,
+        ...(c.result !== undefined ? { result: c.result } : {}),
+        outcome,
+      });
+      if (info.count >= this.limits.repeatedToolCall) {
+        return { signal: 'repeated_tool_call', detail: repeatDetail(info, c.result) };
+      }
+      if (info.alternation) {
         return {
           signal: 'repeated_tool_call',
-          detail: `called ${c.name} with the same arguments ${n} times: ${key.slice(0, 200)}`,
+          detail: `alternating ${info.alternation.aLabel} / ${info.alternation.bLabel} with no state change; pick one path instead of switching back and forth`,
         };
+      }
     }
     if (turn - this.lastEditTurn >= this.limits.noEditTurns)
       return {
@@ -88,6 +99,29 @@ export class InCycleWatch {
       };
     return undefined;
   }
+}
+
+/** The search tool's zero-result body (optionally behind its invalid-regex note). */
+function isEmptySearchResult(result: string | undefined): boolean {
+  if (result === undefined) return false;
+  const t = result.trim();
+  return t === 'no matches' || (t.startsWith('(not a valid regex') && t.endsWith('no matches'));
+}
+
+/** Specific finding detail: the pattern, the count, and the concrete next move. */
+function repeatDetail(
+  info: { count: number; outcome: CallOutcome; editsSince: number; label: string },
+  result: string | undefined,
+): string {
+  if (info.outcome === 'empty')
+    return `${info.label} returned 0 results ${info.count} times (minor variations counted as the same search); broaden the pattern or drop the path filter`;
+  if (info.outcome === 'error') {
+    const head = errorHeadline(result ?? '');
+    return info.editsSince > 0
+      ? `same failure after ${info.editsSince} edit${info.editsSince === 1 ? '' : 's'}: ${head} — the edits are not affecting it; read the failing assertion and question the fix's assumption`
+      : `${info.label} failed identically ${info.count} times: ${head}; nothing changed between runs, fix the cause or change the command`;
+  }
+  return `${info.label} returned identical output ${info.count} times with no edits between; act on what you have or target something different`;
 }
 
 export interface IdleCycleInput {

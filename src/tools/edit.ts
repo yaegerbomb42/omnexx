@@ -8,6 +8,7 @@ import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
 import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
+import { trackerFor } from '../guard/stagnation.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
 function linesOf(text: string, needle: string): number[] {
@@ -453,4 +454,7 @@ export function recordEdit(ctx: ToolContext, abs: string): void {
   const rel = ctx.jail.relative(abs);
   ctx.edited.add(rel);
   ctx.onEdit?.(rel);
+  // Stagnation streaks: an edit is a state change — ok streaks reset, error streaks
+  // count it (the same failure after edits is the edit→test loop the hint names).
+  trackerFor(ctx).noteEdit();
 }

@@ -10,6 +10,7 @@ import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
+import { trackerFor, withHint } from '../guard/stagnation.js';
 
 export const HEAD_LINES = 12;
 export const TAIL_LINES = 20;
@@ -241,7 +242,17 @@ export const bashTool: Tool<typeof schema> = {
         reason: verdict.reason,
         command: input.command,
       });
-      return fail(`refused by policy (${verdict.rule}): ${verdict.reason}`);
+      return fail(
+        withHint(
+          `refused by policy (${verdict.rule}): ${verdict.reason}`,
+          trackerFor(ctx).observe({
+            name: 'bash',
+            input: { command: input.command },
+            result: `refused by policy (${verdict.rule}): ${verdict.reason}`,
+            outcome: 'error',
+          }),
+        ),
+      );
     }
     let timeoutMs = Math.min(DEFAULT_BASH_TIMEOUT_MS, ctx.maxCmdTimeoutMs);
     if (input.timeout) {
@@ -313,8 +324,17 @@ export const bashTool: Tool<typeof schema> = {
       (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
-    const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
-    return peeked || (r.exitCode === 0 && !r.timedOut) ? ok(text) : fail(text);
+    const succeeded = peeked || (r.exitCode === 0 && !r.timedOut);
+    // Stagnation: the 2nd identical failure (or identical success with no edits between)
+    // carries a specific recovery hint; the hard guard ends the cycle at the 3rd.
+    const hint = trackerFor(ctx).observe({
+      name: 'bash',
+      input: { command: input.command },
+      result: r.output,
+      outcome: succeeded ? 'ok' : 'error',
+    });
+    const text = withHint(`[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`, hint);
+    return succeeded ? ok(text) : fail(text);
   },
 };
 

@@ -9,6 +9,7 @@ import type { Redactor } from '../security/redact.js';
 import type { SandboxSession } from '../sandbox/session.js';
 import type { SubagentResult } from '../agent/subagent.js';
 import type { ContractGate } from '../core/contract.js';
+import type { StagnationTracker } from '../guard/stagnation.js';
 
 /** An agent card a helper plays: its instructions and the tools it asked for. */
 export interface HelperCard {
@@ -50,6 +51,12 @@ export interface ToolContext {
    * whenever old tool results are elided or compacted, since the earlier copy is then gone.
    */
   reads?: Map<string, string>;
+  /**
+   * Per-cycle stagnation tracker (guard/stagnation.ts): tools observe their calls and
+   * append a soft recovery hint to the result at the 2nd repeat of a streak, one turn
+   * before the hard in-cycle guard fires. Lazily created via trackerFor, like `reads`.
+   */
+  stagnation?: StagnationTracker;
   /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never
