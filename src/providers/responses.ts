@@ -1,5 +1,6 @@
 import { ProviderError } from '../errors.js';
 import { authHeaders, type EndpointAuth } from './auth-headers.js';
+import { compareCodeUnits, sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
 import { openaiReasoning } from './turn-effort.js';
 import type {
   CompletionRequest,
@@ -26,52 +27,99 @@ interface ResponsesOutputItem {
   arguments?: string;
   call_id?: string;
   id?: string;
+  content?: { type?: string; text?: string }[];
+  summary?: { type?: string; text?: string }[];
+  encrypted_content?: string;
 }
 interface ResponsesBody {
   model?: string;
   status?: string;
   incomplete_details?: { reason?: string };
   output?: ResponsesOutputItem[];
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    input_tokens_details?: { cached_tokens?: number };
+  };
   error?: { message?: string };
 }
 
-function toInput(req: CompletionRequest): { role: string; content: unknown }[] {
-  const out: { role: string; content: unknown }[] = [];
-  if (req.system.length)
-    out.push({ role: 'system', content: req.system.map((b) => b.text).join('\n\n') });
+type InputItem = Record<string, unknown>;
+
+/**
+ * Map our provider-neutral conversation to Responses input items. Function calls and
+ * their outputs are top-level items (the canonical Responses shape), reasoning items
+ * captured from earlier turns replay verbatim, and volatile system blocks ride the
+ * first user item so the stable system text stays a byte-stable cached prefix —
+ * the same discipline as the Chat Completions adapter.
+ */
+function toInput(req: CompletionRequest): InputItem[] {
+  const out: InputItem[] = [];
+  const stable = req.system.filter((b) => !b.volatile).map((b) => b.text);
+  let carried = req.system.filter((b) => b.volatile).map((b) => b.text);
+  if (stable.length) out.push({ role: 'system', content: stable.join('\n\n') });
+  if (carried.length && !req.messages.some((m) => m.role === 'user'))
+    out.push({ role: 'user', content: carried.join('\n\n') });
   for (const m of req.messages) {
     if (m.role === 'assistant') {
-      for (const b of m.content) {
-        if (b.type === 'text') out.push({ role: 'assistant', content: b.text });
-        else if (b.type === 'tool_use')
+      const texts: string[] = [];
+      const flush = (): void => {
+        if (texts.length)
           out.push({
             role: 'assistant',
-            content: [
-              {
-                type: 'function_call',
-                call_id: b.id,
-                name: b.name,
-                arguments: JSON.stringify(b.input ?? {}),
-              },
-            ],
+            content: texts.map((text) => ({ type: 'output_text', text })),
           });
+        texts.length = 0;
+      };
+      for (const b of m.content) {
+        if (b.type === 'text') {
+          if (b.text) texts.push(b.text);
+        } else if (b.type === 'tool_use') {
+          flush();
+          out.push({
+            type: 'function_call',
+            call_id: b.id,
+            name: b.name,
+            arguments: stableJsonStringify(b.input ?? {}),
+          });
+        } else if (b.type === 'opaque' && b.provider === 'responses') {
+          flush();
+          out.push(b.block as InputItem);
+        }
       }
+      flush();
       continue;
     }
+    const parts: InputItem[] = [];
+    const texts: string[] = [...carried];
+    carried = [];
+    const flush = (): void => {
+      if (texts.length) parts.push({ type: 'input_text', text: texts.join('\n\n') });
+      texts.length = 0;
+      if (parts.length) out.push({ role: 'user', content: [...parts] });
+      parts.length = 0;
+    };
     for (const b of m.content) {
-      if (b.type === 'tool_result')
+      if (b.type === 'tool_result') {
+        flush();
         out.push({
-          role: 'user',
-          content: [{ type: 'function_call_output', call_id: b.toolUseId, output: b.content }],
+          type: 'function_call_output',
+          call_id: b.toolUseId,
+          output: b.isError ? `ERROR: ${b.content}` : b.content,
         });
-      else if (b.type === 'text') out.push({ role: 'user', content: b.text });
-      else if (b.type === 'image')
-        out.push({
-          role: 'user',
-          content: [{ type: 'input_image', image_url: `data:${b.mediaType};base64,${b.data}` }],
+      } else if (b.type === 'text') texts.push(b.text);
+      else if (b.type === 'image') {
+        if (texts.length) {
+          parts.push({ type: 'input_text', text: texts.join('\n\n') });
+          texts.length = 0;
+        }
+        parts.push({
+          type: 'input_image',
+          image_url: `data:${b.mediaType};base64,${b.data}`,
         });
+      }
     }
+    flush();
   }
   return out;
 }
@@ -91,7 +139,10 @@ function mapStop(
 /**
  * OpenAI Responses API provider (`kind = "responses"` endpoint). One POST to
  * `{base_url}/responses` with input items, tools as function tools, and usage
- * mapped to uncached/output. Implements the Provider interface in types.ts.
+ * mapped to uncached/cacheRead/output. Cache discipline mirrors the Chat
+ * Completions adapter: stable system prefix, volatile blocks carried into the
+ * first user item, sorted tools, stable JSON, `prompt_cache_key` routing.
+ * Implements the Provider interface in types.ts.
  */
 export class ResponsesProvider implements Provider {
   readonly name: string;
@@ -106,15 +157,23 @@ export class ResponsesProvider implements Provider {
       ...(req.turnEffort === undefined ? {} : { reasoning: { effort: openaiReasoning(req) } }),
       ...(req.tools.length
         ? {
-            tools: req.tools.map((t) => ({
-              type: 'function',
-              name: t.name,
-              description: t.description,
-              parameters: t.inputSchema,
-            })),
+            tools: [...req.tools]
+              .sort((a, b) => compareCodeUnits(a.name, b.name))
+              .map((t) => ({
+                type: 'function',
+                name: t.name,
+                description: t.description,
+                parameters: sortJsonKeys(t.inputSchema) as Record<string, unknown>,
+              })),
             parallel_tool_calls: true,
           }
         : {}),
+      ...(req.toolChoice?.type === 'tool'
+        ? { tool_choice: { type: 'function', name: req.toolChoice.name } }
+        : req.toolChoice?.type === 'none' && req.tools.length
+          ? { tool_choice: 'none' }
+          : {}),
+      ...(req.promptCacheKey ? { prompt_cache_key: req.promptCacheKey } : {}),
     };
     const signals = [AbortSignal.timeout(this.opts.timeoutMs), ...(req.signal ? [req.signal] : [])];
     let res: Response;
@@ -125,7 +184,7 @@ export class ResponsesProvider implements Provider {
           'content-type': 'application/json',
           ...authHeaders(this.opts.apiKey, this.opts.auth, this.opts.headers),
         },
-        body: JSON.stringify(body),
+        body: stableJsonStringify(body),
         signal: AbortSignal.any(signals),
       });
     } catch (err) {
@@ -165,8 +224,25 @@ export class ResponsesProvider implements Provider {
       );
     }
     const content: ContentBlock[] = [];
+    let reasoning = '';
     for (const item of data.output ?? []) {
-      if (item.type === 'function_call') {
+      if (item.type === 'reasoning') {
+        // Replay verbatim next turn (the API wants its reasoning items back in order);
+        // the summary doubles as the visible reasoning text.
+        if (item.id)
+          content.push({
+            type: 'opaque',
+            provider: 'responses',
+            block: {
+              type: 'reasoning',
+              id: item.id,
+              summary: item.summary ?? [],
+              ...(item.encrypted_content ? { encrypted_content: item.encrypted_content } : {}),
+            },
+          });
+        const summary = (item.summary ?? []).map((s) => s.text ?? '').join('');
+        if (summary) reasoning += summary;
+      } else if (item.type === 'function_call') {
         let input: unknown;
         try {
           input = JSON.parse(
@@ -181,10 +257,17 @@ export class ResponsesProvider implements Provider {
           name: item.name ?? '',
           input,
         });
+      } else if (item.type === 'message') {
+        for (const part of item.content ?? []) {
+          if (part.type === 'output_text' && part.text)
+            content.push({ type: 'text', text: part.text });
+        }
       } else if (typeof item.text === 'string' && item.text) {
         content.push({ type: 'text', text: item.text });
       }
     }
+    const inputTokens = data.usage?.input_tokens ?? 0;
+    const cached = Math.min(inputTokens, data.usage?.input_tokens_details?.cached_tokens ?? 0);
     return {
       model: data.model ?? req.model,
       stopReason: mapStop(
@@ -193,11 +276,12 @@ export class ResponsesProvider implements Provider {
         content.some((b) => b.type === 'tool_use'),
       ),
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage: {
-        uncached: data.usage?.input_tokens ?? 0,
+        uncached: inputTokens - cached,
         cacheWrite5m: 0,
         cacheWrite1h: 0,
-        cacheRead: 0,
+        cacheRead: cached,
         output: data.usage?.output_tokens ?? 0,
       },
     };

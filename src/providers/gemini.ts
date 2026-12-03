@@ -1,5 +1,11 @@
+import { estimateTokens } from '../core/tokens.js';
 import { ProviderError } from '../errors.js';
-import type { GeminiCacheManager } from './gemini-cache.js';
+import { stableJsonStringify } from './cache-pinning.js';
+import {
+  estimateGeminiContentsTokens,
+  type GeminiCacheManager,
+} from './gemini-cache.js';
+import { toGeminiTools } from './gemini-schema.js';
 import { geminiThinking } from './turn-effort.js';
 import type {
   CompletionRequest,
@@ -21,6 +27,8 @@ export interface GeminiOptions {
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
   functionCall?: { name?: string; args?: unknown };
   functionResponse?: { name?: string; response?: unknown };
   inlineData?: { mimeType: string; data: string };
@@ -39,7 +47,59 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
-function toContents(req: CompletionRequest): GeminiContent[] {
+/** Opaque payload for Gemini-only continuity data (thought signatures, thought parts). */
+interface GeminiOpaque {
+  thoughtSignature?: string;
+  part?: GeminiPart;
+}
+
+function geminiOpaque(b: ContentBlock): GeminiOpaque | undefined {
+  if (b.type !== 'opaque' || b.provider !== 'gemini') return undefined;
+  return b.block as GeminiOpaque;
+}
+
+/** One message as a Gemini content turn; undefined when nothing in it is sendable. */
+function messageContent(m: CompletionRequest['messages'][number], nameForId: Map<string, string>): GeminiContent | undefined {
+  const parts: GeminiPart[] = [];
+  if (m.role === 'assistant') {
+    let last: GeminiPart | undefined;
+    for (const b of m.content) {
+      if (b.type === 'text' && b.text) {
+        last = { text: b.text };
+        parts.push(last);
+      } else if (b.type === 'tool_use') {
+        last = { functionCall: { name: b.name, args: b.input ?? {} } };
+        parts.push(last);
+      } else {
+        const opaque = geminiOpaque(b);
+        if (opaque?.part) {
+          last = opaque.part;
+          parts.push(last);
+        } else if (opaque?.thoughtSignature && last) {
+          // Gemini 3 wants the signature back on the part it arrived with.
+          last.thoughtSignature = opaque.thoughtSignature;
+        }
+      }
+    }
+    return parts.length ? { role: 'model', parts } : undefined;
+  }
+  for (const b of m.content) {
+    if (b.type === 'tool_result')
+      parts.push({
+        functionResponse: {
+          name: nameForId.get(b.toolUseId) ?? b.toolUseId,
+          response: b.isError ? { error: b.content } : { result: b.content },
+        },
+      });
+    else if (b.type === 'text') parts.push({ text: b.text });
+    else if (b.type === 'image')
+      parts.push({ inlineData: { mimeType: b.mediaType, data: b.data } });
+  }
+  return parts.length ? { role: 'user', parts } : undefined;
+}
+
+/** Every message mapped, aligned by index (undefined = nothing sendable). */
+function mapMessages(req: CompletionRequest): (GeminiContent | undefined)[] {
   const nameForId = new Map<string, string>();
   for (const m of req.messages) {
     if (m.role !== 'assistant') continue;
@@ -47,34 +107,18 @@ function toContents(req: CompletionRequest): GeminiContent[] {
       if (b.type === 'tool_use') nameForId.set(b.id, b.name);
     }
   }
-  const out: GeminiContent[] = [];
-  for (const m of req.messages) {
-    if (m.role === 'assistant') {
-      const parts: GeminiPart[] = [];
-      for (const b of m.content) {
-        if (b.type === 'text' && b.text) parts.push({ text: b.text });
-        else if (b.type === 'tool_use')
-          parts.push({ functionCall: { name: b.name, args: b.input ?? {} } });
-      }
-      if (parts.length) out.push({ role: 'model', parts });
-      continue;
-    }
-    const parts: GeminiPart[] = [];
-    for (const b of m.content) {
-      if (b.type === 'tool_result')
-        parts.push({
-          functionResponse: {
-            name: nameForId.get(b.toolUseId) ?? b.toolUseId,
-            response: { result: b.content },
-          },
-        });
-      else if (b.type === 'text') parts.push({ text: b.text });
-      else if (b.type === 'image')
-        parts.push({ inlineData: { mimeType: b.mediaType, data: b.data } });
-    }
-    if (parts.length) out.push({ role: 'user', parts });
-  }
-  return out;
+  return req.messages.map((m) => messageContent(m, nameForId));
+}
+
+/** Volatile system text rides the first user content, after any cached prefix. */
+function prependVolatile(contents: GeminiContent[], volatileTexts: readonly string[]): GeminiContent[] {
+  if (!volatileTexts.length) return contents;
+  const parts = volatileTexts.map((text) => ({ text }));
+  const firstUser = contents.findIndex((c) => c.role === 'user');
+  if (firstUser === -1) return [{ role: 'user', parts }, ...contents];
+  return contents.map((c, i) =>
+    i === firstUser ? { ...c, parts: [...parts, ...(c.parts ?? [])] } : c,
+  );
 }
 
 function mapStop(r: string | undefined, hasCalls: boolean): StopReason {
@@ -87,7 +131,13 @@ function mapStop(r: string | undefined, hasCalls: boolean): StopReason {
 
 /**
  * Native Gemini provider: `generateContent` with function calling and usage
- * metadata. Plain `fetch`, no SDK. Implements the Provider interface in types.ts.
+ * metadata. Plain `fetch`, no SDK. Cache discipline mirrors the other
+ * adapters: stable system text in `system_instruction`, volatile blocks in
+ * the first user content (never dropped, even with an explicit cache entry),
+ * sorted tool declarations with schemas rewritten into Gemini's OpenAPI
+ * subset, stable JSON on the wire, and explicit context caching over the
+ * stable message prefix when it clears 32k tokens. Implements the Provider
+ * interface in types.ts.
  */
 export class GeminiProvider implements Provider {
   readonly name = 'gemini';
@@ -99,42 +149,65 @@ export class GeminiProvider implements Provider {
       '',
     );
 
-    let totalEstimated = 0;
-    for (const s of req.system) totalEstimated += Math.ceil(s.text.length / 4);
-    for (const t of req.tools) {
-      totalEstimated += Math.ceil(
-        (t.name.length + t.description.length + JSON.stringify(t.inputSchema).length) / 4,
-      );
+    const stableSystem = req.system.filter((b) => !b.volatile);
+    const volatileTexts = req.system.filter((b) => b.volatile).map((b) => b.text);
+    const mapped = mapMessages(req);
+    const allContents = mapped.filter((c): c is GeminiContent => c !== undefined);
+
+    // The cacheable prefix ends at the last model turn at or before the last
+    // message breakpoint, so the live request continues with a user turn.
+    const cachedLast = req.messageBreakpoints.length
+      ? Math.max(...req.messageBreakpoints)
+      : -1;
+    let prefixCount = 0;
+    if (allContents[0]?.role === 'user') {
+      let seen = 0;
+      for (let i = 0; i <= Math.min(cachedLast, mapped.length - 1); i++) {
+        const c = mapped[i];
+        if (!c) continue;
+        seen++;
+        if (c.role === 'model') prefixCount = seen;
+      }
     }
+    const prefixContents = allContents.slice(0, prefixCount);
 
-    const cacheEntry = this.opts.cacheManager
-      ? await this.opts.cacheManager.getOrCreateCache({
-          model: req.model,
-          system: req.system,
-          tools: req.tools,
-          estimatedTokens: totalEstimated,
-        })
-      : undefined;
+    let cacheEntry: { name: string } | undefined;
+    let sendContents = allContents;
+    if (this.opts.cacheManager && prefixCount < allContents.length) {
+      const estimatedTokens =
+        estimateTokens(stableSystem.map((b) => b.text).join('\n\n')) +
+        estimateTokens(stableJsonStringify(toGeminiTools(req.tools))) +
+        estimateGeminiContentsTokens(prefixContents);
+      const resolved = await this.opts.cacheManager.getOrCreateCache({
+        model: req.model,
+        system: req.system,
+        tools: req.tools,
+        contents: prefixContents,
+        estimatedTokens,
+        timeoutMs: this.opts.timeoutMs,
+      });
+      if (resolved) {
+        cacheEntry = resolved.entry;
+        sendContents = allContents.slice(resolved.covered);
+      }
+    }
+    const contents = prependVolatile(sendContents, volatileTexts);
 
-    const tools =
-      req.tools.length && !cacheEntry
-        ? [
-            {
-              functionDeclarations: req.tools.map((t) => ({
-                name: t.name,
-                description: t.description,
-                parameters: t.inputSchema,
-              })),
-            },
-          ]
-        : [];
+    const tools = cacheEntry ? [] : toGeminiTools(req.tools);
+    const toolConfig =
+      req.tools.length && req.toolChoice?.type === 'tool'
+        ? { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [req.toolChoice.name] } }
+        : req.tools.length && req.toolChoice?.type === 'none'
+          ? { functionCallingConfig: { mode: 'NONE' } }
+          : undefined;
     const body: Record<string, unknown> = {
       ...(cacheEntry ? { cachedContent: cacheEntry.name } : {}),
-      ...(!cacheEntry && req.system.length
-        ? { system_instruction: { parts: req.system.map((b) => ({ text: b.text })) } }
+      ...(!cacheEntry && stableSystem.length
+        ? { system_instruction: { parts: stableSystem.map((b) => ({ text: b.text })) } }
         : {}),
-      contents: toContents(req),
+      contents,
       ...(tools.length ? { tools } : {}),
+      ...(toolConfig ? { toolConfig } : {}),
       generationConfig: {
         maxOutputTokens: req.maxTokens,
         ...(geminiThinking(req) ? { thinkingConfig: geminiThinking(req) } : {}),
@@ -151,7 +224,7 @@ export class GeminiProvider implements Provider {
           ...(this.opts.headers ?? {}),
           ...(this.opts.apiKey ? { 'x-goog-api-key': this.opts.apiKey } : {}),
         },
-        body: JSON.stringify(body),
+        body: stableJsonStringify(body),
         signal: AbortSignal.any(signals),
       });
     } catch (err) {
@@ -192,16 +265,52 @@ export class GeminiProvider implements Provider {
     }
     const cand = data.candidates?.[0];
     const content: ContentBlock[] = [];
-    let call = 0;
+    let reasoning = '';
+    // Ids stay unique across turns (seeded by the calls already in history), so
+    // functionResponse name resolution never confuses two turns' calls.
+    let callSeq = 0;
+    for (const m of req.messages)
+      for (const b of m.content) if (b.type === 'tool_use') callSeq++;
     for (const p of cand?.content?.parts ?? []) {
-      if (typeof p.text === 'string' && p.text) content.push({ type: 'text', text: p.text });
-      if (p.functionCall)
+      if (p.thought) {
+        if (p.text) reasoning += p.text;
+        if (p.text || p.thoughtSignature)
+          content.push({
+            type: 'opaque',
+            provider: 'gemini',
+            block: {
+              part: {
+                ...(p.text ? { text: p.text } : {}),
+                thought: true,
+                ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {}),
+              },
+            } satisfies GeminiOpaque,
+          });
+        continue;
+      }
+      if (typeof p.text === 'string' && p.text) {
+        content.push({ type: 'text', text: p.text });
+        if (p.thoughtSignature)
+          content.push({
+            type: 'opaque',
+            provider: 'gemini',
+            block: { thoughtSignature: p.thoughtSignature } satisfies GeminiOpaque,
+          });
+      }
+      if (p.functionCall) {
         content.push({
           type: 'tool_use',
-          id: `call_${call++}`,
+          id: `call_${callSeq++}`,
           name: p.functionCall.name ?? '',
           input: p.functionCall.args ?? {},
         });
+        if (p.thoughtSignature)
+          content.push({
+            type: 'opaque',
+            provider: 'gemini',
+            block: { thoughtSignature: p.thoughtSignature } satisfies GeminiOpaque,
+          });
+      }
     }
     const cachedTokens = data.usageMetadata?.cachedContentTokenCount ?? 0;
     const promptTokens = data.usageMetadata?.promptTokenCount ?? 0;
@@ -213,6 +322,7 @@ export class GeminiProvider implements Provider {
         content.some((b) => b.type === 'tool_use'),
       ),
       content,
+      ...(reasoning ? { reasoning } : {}),
       usage: {
         uncached,
         cacheWrite5m: 0,

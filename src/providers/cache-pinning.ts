@@ -136,6 +136,16 @@ export function lastStableIndex(system: readonly SystemBlock[]): number {
 }
 
 /**
+ * Plain code-unit string order (stable across locales and ICU versions, unlike
+ * `localeCompare`). Every ordering that lands in prompt bytes — tool names above all —
+ * uses this, so the same tool set serializes identically in every environment.
+ */
+export function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
  * Recursively sort JSON object keys to guarantee deterministic byte serialization.
  */
 export function sortJsonKeys(val: unknown): unknown {
@@ -168,7 +178,7 @@ export function prefixHash(req: {
 }): string {
   const hash = createHash('sha256');
   for (const b of stableBlocks(req.system)) hash.update(`system:${b.text}\n`);
-  const sortedTools = [...req.tools].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedTools = [...req.tools].sort((a, b) => compareCodeUnits(a.name, b.name));
   for (const t of sortedTools)
     hash.update(`tool:${t.name}:${t.description}:${stableJsonStringify(t.inputSchema)}\n`);
   return hash.digest('hex');
@@ -198,8 +208,9 @@ export function cacheKeyFor(runId: string, prefix: string): string {
 export function pinPrefix(system: readonly SystemBlock[]): SystemBlock[] {
   const stable = stableBlocks(system);
   const vol = volatileBlocks(system);
-  if (!vol.length) return [...stable];
   // The breakpoint belongs on the last stable block: it ends the cacheable prefix.
+  // Mark it even when nothing is volatile — a single-block system (e.g. a helper
+  // subagent's) otherwise gets no system breakpoint at all.
   const pinned: SystemBlock[] = stable.map((b, i) => {
     const next: SystemBlock = { text: b.text, volatile: false };
     if (i === stable.length - 1) next.cacheBreakpoint = true;

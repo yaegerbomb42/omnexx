@@ -13,6 +13,7 @@
  * rewritten anyway), or when keeping the extras outside the prefix costs more than a bust.
  */
 import { z } from 'zod';
+import { compareCodeUnits } from '../../providers/cache-pinning.js';
 import type { ToolSpec } from '../../providers/types.js';
 import type { Tool } from '../../tools/types.js';
 import { fail } from '../../tools/types.js';
@@ -59,7 +60,7 @@ export function capabilitySignature(spec: ToolSpec): string {
   const schema = spec.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
   const req = new Set(schema.required ?? []);
   const params = Object.keys(schema.properties ?? {})
-    .sort((a, b) => a.localeCompare(b))
+    .sort(compareCodeUnits)
     .map((p) => (req.has(p) ? p : `${p}?`))
     .join(', ');
   const desc = spec.description.replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -70,7 +71,7 @@ export function capabilityDirective(extra: readonly ToolSpec[]): string | undefi
   if (!extra.length) return undefined;
   return [
     `[kernel:mounted_capabilities] Mounted since this tool list was frozen; call them by name or via ${CALL_CAPABILITY}({tool_name, arguments}):`,
-    ...[...extra].sort((a, b) => a.name.localeCompare(b.name)).map(capabilitySignature),
+    ...[...extra].sort((a, b) => compareCodeUnits(a.name, b.name)).map(capabilitySignature),
   ].join('\n');
 }
 
@@ -173,7 +174,7 @@ export class ToolEpoch {
         }));
     if (shouldBake) {
       const tools = [...prefixable.filter((t) => t.name !== CALL_CAPABILITY), this.proxy];
-      this.frozen = tools.map(toolSpec).sort((a, b) => a.name.localeCompare(b.name));
+      this.frozen = tools.map(toolSpec).sort((a, b) => compareCodeUnits(a.name, b.name));
       this.frozenTools = new Map(tools.map((t) => [t.name, t]));
       this.epochNo += 1;
       extraTools = [];

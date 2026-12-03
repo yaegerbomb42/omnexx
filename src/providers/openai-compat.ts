@@ -1,7 +1,7 @@
 import { ProviderError } from '../errors.js';
 import { authHeaders, type EndpointAuth } from './auth-headers.js';
 import { nemotronReasoningBudget, openaiReasoning } from './turn-effort.js';
-import { sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
+import { compareCodeUnits, sortJsonKeys, stableJsonStringify } from './cache-pinning.js';
 import type {
   CompletionRequest,
   CompletionResponse,
@@ -277,7 +277,7 @@ export class OpenAICompatProvider implements Provider {
       ...(req.tools.length
         ? {
             tools: [...req.tools]
-              .sort((a, b) => a.name.localeCompare(b.name))
+              .sort((a, b) => compareCodeUnits(a.name, b.name))
               .map((t) => ({
                 type: 'function',
                 function: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computePrefixHash } from '../../../src/agent/context.js';
 import { AnthropicProvider } from '../../../src/providers/anthropic.js';
 import {
@@ -12,7 +12,9 @@ import {
   injectPromptCaching,
   type CacheableMessage,
 } from '../../../src/providers/cache-headers.js';
+import { GeminiProvider } from '../../../src/providers/gemini.js';
 import { toChatMessages } from '../../../src/providers/openai-compat.js';
+import { ResponsesProvider } from '../../../src/providers/responses.js';
 import { CacheMeter } from '../../../src/telemetry/cache-meter.js';
 import type { CompletionRequest, SystemBlock, ToolSpec } from '../../../src/providers/types.js';
 
@@ -111,6 +113,20 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       expect(pinned[2]?.volatile).toBe(true);
       expect(pinned[3]?.text).toBe('volatile 2');
       expect(pinned[3]?.volatile).toBe(true);
+    });
+
+    it('pinPrefix marks the last stable block even when nothing is volatile', () => {
+      // A single-block system (a helper subagent's) must still get its breakpoint.
+      const pinned = pinPrefix([{ text: 'Helper system prompt', volatile: false }]);
+      expect(pinned).toHaveLength(1);
+      expect(pinned[0]?.cacheBreakpoint).toBe(true);
+
+      const multi = pinPrefix([
+        { text: 'stable 1', volatile: false },
+        { text: 'stable 2', volatile: false },
+      ]);
+      expect(multi[0]?.cacheBreakpoint).toBeUndefined();
+      expect(multi[1]?.cacheBreakpoint).toBe(true);
     });
 
     it('cacheKeyFor produces a stable shard key for the session across turns', () => {
@@ -273,6 +289,319 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const meter = new CacheMeter();
       expect(meter.getTurnRatio()).toBe(0);
       expect(meter.getSessionStats().overallHitRatio).toBe(0);
+    });
+  });
+
+  describe('5. Responses Wire Determinism & Cache Telemetry', () => {
+    const tools: ToolSpec[] = [
+      { name: 'zeta', description: 'z', inputSchema: { type: 'object', b: 2, a: 1 } },
+      { name: 'alpha', description: 'a', inputSchema: { type: 'object' } },
+    ];
+    const systemAt = (clock: string): SystemBlock[] => [
+      { text: 'Stable core', volatile: false },
+      { text: clock, volatile: true },
+      { text: 'Stable codemap', volatile: false },
+    ];
+    const reqAt = (clock: string, toolOrder: ToolSpec[]): CompletionRequest => ({
+      model: 'gpt-5',
+      maxTokens: 100,
+      messageBreakpoints: [0],
+      promptCacheKey: 'omnexx-run-1',
+      system: systemAt(clock),
+      tools: toolOrder,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'c1', name: 'alpha', input: { z: 1, a: 2 } }],
+        },
+        { role: 'user', content: [{ type: 'tool_result', toolUseId: 'c1', content: 'done' }] },
+      ],
+    });
+
+    function captureBodies(responses: unknown[]): { bodies: string[]; fetchFn: typeof fetch } {
+      const bodies: string[] = [];
+      let i = 0;
+      const fetchFn = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        bodies.push(init?.body as string);
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(responses[Math.min(i++, responses.length - 1)]),
+        });
+      }) as unknown as typeof fetch;
+      return { bodies, fetchFn };
+    }
+
+    it('volatile clock changes leave system item and tools byte-identical', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete(reqAt('Clock: T1', tools));
+      await p.complete(reqAt('Clock: T2', [...tools].reverse()));
+
+      const b1 = JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>;
+      const b2 = JSON.parse(bodies[1] ?? '{}') as Record<string, unknown>;
+      const input1 = b1.input as Record<string, unknown>[];
+      const input2 = b2.input as Record<string, unknown>[];
+
+      // System item: stable blocks only, identical across clock ticks.
+      expect(input1[0]).toEqual({ role: 'system', content: 'Stable core\n\nStable codemap' });
+      expect(input2[0]).toEqual(input1[0]);
+      // Tools: sorted by name regardless of input order, byte-identical.
+      expect(JSON.stringify(b1.tools)).toBe(JSON.stringify(b2.tools));
+      expect((b1.tools as { name: string }[]).map((t) => t.name)).toEqual(['alpha', 'zeta']);
+      // Volatile clock rides the first user item.
+      const firstUser = input1.find((it) => it.role === 'user');
+      expect(JSON.stringify(firstUser)).toContain('Clock: T1');
+      expect(JSON.stringify(input2.find((it) => it.role === 'user'))).toContain('Clock: T2');
+      // Cache routing key is sent.
+      expect(b1.prompt_cache_key).toBe('omnexx-run-1');
+    });
+
+    it('emits top-level function_call/function_call_output items with sorted arguments', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete(reqAt('Clock: T1', tools));
+      const input = (JSON.parse(bodies[0] ?? '{}') as { input: Record<string, unknown>[] }).input;
+      const call = input.find((it) => it.type === 'function_call');
+      expect(call).toMatchObject({ call_id: 'c1', name: 'alpha', arguments: '{"a":2,"z":1}' });
+      const output = input.find((it) => it.type === 'function_call_output');
+      expect(output).toMatchObject({ call_id: 'c1', output: 'done' });
+      // Not nested inside message content.
+      for (const it of input) {
+        if (Array.isArray(it.content))
+          for (const part of it.content as Record<string, unknown>[])
+            expect(part.type).not.toBe('function_call');
+      }
+    });
+
+    it('parses cached tokens into cacheRead and maps message items', async () => {
+      const { fetchFn } = captureBodies([
+        {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'hello' }] }],
+          usage: { input_tokens: 1000, output_tokens: 5, input_tokens_details: { cached_tokens: 800 } },
+        },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const res = await p.complete(reqAt('Clock: T1', tools));
+      expect(res.content).toEqual([{ type: 'text', text: 'hello' }]);
+      expect(res.usage).toMatchObject({ uncached: 200, cacheRead: 800, output: 5 });
+    });
+
+    it('maps toolChoice none and named-function choices', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete({ ...reqAt('Clock: T1', tools), toolChoice: { type: 'none' } });
+      await p.complete({ ...reqAt('Clock: T1', tools), toolChoice: { type: 'tool', name: 'alpha' } });
+      expect((JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>).tool_choice).toBe('none');
+      expect((JSON.parse(bodies[1] ?? '{}') as Record<string, unknown>).tool_choice).toEqual({
+        type: 'function',
+        name: 'alpha',
+      });
+    });
+
+    it('captures reasoning items as opaque blocks and replays them verbatim', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [
+            { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'thinking' }] },
+            { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
+          ],
+          usage: {},
+        },
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const res = await p.complete(reqAt('Clock: T1', tools));
+      expect(res.reasoning).toBe('thinking');
+      expect(res.content[0]).toMatchObject({ type: 'opaque', provider: 'responses' });
+
+      await p.complete({
+        ...reqAt('Clock: T2', tools),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+          { role: 'assistant', content: res.content },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'c9', content: 'ok' }] },
+        ],
+      });
+      const input = (JSON.parse(bodies[1] ?? '{}') as { input: Record<string, unknown>[] }).input;
+      const reasoningIdx = input.findIndex((it) => it.type === 'reasoning');
+      const callIdx = input.findIndex((it) => it.type === 'function_call');
+      expect(reasoningIdx).toBeGreaterThan(-1);
+      expect(input[reasoningIdx]).toMatchObject({ id: 'rs_1' });
+      expect(reasoningIdx).toBeLessThan(callIdx);
+    });
+  });
+
+  describe('6. Gemini Wire Determinism, Schema Subset & Thought Signatures', () => {
+    const gtools: ToolSpec[] = [
+      {
+        name: 'zeta',
+        description: 'z',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            u: { type: ['string', 'null'] },
+            c: { const: 'x' },
+            r: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'number' } },
+            o: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+            f: { type: 'string', format: 'uuid' },
+            n: { type: 'integer', enum: [1, 2] },
+          },
+        },
+      },
+      { name: 'alpha', description: 'a', inputSchema: { type: 'object' } },
+    ];
+    const greq = (clock: string): CompletionRequest => ({
+      model: 'gemini-2.0-flash',
+      maxTokens: 100,
+      messageBreakpoints: [0],
+      system: [
+        { text: 'Stable core', volatile: false },
+        { text: clock, volatile: true },
+      ],
+      tools: gtools,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    });
+
+    function captureBodies(responses: unknown[]): { bodies: string[]; fetchFn: typeof fetch } {
+      const bodies: string[] = [];
+      let i = 0;
+      const fetchFn = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        bodies.push(init?.body as string);
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(responses[Math.min(i++, responses.length - 1)]),
+        });
+      }) as unknown as typeof fetch;
+      return { bodies, fetchFn };
+    }
+    const okResponse = {
+      candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 1 },
+    };
+
+    it('stable system_instruction and sorted declarations are clock-independent', async () => {
+      const { bodies, fetchFn } = captureBodies([okResponse]);
+      const p = new GeminiProvider({ apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete(greq('Clock: T1'));
+      await p.complete({ ...greq('Clock: T2'), tools: [...gtools].reverse() });
+
+      const b1 = JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>;
+      const b2 = JSON.parse(bodies[1] ?? '{}') as Record<string, unknown>;
+      expect(b1.system_instruction).toEqual({ parts: [{ text: 'Stable core' }] });
+      expect(b2.system_instruction).toEqual(b1.system_instruction);
+      expect(JSON.stringify(b1.tools)).toBe(JSON.stringify(b2.tools));
+      const decls = (b1.tools as { functionDeclarations: { name: string }[] }[])[0]
+        ?.functionDeclarations;
+      expect(decls?.map((d) => d.name)).toEqual(['alpha', 'zeta']);
+      // Volatile clock rides the first user content, ahead of the message text.
+      const contents = b1.contents as { parts: { text?: string }[] }[];
+      expect(contents[0]?.parts.map((pt) => pt.text)).toEqual(['Clock: T1', 'hi']);
+    });
+
+    it('rewrites schemas into the Gemini OpenAPI subset', async () => {
+      const { bodies, fetchFn } = captureBodies([okResponse]);
+      const p = new GeminiProvider({ apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete(greq('Clock: T1'));
+      const body = bodies[0] ?? '';
+      expect(body).not.toContain('additionalProperties');
+      expect(body).not.toContain('propertyNames');
+      expect(body).not.toContain('oneOf');
+      expect(body).not.toContain('uuid');
+
+      const decls = (JSON.parse(body) as { tools: { functionDeclarations: { name: string; parameters: Record<string, unknown> }[] }[] })
+        .tools[0]?.functionDeclarations;
+      const zeta = decls?.find((d) => d.name === 'zeta');
+      const props = zeta?.parameters.properties as Record<string, Record<string, unknown>>;
+      expect(props.u).toMatchObject({ type: 'string', nullable: true });
+      expect(props.c).toMatchObject({ type: 'string', enum: ['x'] });
+      // Record schemas widen to a free-form object (propertyNames/additionalProperties dropped).
+      expect(props.r).toMatchObject({ type: 'object' });
+      expect(props.o?.anyOf).toHaveLength(2);
+      expect(props.f).toMatchObject({ type: 'string' });
+      expect(props.f?.format).toBeUndefined();
+      expect(props.n?.anyOf).toEqual([
+        { type: 'integer', minimum: 1, maximum: 1 },
+        { type: 'integer', minimum: 2, maximum: 2 },
+      ]);
+    });
+
+    it('maps toolChoice to toolConfig modes', async () => {
+      const { bodies, fetchFn } = captureBodies([okResponse]);
+      const p = new GeminiProvider({ apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete({ ...greq('Clock: T1'), toolChoice: { type: 'none' } });
+      await p.complete({ ...greq('Clock: T1'), toolChoice: { type: 'tool', name: 'alpha' } });
+      expect((JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>).toolConfig).toEqual({
+        functionCallingConfig: { mode: 'NONE' },
+      });
+      expect((JSON.parse(bodies[1] ?? '{}') as Record<string, unknown>).toolConfig).toEqual({
+        functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['alpha'] },
+      });
+    });
+
+    it('round-trips thoughtSignatures on functionCall parts and keeps call ids unique', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'reasoning...', thought: true, thoughtSignature: 'sig-thought' },
+                  { functionCall: { name: 'alpha', args: { x: 1 } }, thoughtSignature: 'sig-call' },
+                ],
+              },
+              finishReason: 'TOOL_CALL',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 1 },
+        },
+        okResponse,
+      ]);
+      const p = new GeminiProvider({ apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const first = await p.complete({
+        ...greq('Clock: T1'),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+          {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'call_0', name: 'alpha', input: {} }],
+          },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'call_0', content: 'ok' }] },
+        ],
+      });
+      expect(first.reasoning).toBe('reasoning...');
+      const call = first.content.find((b) => b.type === 'tool_use');
+      // Seeded past the history's existing call_0, so ids never collide across turns.
+      expect(call).toMatchObject({ id: 'call_1', name: 'alpha' });
+
+      await p.complete({
+        ...greq('Clock: T2'),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+          { role: 'assistant', content: first.content },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'call_1', content: 'done' }] },
+        ],
+      });
+      const body = JSON.parse(bodies[1] ?? '{}') as {
+        contents: { role?: string; parts?: Record<string, unknown>[] }[];
+      };
+      const modelTurn = body.contents.find((c) => c.role === 'model');
+      expect(modelTurn?.parts?.[0]).toMatchObject({ thought: true, thoughtSignature: 'sig-thought' });
+      expect(modelTurn?.parts?.[1]).toMatchObject({ thoughtSignature: 'sig-call' });
+      expect(modelTurn?.parts?.[1]?.functionCall).toMatchObject({ name: 'alpha' });
+      const resultTurn = body.contents.at(-1);
+      expect(resultTurn?.parts?.[0]?.functionResponse).toMatchObject({ name: 'alpha' });
     });
   });
 });
