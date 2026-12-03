@@ -42,6 +42,12 @@ export interface EvalTaskResult {
   wall_ms: number;
   usd: number;
   error?: string;
+  /** omnexx mode: cache reads / all input tokens. */
+  cache_hit_rate?: number;
+  /** omnexx mode: the copied run folder (state.json, events.jsonl). */
+  run_dir?: string;
+  /** omnexx mode: where verify ran (the run's worktree). */
+  verify_dir?: string;
 }
 
 /** Aggregate evaluation summary across all tasks in a run. */

@@ -37,6 +37,12 @@ export interface OmnexxRunnerOptions {
   context?: 'lean' | 'full';
   /** A metering proxy every model call goes through; `model` is then that endpoint's model id. */
   meter?: Meter | undefined;
+  /** The CLI to run (default: this repo's built dist/cli.js); the eval self-test passes a stub. */
+  cli?: string | undefined;
+  /** Gate commands for the run; default: the task repo's `npm run typecheck` / `npm test`. */
+  gates?: string[] | undefined;
+  /** Extra `omnexx run` flags, e.g. `--mode auto --micro-model nim:...`. */
+  runArgs?: string[] | undefined;
 }
 
 /**
@@ -52,9 +58,13 @@ export class OmnexxRunner extends AgentRunner {
     this.opts = opts;
   }
 
+  private get cli(): string {
+    return this.opts.cli ?? CLI;
+  }
+
   override async isAvailable(): Promise<boolean> {
-    if (!existsSync(CLI)) return false;
-    const { stdout } = await this.spawnWithTimeout('node', [CLI, '--version'], {
+    if (!existsSync(this.cli)) return false;
+    const { stdout } = await this.spawnWithTimeout('node', [this.cli, '--version'], {
       timeoutMs: 10_000,
     });
     return stdout.trim().length > 0;
@@ -67,7 +77,7 @@ export class OmnexxRunner extends AgentRunner {
     await writeFile(goalFile, goal, 'utf-8');
     const hours = this.opts.hours ?? 0.5;
     const args = [
-      CLI,
+      this.cli,
       'run',
       '--goal-file',
       goalFile,
@@ -76,12 +86,16 @@ export class OmnexxRunner extends AgentRunner {
     ];
     // Not --quiet: the live feed is what bench:watch shows.
     args.push('--hours', String(hours), '--push', 'none');
-    if (await hasScript(workDir, 'typecheck')) args.push('--gate', 'npm run typecheck');
-    if (await hasScript(workDir, 'test')) args.push('--gate', 'npm test');
+    if (this.opts.gates) for (const g of this.opts.gates) args.push('--gate', g);
+    else {
+      if (await hasScript(workDir, 'typecheck')) args.push('--gate', 'npm run typecheck');
+      if (await hasScript(workDir, 'test')) args.push('--gate', 'npm test');
+    }
+    args.push(...(this.opts.runArgs ?? []));
 
     this.opts.meter?.reset();
     const start = Date.now();
-    const { timedOut } = await this.spawnWithTimeout('node', args, {
+    const { timedOut, exitCode, stdout, stderr } = await this.spawnWithTimeout('node', args, {
       cwd: workDir,
       env: {
         ...process.env,
@@ -106,7 +120,12 @@ export class OmnexxRunner extends AgentRunner {
       console.warn(`  could not save the omnexx run log: ${String(e)}`);
     });
     const state = await latestState(home);
-    if (!state) throw new Error(`omnexx left no run state in ${home}`);
+    if (!state) {
+      const tail = `${stderr}\n${stdout}`.trim().split('\n').slice(-6).join(' | ');
+      throw new Error(
+        `omnexx exited ${String(exitCode)} and left no run state in ${home}${tail ? `: ${tail}` : ''}`,
+      );
+    }
     const metrics = this.opts.meter
       ? meterMetrics(this.opts.meter.totals(), wall_ms)
       : metricsFromState(state, wall_ms);
