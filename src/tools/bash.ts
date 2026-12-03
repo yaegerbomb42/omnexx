@@ -6,6 +6,7 @@ import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
+import { diffDigest } from './diff-digest.js';
 import { foldOutputNoise } from './output-compress.js';
 import { installDigest } from './install-digest.js';
 import { testSummary } from './output-summary.js';
@@ -361,11 +362,12 @@ export const bashTool: Tool<typeof schema> = {
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // Digest chain on RAW output (folding first would eat install totals/audit and
     // diagnostic detail): test failures, compiler diagnostics (root-cause-first),
-    // package-manager runs; anything else stays on trimOutput.
+    // package-manager runs, diffs; anything else stays on trimOutput.
     const body =
       (testDigest(command, r.output, id, { cwd: r.cwd ?? ctx.jail.root }) ??
         diagnosticDigest(r.output, id) ??
         installDigest(r.output, id) ??
+        diffDigest(r.output, id) ??
         trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
