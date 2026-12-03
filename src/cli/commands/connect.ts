@@ -190,14 +190,6 @@ export const register: CommandRegistrar = (program: Command, io: CliIO, setExit)
     });
 
   program
-    .command('serve-email', { hidden: true })
-    .description('the email MCP server over stdio (started by the email connector)')
-    .action(async () => {
-      const { serveEmail } = await import('../../integrations/email/server.js');
-      await serveEmail(io.env);
-    });
-
-  program
     .command('disconnect <name>')
     .description('remove a connected app and forget its sign-in and tokens')
     .action(async (name: string) => {

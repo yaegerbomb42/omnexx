@@ -337,7 +337,7 @@ describe('bash + read_log', () => {
       'rm -rf ../',
       'git push --force',
       'echo $ANTHROPIC_API_KEY',
-      'echo x > /tmp/elsewhere.txt',
+      'echo x > /etc/elsewhere.txt',
     ]) {
       const r = await bashTool.run({ command: cmd }, ctx);
       expect(r.isError, cmd).toBe(true);
