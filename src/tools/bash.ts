@@ -34,6 +34,7 @@ import {
   type BashLeaseEntry,
 } from './bash-lease.js';
 import { fail, ok, type Tool } from './types.js';
+import { trackerFor, withHint } from '../guard/stagnation.js';
 
 export const HEAD_LINES = 12;
 export const TAIL_LINES = 20;
@@ -263,7 +264,17 @@ export const bashTool: Tool<typeof schema> = {
         reason: verdict.reason,
         command: input.command,
       });
-      return fail(`refused by policy (${verdict.rule}): ${verdict.reason}`);
+      return fail(
+        withHint(
+          `refused by policy (${verdict.rule}): ${verdict.reason}`,
+          trackerFor(ctx).observe({
+            name: 'bash',
+            input: { command: input.command },
+            result: `refused by policy (${verdict.rule}): ${verdict.reason}`,
+            outcome: 'error',
+          }),
+        ),
+      );
     }
     const sessionName = inferSession(command, input.session);
     // Read-only result lease: an identical leaseable command on an unchanged tree returns
@@ -293,7 +304,18 @@ export const bashTool: Tool<typeof schema> = {
         leaseEntry.editedFp === editedFingerprint(ctx.edited)
       ) {
         ctx.events.emit('tool.leased', { tool: 'bash', command, logId: leaseEntry.logId });
-        const text = `[exit ${String(leaseEntry.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`;
+        // Stagnation still observes leased repeats: replay the original shaped body so
+        // the streak (and its error signature) continues across pointer hits.
+        const hint = trackerFor(ctx).observe({
+          name: 'bash',
+          input: { command: input.command },
+          result: leaseEntry.body ?? leasePointer(leaseEntry, normalized),
+          outcome: leaseEntry.exitCode === 0 ? 'ok' : 'error',
+        });
+        const text = withHint(
+          `[exit ${String(leaseEntry.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`,
+          hint,
+        );
         return leaseEntry.exitCode === 0 ? ok(text) : fail(text);
       }
     }
@@ -373,7 +395,18 @@ export const bashTool: Tool<typeof schema> = {
         trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
-    const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
+    const succeeded = peeked || (r.exitCode === 0 && !r.timedOut);
+    // Stagnation: the 2nd identical failure (or identical success with no edits between)
+    // carries a specific recovery hint; the hard guard ends the cycle at the 3rd. The
+    // shaped body is the observed result — it is what the model saw, and lease entries
+    // store it so pointer hits replay the same streak.
+    const hint = trackerFor(ctx).observe({
+      name: 'bash',
+      input: { command: input.command },
+      result: body,
+      outcome: succeeded ? 'ok' : 'error',
+    });
+    const text = withHint(`[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`, hint);
     if (leases) {
       // Session facts first: cwd/env mutations by THIS call govern the next call's key.
       if (r.cwd) setLastCwd(leases, sessionName, r.cwd);
@@ -395,7 +428,10 @@ export const bashTool: Tool<typeof schema> = {
           isStrictFileRead(command)
         ) {
           ctx.events.emit('tool.leased', { tool: 'bash', command, logId: leaseEntry.logId });
-          const ptext = `[exit ${String(r.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`;
+          const ptext = withHint(
+            `[exit ${String(r.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`,
+            hint,
+          );
           return r.exitCode === 0 ? ok(ptext) : fail(ptext);
         }
         setLease(leases, sessionName, leaseCwd, normalized, {
@@ -409,10 +445,11 @@ export const bashTool: Tool<typeof schema> = {
           logId: id,
           mutSeq: getMutSeq(leases),
           editedFp: editedFingerprint(ctx.edited),
+          body,
         });
       }
     }
-    return peeked || (r.exitCode === 0 && !r.timedOut) ? ok(text) : fail(text);
+    return succeeded ? ok(text) : fail(text);
   },
 };
 

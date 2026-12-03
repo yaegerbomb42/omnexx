@@ -11,6 +11,7 @@ import { formatHits, LIST_MAX, matchCounts } from './search-format.js';
 import { packSearchResults, type PackedSymbol } from './search-pack.js';
 import { extractSymbols } from './outline.js';
 import { fail, ok, type Tool } from './types.js';
+import { trackerFor, withHint } from '../guard/stagnation.js';
 
 export const MAX_HITS = 100;
 export const SKIP_DIRS = new Set([
@@ -260,7 +261,15 @@ export const searchTool: Tool<typeof schema> = {
         (await viaRg(pattern, dir, input.glob, target, atHome)) ??
         (await viaJs(pattern, dir, input.glob, target));
       const counts = matchCounts(lines);
-      if (!counts.size) return ok(`${literalNote}no matches`);
+      if (!counts.size) {
+        const hint = trackerFor(ctx).observe({
+          name: 'search',
+          input,
+          result: 'no matches',
+          outcome: 'empty',
+        });
+        return ok(withHint(`${literalNote}no matches`, hint));
+      }
       const total = [...counts.values()].reduce((a, b) => a + b, 0);
       const capped = [...counts].filter(([, n]) => n >= PER_FILE).map(([f]) => f);
       const perFile =
@@ -277,9 +286,18 @@ export const searchTool: Tool<typeof schema> = {
               return abs.startsWith(resolve(dir)) ? symbolsForFile(abs) : Promise.resolve(undefined);
             },
           });
-      return ok(literalNote + ctx.redactor.text(formatted) + perFile);
+      const body = literalNote + ctx.redactor.text(formatted) + perFile;
+      const hint = trackerFor(ctx).observe({ name: 'search', input, result: body, outcome: 'ok' });
+      return ok(withHint(body, hint));
     } catch (err) {
-      return fail(`search failed: ${(err as Error).message}`);
+      const message = `search failed: ${(err as Error).message}`;
+      const hint = trackerFor(ctx).observe({
+        name: 'search',
+        input,
+        result: message,
+        outcome: 'error',
+      });
+      return fail(withHint(message, hint));
     }
   },
 };

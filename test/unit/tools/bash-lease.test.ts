@@ -170,8 +170,12 @@ describe('bash lease: git tree mode', () => {
     expect(calls()).toBe(1); // executor invoked once
     expect(second.content).toContain('unchanged since turn 3');
     expect(second.content).toContain('leased');
-    expect(second.content.length).toBeLessThanOrEqual(160);
-    expect(second.content.length / first.content.length).toBeLessThan(0.25);
+    // Round 14's stagnation hint rides on the 2nd repeat (one-time, ≤201 chars with
+    // its separator); the pointer itself keeps the ≤160 bound.
+    expect(second.content).toContain('[stagnation]');
+    const pointer = second.content.split('\n[stagnation]')[0] ?? '';
+    expect(pointer.length).toBeLessThanOrEqual(160);
+    expect(pointer.length / first.content.length).toBeLessThan(0.25);
   });
 
   it('3 repeats of a ~500-char output save ≥75% of repeat chars', async () => {
@@ -181,12 +185,19 @@ describe('bash lease: git tree mode', () => {
     const outs: string[] = [];
     for (let i = 0; i < 3; i++) outs.push((await bashTool.run({ command: 'git status' }, ctx)).content);
     expect(calls()).toBe(1);
-    const total = outs.reduce((n, s) => n + s.length, 0);
+    // The one-time stagnation hint (Round 14) rides on repeat 2 only; strip it to
+    // measure the lease's own repeat savings, and bound the raw total separately.
+    const pointers = outs.map((s) => s.split('\n[stagnation]')[0] ?? '');
+    expect(outs[1]).toContain('[stagnation]');
+    expect(outs[2]).not.toContain('[stagnation]');
+    const total = pointers.reduce((n, s) => n + s.length, 0);
     const unleased = 3 * (outs[0]?.length ?? 0);
     expect(total).toBeLessThanOrEqual((outs[0]?.length ?? 0) + 2 * 160);
     expect(1 - total / unleased).toBeGreaterThanOrEqual(0.5);
     const repeatSaved = 1 - (total - (outs[0]?.length ?? 0)) / (2 * (outs[0]?.length ?? 1));
     expect(repeatSaved).toBeGreaterThanOrEqual(0.75);
+    const rawTotal = outs.reduce((n, s) => n + s.length, 0);
+    expect(rawTotal).toBeLessThanOrEqual(total + 201);
   });
 
   it('a tree change re-executes and returns fresh bytes', async () => {
@@ -322,7 +333,8 @@ describe('bash lease: non-git output mode', () => {
     const second = await bashTool.run({ command: 'cat f.txt' }, ctx);
     expect(calls()).toBe(2); // executed again — bytes compared, execution not skipped
     expect(second.content).toContain('leased');
-    expect(second.content.length).toBeLessThanOrEqual(160);
+    expect(second.content).toContain('[stagnation]');
+    expect((second.content.split('\n[stagnation]')[0] ?? '').length).toBeLessThanOrEqual(160);
     await writeFile(join(root, 'f.txt'), 'new bytes here');
     const third = await bashTool.run({ command: 'cat f.txt' }, ctx);
     expect(third.content).toContain('new bytes here');

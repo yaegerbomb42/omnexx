@@ -37,6 +37,12 @@ export interface BashLeaseEntry {
   mutSeq: number;
   /** Fingerprint of ctx.edited at store time (edit-tool writes anywhere, incl. ignored). */
   editedFp: string;
+  /**
+   * The shaped body shown for the original call. Pointer hits replay it to the
+   * stagnation tracker (guard/stagnation.ts) so error/result streaks continue
+   * across leased repeats instead of resetting on the pointer text.
+   */
+  body?: string;
 }
 
 /** Below this, the pointer costs more than the output it replaces. */
@@ -129,6 +135,7 @@ export function getLease(
       logId: e.logId,
       mutSeq: typeof e.mutSeq === 'number' ? e.mutSeq : -1,
       editedFp: typeof e.editedFp === 'string' ? e.editedFp : '',
+      ...(typeof e.body === 'string' ? { body: e.body } : {}),
     };
   } catch {
     return undefined;

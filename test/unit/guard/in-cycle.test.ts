@@ -66,17 +66,84 @@ describe('InCycleWatch', () => {
     expect(w.afterTurn(3, 0, [call()])).toMatchObject({ signal: 'repeated_tool_call' });
   });
 
-  it('errored calls do not count: a retry after failure is recovery, not a loop', () => {
+  it('identical failures count: the 3rd identical error ends the cycle', () => {
     const w = new InCycleWatch({ ...limits, noEditTurns: 99 }, () => 0);
     const failed = { name: 'bash', input: { command: 'make' }, result: 'boom', isError: true };
     expect(w.afterTurn(1, 0, [failed])).toBeUndefined();
     expect(w.afterTurn(2, 0, [failed])).toBeUndefined();
-    expect(w.afterTurn(3, 0, [failed])).toBeUndefined();
-    // And the retry that then succeeds starts its own streak.
+    expect(w.afterTurn(3, 0, [failed])).toMatchObject({ signal: 'repeated_tool_call' });
+  });
+
+  it('a changed error resets the streak; a success resets it too', () => {
+    const w = new InCycleWatch({ ...limits, noEditTurns: 99 }, () => 0);
+    const fail = (result: string) => ({
+      name: 'bash',
+      input: { command: 'make' },
+      result,
+      isError: true,
+    });
+    expect(w.afterTurn(1, 0, [fail('boom 1')])).toBeUndefined();
+    expect(w.afterTurn(2, 0, [fail('boom 2')])).toBeUndefined();
+    expect(w.afterTurn(3, 0, [fail('boom 2')])).toBeUndefined();
     const ok = { name: 'bash', input: { command: 'make' }, result: 'ok' };
     expect(w.afterTurn(4, 0, [ok])).toBeUndefined();
-    expect(w.afterTurn(5, 0, [ok])).toBeUndefined();
-    expect(w.afterTurn(6, 0, [ok])).toMatchObject({ signal: 'repeated_tool_call' });
+    expect(w.afterTurn(5, 0, [fail('boom 2')])).toBeUndefined();
+    expect(w.afterTurn(6, 0, [fail('boom 2')])).toBeUndefined();
+    expect(w.afterTurn(7, 0, [fail('boom 2')])).toMatchObject({ signal: 'repeated_tool_call' });
+  });
+
+  it('the same failure across edits fires and names the edits', () => {
+    let edits = 0;
+    const w = new InCycleWatch({ ...limits, noEditTurns: 99 }, () => edits);
+    const failed = {
+      name: 'bash',
+      input: { command: 'npm test' },
+      result: 'FAIL\nAssertionError: expected 1 to be 2',
+      isError: true,
+    };
+    expect(w.afterTurn(1, 0, [failed])).toBeUndefined();
+    edits = 1;
+    expect(w.afterTurn(2, 0, [failed])).toBeUndefined();
+    edits = 2;
+    const finding = w.afterTurn(3, 0, [failed]);
+    expect(finding).toMatchObject({ signal: 'repeated_tool_call' });
+    expect(finding?.detail).toContain('same failure after 2 edits');
+    expect(finding?.detail).toContain('read the failing assertion');
+  });
+
+  it('varied zero-result searches accumulate one streak and fire at 3', () => {
+    const w = new InCycleWatch({ ...limits, noEditTurns: 15 }, () => 0);
+    const s = (pattern: string, path?: string) => ({
+      name: 'search',
+      input: path ? { pattern, path } : { pattern },
+      result: 'no matches',
+    });
+    expect(w.afterTurn(1, 0, [s('fooBar')])).toBeUndefined();
+    expect(w.afterTurn(2, 0, [s('foo_bar')])).toBeUndefined();
+    const finding = w.afterTurn(3, 0, [s('FooBar()')]);
+    expect(finding).toMatchObject({ signal: 'repeated_tool_call' });
+    expect(finding?.detail).toContain('0 results 3 times');
+    expect(finding?.detail).toContain('broaden the pattern');
+    // A different scope is a different search, not a repeat.
+    const w2 = new InCycleWatch({ ...limits, noEditTurns: 99 }, () => 0);
+    expect(w2.afterTurn(1, 0, [s('fooBar')])).toBeUndefined();
+    expect(w2.afterTurn(2, 0, [s('fooBar', 'src')])).toBeUndefined();
+    expect(w2.afterTurn(3, 0, [s('fooBar', 'src')])).toBeUndefined();
+  });
+
+  it('A-B-A-B alternation fires at the 4th call, before either count reaches 3', () => {
+    const w = new InCycleWatch({ ...limits, noEditTurns: 99 }, () => 0);
+    const call = (path: string) => ({
+      name: 'read',
+      input: { path },
+      result: `content of ${path}`,
+    });
+    expect(w.afterTurn(1, 0, [call('a.ts')])).toBeUndefined();
+    expect(w.afterTurn(2, 0, [call('b.ts')])).toBeUndefined();
+    expect(w.afterTurn(3, 0, [call('a.ts')])).toBeUndefined();
+    const finding = w.afterTurn(4, 0, [call('b.ts')]);
+    expect(finding).toMatchObject({ signal: 'repeated_tool_call' });
+    expect(finding?.detail).toContain('alternating');
   });
 });
 
