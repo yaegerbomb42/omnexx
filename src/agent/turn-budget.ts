@@ -185,3 +185,23 @@ export function estimateRequestTokens(
 ): number {
   return estimateTokens(JSON.stringify([system.map((b) => b.text), tools, messages]));
 }
+
+/**
+ * Cap one tool result at the plan's per-tool ceiling: head and tail kept, the middle cut with
+ * a note naming the ceiling and how to see the rest. Tools with their own tighter caps (bash
+ * at ~1.5k tokens) pass through untouched; the ceiling only binds results that would eat the
+ * per-turn budget on their own. `omitted` is 0 when nothing was cut.
+ */
+export function capToolOutput(
+  content: string,
+  ceilingTokens: number,
+): { content: string; omitted: number } {
+  const maxChars = ceilingTokens * CHARS_PER_TOKEN;
+  if (content.length <= maxChars) return { content, omitted: 0 };
+  const note = `\n… [output cut to the ${String(ceilingTokens)}-token per-tool ceiling; ${String(content.length)} chars total — narrow the call (a range, a filter, head/tail) to see the rest]\n`;
+  const room = Math.max(0, maxChars - note.length);
+  const headChars = Math.floor(room * 0.65);
+  const tailChars = room - headChars;
+  const capped = `${content.slice(0, headChars)}${note}${tailChars ? content.slice(-tailChars) : ''}`;
+  return { content: capped, omitted: content.length - headChars - tailChars };
+}

@@ -38,6 +38,7 @@ import {
   type Usage,
 } from '../providers/types.js';
 import type { Tool, ToolContext } from '../tools/types.js';
+import { rebuildReadsCache } from '../tools/read.js';
 import { autoLoadToolGroup, type LoadedToolsState } from '../tools/request-tools.js';
 import {
   contextTokens,
@@ -54,7 +55,7 @@ import {
   DEFAULT_KEEP_TURNS,
 } from './rolling-memory.js';
 import { turnRequest } from './context.js';
-import { TurnBudgetAllocator, type TurnBudgetPlan } from './turn-budget.js';
+import { capToolOutput, TurnBudgetAllocator, type TurnBudgetPlan } from './turn-budget.js';
 import { VerificationCoalescer } from './redundant-read.js';
 import {
   ToolEpoch,
@@ -635,7 +636,8 @@ export async function runAgentLoop(
       turnMaxTokens = plan.maxTokens;
       if (plan.compactedMessages) {
         messages = plan.compactedMessages;
-        deps.toolCtx.reads?.clear();
+        // Keep dedup for reads the GC kept; drop entries whose results it removed.
+        if (deps.toolCtx.reads) rebuildReadsCache(deps.toolCtx.reads, messages);
         pendingFold = true;
         deps.events.emit('kernel.gc', {
           turn: turns,
@@ -680,8 +682,8 @@ export async function runAgentLoop(
           messages = condensed.messages;
           lastCondenseTurn = turns;
           pendingFold = true;
-          // Earlier read results are gone from the context now; let `read` return them again.
-          deps.toolCtx.reads?.clear();
+          // Read results folded into the note are gone; ones in the kept tail still dedup.
+          if (deps.toolCtx.reads) rebuildReadsCache(deps.toolCtx.reads, messages);
           rolling.onNote?.(condensed.note, turns);
           deps.events.emit('context.condensed', {
             turn: turns,
@@ -698,19 +700,24 @@ export async function runAgentLoop(
       const effective = budgetPlan
         ? { ...settings, budget: budgetPlan.compactionTarget }
         : settings;
+      const rewriteKinds: string[] = [];
       messages = await manageContext(
         messages,
         ctx.anchor ?? ctx.first,
         ctx.pinned ? { ...effective, pinned: ctx.pinned } : effective,
         deps.compaction.summarize,
         ({ kind, ...rest }) => {
-          // Earlier read results are gone from the context now; let `read` return them again.
-          if (kind === 'cleared' || kind === 'compacted') deps.toolCtx.reads?.clear();
-          // Any history rewrite is a fold: the epoch resets with the mounted set this turn.
-          if (kind !== 'compact_failed') pendingFold = true;
+          // Any history rewrite (prune, clear, fold, digest) can stub or drop read results.
+          if (kind !== 'compact_failed') {
+            pendingFold = true;
+            rewriteKinds.push(kind);
+          }
           deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
         },
       );
+      // Rebuild dedup from the kept tail: surviving reads still dedup, folded ones re-read.
+      if (rewriteKinds.length && deps.toolCtx.reads)
+        rebuildReadsCache(deps.toolCtx.reads, messages);
     }
 
     // Prompt-cache epoch: req.tools and req.system stay byte-identical within an epoch.
@@ -1338,6 +1345,18 @@ export async function runAgentLoop(
       }
       const rawToolOutput = content;
       content = deps.toolCtx.redactor.text(content);
+      // Per-tool ceiling from the turn-budget plan: one huge result must not eat the turn.
+      if (budgetPlan) {
+        const capped = capToolOutput(content, budgetPlan.toolOutputCeiling);
+        if (capped.omitted > 0) {
+          content = capped.content;
+          deps.events.emit('tool.output_capped', {
+            tool: call.name,
+            omittedChars: capped.omitted,
+            ceilingTokens: budgetPlan.toolOutputCeiling,
+          });
+        }
+      }
       if (deps.deadlineMs && !isError) {
         const toolMs = deps.clock.now() - toolStart;
         const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());

@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { buildCodemap, renderCodemap } from '../agent/codemap.js';
 import { capChatHistory, trimChatHistory } from '../agent/chat-context.js';
 import { contextTokens, transcriptFor } from '../agent/compaction.js';
+import { rebuildReadsCache } from '../tools/read.js';
 import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
 import { createKernelIfEnabled, mcpCapabilityRuntime } from '../runtime/kernel/index.js';
 import { getActiveMcpManager } from '../tools/extra/mcp.js';
@@ -49,7 +50,12 @@ import { PathJail } from '../security/paths.js';
 import { Redactor } from '../security/redact.js';
 import { readOnlyTools, workerTools, toolSpec } from '../tools/registry.js';
 import type { ToolWhere } from '../tools/extra/types.js';
-import { helperRunner } from '../agent/subagent.js';
+import {
+  helperCompactionSettings,
+  helperRunner,
+  helperSummarize,
+} from '../agent/subagent.js';
+import { costUsd } from '../providers/pricing.js';
 import type { TodoItem } from '../tools/todo.js';
 import type { Tool, ToolContext } from '../tools/types.js';
 import { runHistoryFile } from '../core/run-history.js';
@@ -425,6 +431,26 @@ export class CodeChat {
           },
           control: () => Promise.resolve(this.paused ? 'pause' : 'continue'),
           pausePollMs: 300,
+          // Long helper runs fold like the main loop instead of re-reading full history.
+          compaction: {
+            settings: helperCompactionSettings(cfg, cfg.subagent_max_tokens),
+            summarize: helperSummarize(async (req) => {
+              const m = this.helperModels()[0];
+              if (!m) return undefined;
+              const res = await this.provider
+                .complete({ ...req, model: m.id, route: m.provider })
+                .catch(() => undefined);
+              if (res) {
+                const usd = costUsd(res.usage, m.price);
+                this.usd += usd;
+                this.ledger?.recordCall(
+                  { purpose: 'compaction' },
+                  { model: res.model, provider: m.provider, usage: res.usage, usd },
+                );
+              }
+              return res;
+            }),
+          },
         },
       },
       this.ctx,
@@ -698,7 +724,8 @@ export class CodeChat {
       historyLength: this.history.length,
     });
     this.ctx.edited.clear();
-    this.ctx.reads?.clear();
+    // Reads dedup survives across messages while their results stay in history;
+    // compactIfNeeded rebuilds the cache from whatever it keeps.
     const editsBefore = this.editOps;
     await this.compactIfNeeded();
     const estimate = await this.estimator.start(Boolean(opts.plan), Date.now(), this.telemetry);
@@ -979,10 +1006,16 @@ export class CodeChat {
         content: [{ type: 'text', text: 'Understood; continuing from there.' }],
       },
     ];
-    // The earlier file contents are gone with the summary: reads start fresh.
-    this.ctx.reads?.clear();
+    // The earlier file contents are gone with the summary; the rebuild drops every entry
+    // whose read result the summary replaced (here: all of them).
+    this.rebuildReads();
     this.contextUsed = this.baseTokens() + contextTokens(this.history);
     return true;
+  }
+
+  /** Rebuild read dedup from the history as it stands now (post-trim, post-fold). */
+  private rebuildReads(): void {
+    if (this.ctx.reads) rebuildReadsCache(this.ctx.reads, this.history);
   }
 
   private async compactIfNeeded(
@@ -992,6 +1025,8 @@ export class CodeChat {
     const limit = this.config.context.compact_at;
     if (!force && contextTokens(this.history) < this.config.context.clear_tool_results_at) return;
     this.history = trimChatHistory(this.history, this.config.context);
+    // The trim stubs superseded reads; dedup now reflects only what still shows bytes.
+    this.rebuildReads();
     if (!force && contextTokens(this.history) < limit) return;
     // Keep the last few exchanges verbatim; an exchange starts at a user message with text.
     const starts = this.history.flatMap((m, i) =>
@@ -1000,6 +1035,7 @@ export class CodeChat {
     const cut = starts.at(-Math.max(1, keepTurns));
     if (cut === undefined || cut === 0) {
       this.history = capChatHistory(this.history, this.config.context);
+      this.rebuildReads();
       return;
     }
     const head = this.history.slice(0, cut);
@@ -1008,6 +1044,7 @@ export class CodeChat {
     const running = (await this.ctx.runningContext?.forPrompt()) ?? '';
     if (!summary) {
       this.history = capChatHistory(this.history, this.config.context);
+      this.rebuildReads();
       return;
     }
     this.history = [
@@ -1032,6 +1069,9 @@ export class CodeChat {
         text: 'summarized the earlier conversation to free up context',
       });
     this.history = capChatHistory(this.history, this.config.context);
+    // The fold kept the last exchanges verbatim: their reads still dedup, the summarized
+    // ones are gone and will return bytes again.
+    this.rebuildReads();
     this.contextUsed = this.baseTokens() + contextTokens(this.history);
   }
 
@@ -1057,7 +1097,6 @@ export class CodeChat {
       return;
     }
     await this.compactIfNeeded(true, 1);
-    this.ctx.reads?.clear();
     const after = contextTokens(this.history);
     view.line({
       kind: 'feed',

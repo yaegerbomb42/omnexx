@@ -2,7 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { contextBreakdown } from '../../../src/core/cycle.js';
-import { readTool } from '../../../src/tools/read.js';
+import { readTool, rebuildReadsCache } from '../../../src/tools/read.js';
+import type { Message } from '../../../src/providers/types.js';
 import { tempDir } from '../../support/tmp.js';
 import { toolContext } from '../../support/tool-context.js';
 
@@ -100,6 +101,50 @@ describe('read dedupe', () => {
     const ctx = await toolContext(root);
     await readTool.run({ path: 'a.txt' }, ctx);
     expect((await readTool.run({ path: 'a.txt' }, ctx)).content).toContain('    1  x');
+  });
+
+  it('rebuilds dedup from the kept tail after compaction: tail reads dedup, folded ones re-read', async () => {
+    const root = await tempDir();
+    await writeFile(join(root, 'a.txt'), 'a1\na2\na3\na4\na5\na6\n');
+    await writeFile(join(root, 'b.txt'), 'b1\nb2\nb3\n');
+    const ctx = await toolContext(root, { reads: new Map(), turn: 1 });
+    const aOut = await readTool.run({ path: 'a.txt', start: 1, end: 3 }, ctx);
+    const bOut = await readTool.run({ path: 'b.txt' }, ctx);
+    const pair = (id: string, input: unknown, content: string): Message[] => [
+      { role: 'assistant', content: [{ type: 'tool_use', id, name: 'read', input }] },
+      { role: 'user', content: [{ type: 'tool_result', toolUseId: id, content }] },
+    ];
+    // Compaction folds a.txt's read into the summary and keeps b.txt's in the tail.
+    const kept: Message[] = [
+      { role: 'user', content: [{ type: 'text', text: 'summary of earlier work' }] },
+      ...pair('r-b', { path: 'b.txt' }, bOut.content),
+      ...pair('r-a', { path: 'a.txt', start: 1, end: 3 }, aOut.content),
+    ];
+    // Drop a.txt's pair entirely (folded), keep b.txt's.
+    const tail = kept.slice(0, 3);
+    rebuildReadsCache(ctx.reads ?? new Map(), tail);
+    ctx.turn = 2;
+    // b.txt is still in context: dedup note, no bytes.
+    const bAgain = await readTool.run({ path: 'b.txt' }, ctx);
+    expect(bAgain.content).toMatch(/unchanged since step 1/);
+    expect(bAgain.content).not.toContain('    2  b2');
+    // a.txt was folded away: the bytes come back.
+    const aAgain = await readTool.run({ path: 'a.txt', start: 1, end: 3 }, ctx);
+    expect(aAgain.content).toContain('    2  a2');
+    // Ranges rebuild from shown rows: keep only a.txt lines 1-3 in the tail, and a 4-6
+    // request is not covered by the rebuilt [1,3] range.
+    const ctx2 = await toolContext(root, { reads: new Map(), turn: 1 });
+    const aFull = await readTool.run({ path: 'a.txt' }, ctx2);
+    expect(aFull.content).toContain('    6  a6');
+    rebuildReadsCache(ctx2.reads ?? new Map(), [
+      ...pair('r-a2', { path: 'a.txt', start: 1, end: 3 }, aOut.content),
+    ]);
+    expect((await readTool.run({ path: 'a.txt', start: 1, end: 3 }, ctx2)).content).toMatch(
+      /already shown/,
+    );
+    expect((await readTool.run({ path: 'a.txt', start: 4, end: 6 }, ctx2)).content).toContain(
+      '    5  a5',
+    );
   });
 });
 
