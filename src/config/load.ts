@@ -43,7 +43,7 @@ export interface LoadedConfig {
 
 export const PROJECT_CONFIG = 'omnexx.toml';
 
-type EnvKind = 'string' | 'number' | 'boolean';
+type EnvKind = 'string' | 'number' | 'boolean' | 'list';
 /** Explicit env mapping. A generic OMNEXX_A_B_C scheme is ambiguous with snake_case keys. */
 const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_SANDBOX', ['sandbox'], 'string'],
@@ -68,6 +68,15 @@ const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_KERNEL_REGISTRY', ['kernel', 'registry'], 'boolean'],
   ['OMNEXX_KERNEL_LOCAL_DISCOVERY', ['kernel', 'local_discovery'], 'boolean'],
   ['OMNEXX_KERNEL_PUBLIC_SKILLS', ['kernel', 'public_skills'], 'boolean'],
+  ['OMNEXX_TRAJECTORY_ENABLED', ['trajectory', 'enabled'], 'boolean'],
+  ['OMNEXX_TRAJECTORY_MODE', ['trajectory', 'mode'], 'string'],
+  ['OMNEXX_TRAJECTORY_PRIORITY', ['trajectory', 'priority'], 'string'],
+  ['OMNEXX_TRAJECTORY_CONTEXT', ['trajectory', 'context'], 'string'],
+  ['OMNEXX_TRAJECTORY_VERIFY', ['trajectory', 'verify'], 'string'],
+  ['OMNEXX_TRAJECTORY_AUTONOMY', ['trajectory', 'autonomy'], 'string'],
+  ['OMNEXX_TRAJECTORY_MICRO_MODELS', ['trajectory', 'micro_models'], 'list'],
+  ['OMNEXX_TRAJECTORY_MICRO_MAX_TURNS', ['trajectory', 'micro_max_turns'], 'number'],
+  ['OMNEXX_TRAJECTORY_MICRO_CONTEXT_BUDGET', ['trajectory', 'micro_context_budget'], 'number'],
 ];
 
 export const ENV_VARS = ENV_MAP.map(([name]) => name);
@@ -130,6 +139,11 @@ export function envLayer(env: NodeJS.ProcessEnv): Plain {
     } else if (kind === 'boolean') {
       const lower = raw.trim().toLowerCase();
       value = lower === '1' || lower === 'true' || lower === 'yes' || lower === 'on';
+    } else if (kind === 'list') {
+      value = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
     }
     setPath(data, path, value);
   }
