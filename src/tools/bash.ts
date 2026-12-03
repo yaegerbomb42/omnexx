@@ -7,9 +7,10 @@ import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
 import { denySpecialFileCreation } from '../guard/special-files.js';
+import { RERUN_MARKER, sharedTestRerunCache, workingTreeHash } from '../guard/test-rerun.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
-import { testDigest } from './test-digest.js';
+import { isTestCommand, testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
 
 export const HEAD_LINES = 12;
@@ -271,6 +272,17 @@ export const bashTool: Tool<typeof schema> = {
     if (devServer) timeoutMs = Math.min(timeoutMs, DEV_SERVER_PEEK_MS);
     const id = ctx.nextCommandId();
     const sessionName = inferSession(command, input.session);
+    // An identical test run on an unchanged tree replays its recorded result: re-executing
+    // cannot change a deterministic outcome, and the marker tells the model why. Any edit
+    // changes the tree hash and runs for real. Only recognized single test commands qualify.
+    const rerunTree =
+      !devServer && !input.reset_session && !heredoc && isTestCommand(command)
+        ? await workingTreeHash(ctx.jail.root).catch(() => undefined)
+        : undefined;
+    if (rerunTree) {
+      const hit = sharedTestRerunCache.lookup(ctx.jail.root, sessionName, command, rerunTree);
+      if (hit) return hit.failed ? fail(`${RERUN_MARKER}\n${hit.text}`) : ok(`${RERUN_MARKER}\n${hit.text}`);
+    }
     // Dev servers bind high by default (vite/next read PORT): pick a free high port and hand
     // it over. The reservation is released at once — it cannot stay listening while the
     // server (a child of the persistent shell) binds the port.
@@ -347,11 +359,27 @@ export const bashTool: Tool<typeof schema> = {
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // A recognized test failure becomes a short digest; anything else stays on trimOutput.
     const body =
-      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
+      (testDigest(command, r.output, id, { cwd: r.cwd ?? ctx.jail.root }) ??
+        trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
-    return peeked || (r.exitCode === 0 && !r.timedOut) ? ok(text) : fail(text);
+    const failed = !(peeked || (r.exitCode === 0 && !r.timedOut));
+    sharedTestRerunCache.noteSession(ctx.jail.root, sessionName, r.cwd ?? ctx.jail.root, command);
+    // Record completed test runs under the pre-run tree hash: if the run itself changed the
+    // tree (snapshot updates, coverage), the next lookup hashes differently and re-runs.
+    if (rerunTree && !r.timedOut) {
+      sharedTestRerunCache.store(
+        ctx.jail.root,
+        sessionName,
+        command,
+        rerunTree,
+        text,
+        failed,
+        r.cwd ?? ctx.jail.root,
+      );
+    }
+    return failed ? fail(text) : ok(text);
   },
 };
 
