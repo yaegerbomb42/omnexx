@@ -213,7 +213,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Shell command in a persistent named session ('main'/'test'/'repl'); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo need the person's OK.",
+    'Shell command in a persistent named session (main/test/repl); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo need the person\'s OK.',
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.

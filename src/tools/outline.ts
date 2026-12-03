@@ -50,19 +50,148 @@ const KEYWORDS = new Set([
   'constructor',
 ]);
 
-/** Finds the line where balanced curly braces close after a declaration. */
+/** After these words a `/` opens a regex literal rather than dividing. */
+const REGEX_AFTER_WORD = new Set([
+  'return',
+  'typeof',
+  'instanceof',
+  'in',
+  'of',
+  'new',
+  'delete',
+  'void',
+  'case',
+  'do',
+  'else',
+  'yield',
+  'await',
+]);
+/** After these characters a `/` opens a regex literal rather than dividing. */
+const REGEX_AFTER_CHAR = new Set('(,=:[!&|?{};+-*%<>^~');
+
+/**
+ * Finds the line where balanced curly braces close after a declaration. Braces inside strings,
+ * template text, regex literals and comments do not count — a body holding `'{'` or a regex
+ * quantifier must not lose its span. Template interpolations count as code. The regex/division
+ * call uses the standard previous-token heuristic; a scan that never closes falls back to the
+ * declaration line, as before.
+ */
 export function findBraceEndLine(lines: readonly string[], startLine: number): number {
   let depth = 0;
   let seenBrace = false;
+  // Brace depth at each open template interpolation `${`, innermost last.
+  const templates: number[] = [];
+  let state: 'code' | 'block-comment' | 'single' | 'double' | 'template' | 'regex' | 'regex-class' =
+    'code';
+  let prevSignificant = '';
+  let word = '';
+  let lastWord = '';
   for (let i = startLine - 1; i < lines.length; i++) {
     const line = lines[i] ?? '';
-    for (const ch of line) {
+    if (state === 'single' || state === 'double') state = 'code';
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j] ?? '';
+      const next = line[j + 1] ?? '';
+      if (state === 'block-comment') {
+        if (ch === '*' && next === '/') {
+          state = 'code';
+          j++;
+        }
+        continue;
+      }
+      if (state === 'single' || state === 'double') {
+        if (ch === '\\') j++;
+        else if (ch === (state === 'single' ? "'" : '"')) {
+          state = 'code';
+          prevSignificant = 'x';
+          word = '';
+          lastWord = '';
+        }
+        continue;
+      }
+      if (state === 'template') {
+        if (ch === '\\') j++;
+        else if (ch === '`') {
+          state = 'code';
+          prevSignificant = 'x';
+          word = '';
+          lastWord = '';
+        } else if (ch === '$' && next === '{') {
+          templates.push(depth);
+          depth++;
+          state = 'code';
+          j++;
+        }
+        continue;
+      }
+      if (state === 'regex') {
+        if (ch === '\\') j++;
+        else if (ch === '[') state = 'regex-class';
+        else if (ch === '/') {
+          state = 'code';
+          prevSignificant = 'x';
+          word = '';
+          lastWord = '';
+        }
+        continue;
+      }
+      if (state === 'regex-class') {
+        if (ch === '\\') j++;
+        else if (ch === ']') state = 'regex';
+        continue;
+      }
+      // code
+      if (ch === '/' && next === '/') break;
+      if (ch === '/' && next === '*') {
+        state = 'block-comment';
+        j++;
+        continue;
+      }
+      if (ch === "'") {
+        state = 'single';
+        continue;
+      }
+      if (ch === '"') {
+        state = 'double';
+        continue;
+      }
+      if (ch === '`') {
+        state = 'template';
+        continue;
+      }
+      if (ch === '/') {
+        const regex =
+          prevSignificant === '' ||
+          REGEX_AFTER_CHAR.has(prevSignificant) ||
+          REGEX_AFTER_WORD.has(lastWord);
+        if (regex) state = 'regex';
+        else prevSignificant = '/';
+        word = '';
+        lastWord = '';
+        continue;
+      }
       if (ch === '{') {
         depth++;
         seenBrace = true;
       } else if (ch === '}') {
         depth--;
+        if (templates.length && depth === templates[templates.length - 1]) {
+          templates.pop();
+          state = 'template';
+          continue;
+        }
         if (seenBrace && depth <= 0) return i + 1;
+      }
+      if (/[\w$]/.test(ch)) {
+        word += ch;
+        prevSignificant = ch;
+      } else if (ch.trim()) {
+        if (word) lastWord = word;
+        word = '';
+        prevSignificant = ch;
+      } else if (word) {
+        lastWord = word;
+        word = '';
       }
     }
   }
