@@ -234,6 +234,19 @@ export const stateSchema = z.object({
     .optional(),
   /** Set when every model stayed unavailable past budget.max_provider_wait: why. */
   providersUnavailable: z.string().optional(),
+  /**
+   * Two-Mode Trajectory Router bookkeeping: consecutive micro-segment failures
+   * for one task (2 escalates to the planner). Reset when the task's verify
+   * passes; a different task starts at 0. Absent when [trajectory] is off.
+   */
+  trajectory: z
+    .object({
+      taskId: z.string(),
+      consecutiveMicroFailures: z.number().int().nonnegative().default(0),
+      /** Files the task's last recorded cycle changed: next packet's first targets. */
+      lastChangedFiles: z.array(z.string()).default([]),
+    })
+    .optional(),
   /** Recent spend with timestamps, for the rolling daily cap (pruned to the last 25 h). */
   /** A call was refused for max_usd_per_day: pause at the next boundary. */
   dailyCapHit: z.boolean().default(false),

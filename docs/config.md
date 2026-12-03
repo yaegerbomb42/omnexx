@@ -442,3 +442,25 @@ models answer in well under a millisecond.
 `omnexx system1` (alias `omnexx jev`) shows the active backend and the latest run's per-gate
 telemetry; `omnexx system1 eval "<command or prompt>"` (or `--check`) runs a live self-check.
 In VS Code, `omnexx.systemOne.enabled`, `.backend`, `.model` and `.baseUrl` map to this section.
+
+## `[trajectory]`: Two-Mode Trajectory Router
+
+Each turn routes between the big-context planner and a stateless micro executor. A micro
+segment runs one scoped packet (up to 4 target files from the previous cycle's changes and
+the task's evidence, plus a verify command) inside a small token budget on a fast model,
+then leaves a one-line outcome note for the planner. Two consecutive micro failures
+escalate the task to the planner; a passed verify resets the counter. Off by default until
+the bench/eval A/B gate passes (tokens/task down, pass rate held, re-read rate not worse).
+`OMNEXX_TRAJECTORY_*` env vars override every key (`MICRO_MODELS` is comma-separated).
+
+| Key                    | Default       | Meaning                                                                 |
+| ---------------------- | ------------- | ----------------------------------------------------------------------- |
+| `enabled`              | `false`       | Route turns between planner and micro executor                          |
+| `mode`                 | `"auto"`      | `auto` routes per turn; `planner` / `micro` pin every turn              |
+| `priority`             | `"speed"`     | `speed`, `quality`, or `cost` routing bias                              |
+| `context`              | `"pinned"`    | `pinned`: micro sees the state header + packet only; `full` adds the planner history tail |
+| `verify`               | `"every-turn"` | Run the packet's verify command after each edit turn, `end-only`, or `off` |
+| `autonomy`             | `"full"`      | `checkpoint`: the planner reviews after every micro segment              |
+| `micro_models`         | `[]`          | Micro failover chain (`provider:model` refs); empty uses `[models] cheap` |
+| `micro_max_turns`      | `6`           | Model turns one micro segment may use before escalating                 |
+| `micro_context_budget` | `8000`        | Token budget for one micro prompt, output reserve included              |

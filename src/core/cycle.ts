@@ -3,7 +3,7 @@ import { withoutVendored } from '../agent/codemap.js';
 import { loadRoleCard } from '../agent/sections.js';
 import { parseDuration } from '../config/duration.js';
 import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import {
   cycleSummarySchema,
@@ -24,7 +24,16 @@ import {
   repoMapEnabled,
   refreshRunRepoMap,
 } from './repomap-slot.js';
-import { runAgentLoop, type LoopDeps } from '../agent/loop.js';
+import { runAgentLoop, type LoopDeps, type TrajectoryLoopDep } from '../agent/loop.js';
+import {
+  buildTrajectoryState,
+  deriveMicroPacket,
+  extractEvidencePaths,
+  resolveMicroChain,
+  togglesFromConfig,
+  trajectoryCounterFor,
+  MICRO_TOOL_NAMES,
+} from './trajectory-packet.js';
 import type { ResolvedModel } from '../providers/pricing.js';
 import { actAsThinkLoop, renderGateFailures, usesThinkLoop } from './think-loop-run.js';
 import { getWorkerPrompt } from '../agent/prompts.js';
@@ -389,6 +398,15 @@ export async function stepAct(run: Run): Promise<void> {
     }
   }
 
+  // The amend patch names the files the last attempt touched: first micro targets.
+  // Read before applyAmend consumes (and deletes) the patch reference.
+  const amendPaths = task.amendPatch
+    ? [
+        ...(await readFile(task.amendPatch, 'utf8').catch(() => '')).matchAll(
+          /^\+\+\+ b\/(.+)$/gm,
+        ),
+      ].map((m) => (m[1] ?? '').trim())
+    : [];
   await applyAmend(run, task);
   const edited = new Set<string>();
   const toolCtx = toolContext(run, edited);
@@ -432,7 +450,11 @@ export async function stepAct(run: Run): Promise<void> {
   // Compute the full tool list ONCE and reuse it.
   const allTools = await workerTools(run.config, { repoRoot: run.worktree, env: run.deps.env });
   const tools = buildToolListSync(allTools, run.config, exposureOpts, run.loadedToolsState);
-  const route = await run.router.pick(cycleRoute(task));
+  const routeCtx = cycleRoute(task);
+  // Trajectory planner turns need a big-context model; the router's needs filter
+  // drops candidates with a known window under 64k (unknown windows pass).
+  if (run.config.trajectory.enabled) routeCtx.needs = { tools: true, context: 64_000 };
+  const route = await run.router.pick(routeCtx);
   const shownNotes = task.id === FAST_TASK ? keepNewestNotes(notes, FAST_NOTES_TOKENS) : notes;
 
   // Build tool index for lazy mode with available tool names
@@ -554,7 +576,83 @@ export async function stepAct(run: Run): Promise<void> {
   }
 
   const kernelGoalText = kernel ? (await run.store.readGoal()).text : '';
-  const deps = (models: readonly ResolvedModel[]): LoopDeps => {
+
+  // Two-Mode Trajectory Router: derive this cycle's micro packet and chains.
+  // The think-loop path deliberately does not receive the dep yet (its check
+  // rounds own the turn structure); the direct loop path does.
+  let trajectoryDep: TrajectoryLoopDep | undefined;
+  if (run.config.trajectory.enabled) {
+    const persisted = run.state.trajectory;
+    const previousChangedFiles =
+      persisted?.taskId === task.id ? persisted.lastChangedFiles : [];
+    const candidates = [
+      ...previousChangedFiles,
+      ...amendPaths,
+      ...extractEvidencePaths([...task.evidence, task.lastRejection ?? '']),
+    ];
+    const info = new Map<string, { exists: boolean; bytes: number }>();
+    for (const p of new Set(candidates)) {
+      const st = await stat(join(run.worktree, p)).catch(() => undefined);
+      info.set(p, { exists: st?.isFile() ?? false, bytes: st?.size ?? 0 });
+    }
+    const packet = deriveMicroPacket({
+      task,
+      cycle: run.state.cycle,
+      previousChangedFiles,
+      extraPaths: amendPaths,
+      gates: run.config.gates,
+      fileInfo: (p) => info.get(p),
+    });
+    const state = buildTrajectoryState({
+      goalText: goal.text,
+      task,
+      packet,
+      previousChangedFiles,
+      // The pending verdict is cleared before ACT; the task's rejection count
+      // carries the last cycle's outcome (accept resets it to 0).
+      pendingVerdict:
+        task.attempts === 0 ? undefined : task.consecutiveRejections > 0 ? 'reject' : 'accept',
+      consecutiveMicroFailures: trajectoryCounterFor(persisted, task.id),
+    });
+    const { chain: microChain, dropped } = resolveMicroChain(run.config);
+    const microTools = MICRO_TOOL_NAMES.map((n) => allTools.find((t) => t.name === n)).filter(
+      (t): t is (typeof allTools)[number] => t !== undefined,
+    );
+    if (!microChain.length || microTools.length < MICRO_TOOL_NAMES.length)
+      run.events.emit('trajectory.micro_fallback', {
+        task: task.id,
+        reason: !microChain.length
+          ? 'empty micro chain'
+          : `micro tools missing: ${MICRO_TOOL_NAMES.filter((n) => !microTools.some((t) => t.name === n)).join(', ')}`,
+        ...(dropped.length ? { dropped } : {}),
+      });
+    trajectoryDep = {
+      state,
+      toggles: togglesFromConfig(run.config.trajectory),
+      plannerChain: route.chain,
+      microChain,
+      microTools,
+      microMaxTurns: run.config.trajectory.micro_max_turns,
+      microContextBudget: run.config.trajectory.micro_context_budget,
+      readFileSlice: (p) => readFile(join(run.worktree, p), 'utf8').catch(() => undefined),
+      runVerify: async (command) => {
+        const r = await run.exec(command, {
+          cwd: run.worktree,
+          env: run.childEnv,
+          timeoutMs: Math.min(CHECK_TIMEOUT_MS, run.maxCmdTimeoutMs),
+          logPath: join(run.store.logsDir, `trajectory-verify-${run.state.cycle}.log`),
+          redact: (s) => run.redactor.text(s),
+          signal: run.signal,
+        });
+        return {
+          pass: r.exitCode === 0 && !r.timedOut,
+          output: r.output.split('\n').slice(-20).join('\n'),
+        };
+      },
+    };
+  }
+
+  const deps = (models: readonly ResolvedModel[], withTrajectory = false): LoopDeps => {
     const base: LoopDeps = {
       provider: run.deps.provider,
       models,
@@ -620,6 +718,7 @@ export async function stepAct(run: Run): Promise<void> {
             kernelObjective: kernelObjectiveFor(task.title, kernelGoalText),
           }
         : {}),
+      ...(withTrajectory && trajectoryDep ? { trajectory: trajectoryDep } : {}),
       compaction: {
         settings: {
           clearAt: run.config.context.clear_tool_results_at,
@@ -675,7 +774,14 @@ export async function stepAct(run: Run): Promise<void> {
         workChain: route.chain,
         runChecks: () => runChecks(run, task, `${run.state.cycle}-loop`),
       })
-    : await runAgentLoop(ctx, deps(route.chain));
+    : await runAgentLoop(ctx, deps(route.chain, true));
+  if (trajectoryDep)
+    run.state.trajectory = {
+      taskId: task.id,
+      consecutiveMicroFailures: trajectoryDep.state.consecutiveMicroFailures,
+      lastChangedFiles:
+        run.state.trajectory?.taskId === task.id ? run.state.trajectory.lastChangedFiles : [],
+    };
   if (result.end === 'max_usd') run.state.budgetExhausted = true;
   if (result.end === 'providers_unavailable')
     run.state.providersUnavailable = result.detail ?? 'no model could take a call';
@@ -1076,6 +1182,18 @@ export async function stepRecord(run: Run): Promise<void> {
         : `Rejected: ${p.reasons.join('; ').slice(0, 600)}. Tried: ${said}`,
       `cycle ${run.state.cycle}`,
     );
+    // Trajectory bookkeeping: a passed verify resets the micro-failure counter
+    // (planner progress); the cycle's changed files seed the next packet.
+    run.state.trajectory = {
+      taskId: task.id,
+      consecutiveMicroFailures:
+        p.verdict === 'accept'
+          ? 0
+          : run.state.trajectory?.taskId === task.id
+            ? run.state.trajectory.consecutiveMicroFailures
+            : 0,
+      lastChangedFiles: p.changedFiles,
+    };
     if (p.verdict === 'accept') {
       task.consecutiveRejections = 0;
       if (p.done) {
