@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import type { CatalogEntry } from './catalog.js';
+import { compareCodeUnits } from '../../providers/cache-pinning.js';
 
 export const MCP_REGISTRY_URL = 'https://registry.modelcontextprotocol.io/v0/servers';
 
@@ -255,7 +256,7 @@ export async function fetchLiveRegistry(
 
   const servers = [...latest.values()]
     .filter((s) => s.status === 'active')
-    .sort((a, b) => a.server.localeCompare(b.server));
+    .sort((a, b) => compareCodeUnits(a.server, b.server));
 
   return {
     source: MCP_REGISTRY_URL,
@@ -273,7 +274,7 @@ export function mergeWithFloor(live: RegistrySnapshot, floor: RegistrySnapshot):
   const map = new Map<string, RegistryServerRecord>();
   for (const s of floor.servers) map.set(s.server, s);
   for (const s of live.servers) map.set(s.server, s); // live wins on conflict
-  const servers = [...map.values()].sort((a, b) => a.server.localeCompare(b.server));
+  const servers = [...map.values()].sort((a, b) => compareCodeUnits(a.server, b.server));
   const shrunk = live.latestCount < floor.latestCount;
   return {
     source: live.source,

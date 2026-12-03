@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { git } from '../git/git.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 
 /**
  * Where an improvement round should look, read from the repo rather than imagined: files that
@@ -116,7 +117,7 @@ export function rankEvidence(
       score: n,
     }));
   const lists = [hotspots, untested, todos].map((l) =>
-    l.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)),
+    l.sort((a, b) => b.score - a.score || compareCodeUnits(a.path, b.path)),
   );
   const next = lists.map(() => 0);
   const taken = lists.map(() => 0);
