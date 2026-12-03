@@ -550,7 +550,7 @@ const FORMATTERS: Partial<Record<string, Formatter>> = {
 };
 
 /** Internal events that never show, even at debug (debug prints them raw). */
-const HIDDEN = new Set(['phase', 'notify.sent', 'cycle.recorded']);
+const HIDDEN = new Set(['phase', 'cycle.recorded']);
 
 function lineFor(e: OmnexxEvent): Line | undefined {
   if (e.type === 'tool.call') return toolLine(e);

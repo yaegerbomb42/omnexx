@@ -6,7 +6,6 @@ import {
   plannerCandidates,
   runPlanner,
 } from '../agent/planner.js';
-import { allOf, WebhookNotifier } from '../notify/webhook.js';
 import { openPullRequest } from '../git/pr.js';
 import { closeSession } from '../tools/extra/browser.js';
 import { saveToRepoMemory } from './repo-memory.js';
@@ -39,7 +38,6 @@ import { isInCycleSignal, taskStuckSignals, type StuckFinding } from '../guard/s
 import { decideNextMove } from '../judge/next-move.js';
 import type { AgentStateSummary } from '../judge/state-summary.js';
 import type { NextMove } from '../judge/uses.js';
-import { nullNotifier, NtfyNotifier, type Notifier, type NotifyKind } from '../notify/ntfy.js';
 import { runGates } from '../verify/gates.js';
 import { judgeGate } from '../verify/ratchet.js';
 import {
@@ -93,7 +91,6 @@ export interface SuperviseOptions {
   heartbeatMs?: number;
   controlPollMs?: number;
   pausePollMs?: number;
-  notifier?: Notifier;
   /**
    * No progress for this long ends the run as blocked ("supervisor idle for 15m").
    * Default 15 minutes. A pause (or daily-cap pause) is not progress, so a paused run
@@ -262,28 +259,8 @@ class Supervisor {
 
   constructor(
     private readonly run: Run,
-    private readonly notifier: Notifier,
     private readonly opts: SuperviseOptions,
   ) {}
-
-  private notify(
-    kind: NotifyKind,
-    extra: { taskTitle?: string; hint?: string } = {},
-  ): Promise<void> {
-    const r = this.run;
-    const c = r.plan ? planCounts(r.plan) : undefined;
-    return this.notifier.notify({
-      kind,
-      runId: r.state.runId,
-      repo: r.state.repoName,
-      status: r.state.status,
-      ...(c ? { done: c.done, total: c.tasks, parked: c.parked } : {}),
-      commits: r.state.acceptedCommits,
-      usd: r.state.spend.usd,
-      budgetUsd: r.config.budget.max_usd,
-      ...extra,
-    });
-  }
 
   /** Finish an in-flight cycle after a crash, from exactly the persisted phase. */
   private async resumeInFlight(): Promise<void> {
@@ -550,7 +527,6 @@ class Supervisor {
       cap: r.config.budget.max_usd_per_day,
       until,
     });
-    await this.notify('budget', { hint: r.state.statusReason });
     const pausedAt = r.clock.now();
     while (r.clock.now() < until) {
       if (r.idleTimedOut) return { status: 'blocked', reason: IDLE_REASON };
@@ -683,9 +659,6 @@ class Supervisor {
       r.state.warned.push('budget');
       await r.save();
       r.events.emit('budget.warn', { ...limits, warnAt: r.config.budget.warn_at });
-      await this.notify('budget', {
-        hint: `${Math.round(r.config.budget.warn_at * 100)}% of the budget used`,
-      });
     }
     if (inWrapup(r.config.budget, limits)) {
       if (r.state.phase !== 'landing' && r.state.phase !== 'wrapup') {
@@ -1247,17 +1220,7 @@ export async function supervise(
   // From here on this process owns the run: children spawned (shells, servers, tasks,
   // daemons) register under it, and run end kills them.
   bindRun(deps.paths, runId);
-  const ntfy = deps.config.notify.ntfy;
-  const onResult = (ok: boolean, detail: string): void => {
-    run.events.emit(ok ? 'notify.sent' : 'notify.failed', { detail });
-  };
-  const hook = deps.config.notify.webhook;
-  const channels = [
-    ...(ntfy ? [new NtfyNotifier(ntfy, deps.env, run.redactor, deps.fetch, onResult)] : []),
-    ...(hook ? [new WebhookNotifier(hook, deps.env, run.redactor, deps.fetch, onResult)] : []),
-  ];
-  const notifier = opts.notifier ?? (channels.length ? allOf(channels) : nullNotifier);
-  const sup = new Supervisor(run, notifier, opts);
+  const sup = new Supervisor(run, opts);
   const resumed = run.state.phase !== 'init';
   if (resumed) {
     run.events.emit('run.resume', {
@@ -1265,22 +1228,12 @@ export async function supervise(
       fromStatus: run.state.status,
       tookOverFrom: lock.tookOverFrom,
     });
-    if (lock.tookOverFrom)
-      await notifierSafe(() =>
-        notifier.notify({
-          kind: 'crash',
-          runId,
-          repo: run.state.repoName,
-          status: run.state.phase,
-        }),
-      );
   } else {
     run.events.emit('run.start', {
       repo: run.state.repoName,
       branch: run.state.branch,
       budget: deps.config.budget,
     });
-    await notifierSafe(() => notifier.notify({ kind: 'started', runId, repo: run.state.repoName }));
   }
   run.state.status = 'running';
   run.state.statusReason = undefined;
@@ -1419,30 +1372,7 @@ export async function supervise(
       maxCycles: deps.config.budget.max_cycles,
     });
     await rememberRunTook(run, deps, outcome.status);
-    const prUrl = deps.config.git.open_pr ? await openPullRequest(run) : undefined;
-    const kind: NotifyKind =
-      outcome.status === 'blocked' || outcome.status === 'stuck'
-        ? 'needs-human'
-        : outcome.status === 'expired'
-          ? 'budget'
-          : outcome.status === 'user-stop'
-            ? 'stopped'
-            : 'finished';
-    const counts = run.plan ? planCounts(run.plan) : undefined;
-    await notifierSafe(() =>
-      notifier.notify({
-        kind,
-        runId,
-        repo: run.state.repoName,
-        status: outcome.status,
-        ...(counts ? { done: counts.done, total: counts.tasks, parked: counts.parked } : {}),
-        commits: run.state.acceptedCommits,
-        usd: run.state.spend.usd,
-        budgetUsd: deps.config.budget.max_usd,
-        hint: `${outcome.reason}. Report: omnexx report ${runId}`,
-        ...(prUrl ? { url: prUrl } : {}),
-      }),
-    );
+    if (deps.config.git.open_pr) await openPullRequest(run);
     await sandbox?.stop();
     await releaseLock(run.store.dir, pid);
     return { ...outcome, exitCode: EXIT_FOR[outcome.status] };
@@ -1455,14 +1385,6 @@ export async function supervise(
     // The persistent shells outlive the run otherwise: their bash child keeps the Node
     // event loop alive, so a foreground `omnexx run` never returns after `run.finish`.
     defaultSessionPool.disposeAll();
-  }
-}
-
-async function notifierSafe(fn: () => Promise<void>): Promise<void> {
-  try {
-    await fn();
-  } catch {
-    // Notifications are best effort; NtfyNotifier already logs its own failures.
   }
 }
 

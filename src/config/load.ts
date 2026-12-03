@@ -62,8 +62,6 @@ const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_JUDGE_KIND', ['judge', 'kind'], 'string'],
   ['OMNEXX_JUDGE_MODE', ['judge', 'mode'], 'string'],
   ['OMNEXX_JUDGE_NIMBLE_URL', ['judge', 'nimble', 'url'], 'string'],
-  ['OMNEXX_NTFY_SERVER', ['notify', 'ntfy', 'server'], 'string'],
-  ['OMNEXX_NTFY_TOPIC', ['notify', 'ntfy', 'topic'], 'string'],
   ['OMNEXX_TOOL_DISCOVERY', ['tools', 'discovery'], 'string'],
   ['OMNEXX_KERNEL_ENABLED', ['kernel', 'enabled'], 'boolean'],
   ['OMNEXX_KERNEL_OLLAMA_URL', ['kernel', 'ollama_url'], 'string'],
