@@ -136,4 +136,46 @@ describe('pruneRules', () => {
     expect(r.pruned).toBe(0);
     expect(JSON.stringify(msgs)).toBe(before);
   });
+
+  it('prunes oversized applied/superseded edit inputs outside keepTurns while keeping recent/signed/standalone failures intact', () => {
+    const bigBody = 'export const item = 1;\n'.repeat(40);
+    const msgs: Message[] = [
+      goal,
+      ...turn('write_file', { path: 'src/old.ts', content: bigBody }, 'wrote 40 lines'),
+      ...turn('str_replace', { path: 'src/fail.ts', old_str: bigBody, new_str: 'x' }, 'not found', {
+        isError: true,
+      }),
+      ...turn('str_replace', { path: 'src/re.ts', old_str: bigBody, new_str: 'bad' }, 'not found', {
+        isError: true,
+      }),
+      ...turn('str_replace', { path: 'src/re.ts', old_str: 'ok', new_str: 'good' }, 'edited'),
+      ...turn('write_file', { path: 'src/recent.ts', content: bigBody }, 'wrote 40 lines'),
+    ];
+    const r = pruneRules(msgs, 2);
+    // old.ts (applied) + re.ts failed (superseded by later edit) compacted; recent.ts kept inside keepTurns=2;
+    // fail.ts standalone failure kept so model still sees what failed.
+    expect(r.byRule.applied_edit_input).toBe(2);
+    const oldCall = r.messages[1]?.content.find((b) => b.type === 'tool_use');
+    expect(oldCall?.type === 'tool_use' ? oldCall.input : undefined).toMatchObject({
+      path: 'src/old.ts',
+    });
+    expect(JSON.stringify(oldCall)).toContain('[pruned by omnexx: applied write_file');
+    expect(JSON.stringify(oldCall)).not.toContain('export const item = 1');
+
+    const failedStandalone = r.messages[3]?.content.find((b) => b.type === 'tool_use');
+    expect(JSON.stringify(failedStandalone)).toContain('export const item = 1');
+
+    const recentCall = r.messages[9]?.content.find((b) => b.type === 'tool_use');
+    expect(JSON.stringify(recentCall)).toContain('export const item = 1');
+
+    // Signed/opaque assistant turn never has tool_use inputs mutated.
+    const withOpaque = msgs.map((m, i) =>
+      i === 1
+        ? { ...m, content: [{ type: 'opaque' as const, provider: 'anthropic', block: {} }, ...m.content] }
+        : m,
+    );
+    const opaqueRes = pruneRules(withOpaque, 2);
+    expect(opaqueRes.byRule.applied_edit_input).toBe(1);
+    expect(JSON.stringify(opaqueRes.messages[1])).toContain('export const item = 1');
+  });
 });

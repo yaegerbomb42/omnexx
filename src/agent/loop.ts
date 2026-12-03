@@ -23,6 +23,11 @@ import { ProvidersUnavailable, StopRequested, withRetry } from '../providers/ret
 import type { CallMeta, CallPurpose } from '../providers/usage-ledger.js';
 import { narrateTool } from '../telemetry/narrate.js';
 import { shouldFailover } from '../providers/router.js';
+import {
+  canHedgePair,
+  completeWithHedge,
+  DEFAULT_HEDGE_DELAY_MS,
+} from '../providers/hedge.js';
 import { isQuotaError } from '../providers/sticky.js';
 import { ProviderError } from '../errors.js';
 import { stableJsonStringify } from '../providers/cache-pinning.js';
@@ -395,6 +400,8 @@ export interface LoopDeps {
   };
   /** Maximum context window for the primary model (clamps compaction thresholds and triggers overflow recovery). */
   contextWindow?: number;
+  /** Speculative tail-latency hedge delay for low-cost pooled routes (<=0 disables; unset uses 2000ms during micro_patch). */
+  hedgeDelayMs?: number;
 }
 
 /** Uncalibrated size of the prompt the provider will see, and that size scaled by the model's ratio. */
@@ -931,6 +938,7 @@ export async function runAgentLoop(
           const skipped: string[] = [];
           let onlyBudget = true;
           let turnModels = deps.models;
+          let hamiltonianAction: ActionCandidate['id'] | undefined;
           if (deps.hamiltonian) {
             const hState = {
               failingChecks: deps.hamiltonian.failingChecks ?? (consecutiveStalls > 0 ? 1 : 0),
@@ -958,6 +966,7 @@ export async function runAgentLoop(
               },
             ];
             const choice = selectOptimalAction(hState, deps.hamiltonian.weights, candidates);
+            hamiltonianAction = choice.best.id;
             deps.events.emit('hamiltonian.step', {
               turn: turns + 1,
               action: choice.best.id,
@@ -995,7 +1004,13 @@ export async function runAgentLoop(
             return b !== undefined && !cooling(b);
           };
           const anyFree = order.some((m) => !soft(m) && !hard(m));
-          for (const m of order) {
+          const hedgeMs =
+            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+          let hedgedThisAttempt = false;
+          const hedgedTried = new Set<(typeof order)[number]>();
+          for (let orderIdx = 0; orderIdx < order.length; orderIdx++) {
+            const m = order[orderIdx];
+            if (!m || hedgedTried.has(m)) continue;
             const blocked = blockOf(m);
             if (hard(m)) {
               if (!blocked?.includes('max_usd')) onlyBudget = false;
@@ -1013,61 +1028,134 @@ export async function runAgentLoop(
             }
             // Use terminal prefix lock convention on the final turn to preserve KV cache warmth
             const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1;
-            const req = turnRequest(
-              liveCtx,
-              messages,
-              m.id,
-              turnMaxTokens,
-              deps.cacheKey,
-              isTerminalTurn
-                ? {
-                    toolChoice: 'none',
-                    terminalDirective: [turnDirective, '[harness:terminal_step]']
-                      .filter(Boolean)
-                      .join('\n\n'),
-                  }
-                : turnDirective
-                  ? { terminalDirective: turnDirective }
-                  : undefined,
-            );
-            const quote = pricedPrompt(tokenRatios, m, req);
-            const estimate = quote.estimate;
+            const buildReq = (cand: (typeof order)[number]) =>
+              turnRequest(
+                liveCtx,
+                messages,
+                cand.id,
+                turnMaxTokens,
+                deps.cacheKey,
+                isTerminalTurn
+                  ? {
+                      toolChoice: 'none',
+                      terminalDirective: [turnDirective, '[harness:terminal_step]']
+                        .filter(Boolean)
+                        .join('\n\n'),
+                    }
+                  : turnDirective
+                    ? { terminalDirective: turnDirective }
+                    : undefined,
+              );
+            const checkBudget = (
+              cand: (typeof order)[number],
+              reqForCand: ReturnType<typeof buildReq>,
+            ) => {
+              const candQuote = pricedPrompt(tokenRatios, cand, reqForCand);
+              const est = candQuote.estimate;
+              const pf = preflight(deps.budget, {
+                spentUsd: deps.spentUsd(),
+                ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
+                cycle: { turns, tokens: cycleTokens },
+                estimatedInputTokens: est,
+                maxOutputTokens: turnMaxTokens,
+                price: cand.price,
+              });
+              const taskId = deps.taskId?.();
+              const tb =
+                taskId && deps.purpose !== 'planning'
+                  ? deps.taskBudget?.check({
+                      taskId,
+                      promptTokens: est,
+                      maxOutputTokens: turnMaxTokens,
+                      price: cand.price,
+                    })
+                  : undefined;
+              return { candQuote, est, pf, tb, taskId };
+            };
+            const req = buildReq(m);
+            const checked = checkBudget(m, req);
+            const quote = checked.candQuote;
+            const estimate = checked.est;
             lastEstimate = estimate;
-            const pf = preflight(deps.budget, {
-              spentUsd: deps.spentUsd(),
-              ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
-              cycle: { turns, tokens: cycleTokens },
-              estimatedInputTokens: estimate,
-              maxOutputTokens: turnMaxTokens,
-              price: m.price,
-            });
-            if (!pf.ok) throw new BudgetStopSignal(pf.stop, pf.detail);
-            const taskId = deps.taskId?.();
-            // Planning/between-task calls belong to the run, not to the previous task.
-            const tb =
-              taskId && deps.purpose !== 'planning'
-                ? deps.taskBudget?.check({
-                    taskId,
-                    promptTokens: estimate,
-                    maxOutputTokens: turnMaxTokens,
-                    price: m.price,
-                  })
-                : undefined;
-            if (tb && !tb.allowed)
-              throw new BudgetStopSignal(tb.kind ?? 'task_max_tokens', tb.detail ?? 'task cap');
-            if (tb?.warning)
+            if (!checked.pf.ok) throw new BudgetStopSignal(checked.pf.stop, checked.pf.detail);
+            if (checked.tb && !checked.tb.allowed)
+              throw new BudgetStopSignal(
+                checked.tb.kind ?? 'task_max_tokens',
+                checked.tb.detail ?? 'task cap',
+              );
+            if (checked.tb?.warning)
               deps.events.emit('budget.task_warn', {
-                task: taskId,
-                cap: tb.warning.cap,
-                fraction: tb.warning.fraction,
+                task: checked.taskId,
+                cap: checked.tb.warning.cap,
+                fraction: checked.tb.warning.fraction,
                 cycle: deps.cycle?.(),
               });
+            const backupEntry =
+              !deps.onDelta && !hedgedThisAttempt && hedgeMs > 0
+                ? order.slice(orderIdx + 1).find((cand) => {
+                    if (hard(cand) || (anyFree && soft(cand)) || !canHedgePair(m, cand, hedgeMs)) {
+                      return false;
+                    }
+                    const bReq = buildReq(cand);
+                    const bChk = checkBudget(cand, bReq);
+                    return bChk.pf.ok && (!bChk.tb || bChk.tb.allowed);
+                  })
+                : undefined;
             triedAny = true;
             attempted = { provider: m.provider, id: m.id };
             const ref = `${m.provider}:${m.id}`;
             const sentAt = deps.clock.now();
             deps.onRequest?.({ model: ref, inputTokens: estimate });
             try {
+              if (backupEntry) {
+                hedgedThisAttempt = true;
+                hedgedTried.add(backupEntry);
+                const out = await completeWithHedge({
+                  primary: m,
+                  backup: backupEntry,
+                  delayMs: hedgeMs,
+                  ...(deps.signal ? { signal: deps.signal } : {}),
+                  canFailover: shouldFailover,
+                  now: () => deps.clock.now(),
+                  run: async (cand, sig) => {
+                    const cReq = cand === m ? req : buildReq(cand);
+                    const cQuote = cand === m ? quote : pricedPrompt(tokenRatios, cand, cReq);
+                    if (cand !== m) {
+                      deps.onRequest?.({
+                        model: `${cand.provider}:${cand.id}`,
+                        inputTokens: cQuote.estimate,
+                      });
+                    }
+                    const resForCand = await deps.provider.complete({
+                      ...cReq,
+                      route: cand.provider,
+                      signal: sig,
+                    });
+                    return { res: resForCand, quote: cQuote, cand };
+                  },
+                });
+                const winCand = out.response.cand;
+                const winQuote = out.response.quote;
+                chosen = winCand;
+                learned = { model: winQuote.key, raw: winQuote.raw };
+                lastEstimate = winQuote.estimate;
+                if (out.hedged) {
+                  deps.events.emit('provider.hedged', {
+                    winner: out.winner,
+                    primary: ref,
+                    hedge: `${backupEntry.provider}:${backupEntry.id}`,
+                    winnerModel: `${winCand.provider}:${winCand.id}`,
+                    ms: out.elapsedMs,
+                    turn: turns + 1,
+                  });
+                }
+                deps.onResponse?.({
+                  model: `${winCand.provider}:${winCand.id}`,
+                  inputTokens: winQuote.estimate,
+                  ms: deps.clock.now() - sentAt,
+                });
+                return out.response.res;
+              }
               const r = await deps.provider.complete({
                 ...req,
                 route: m.provider,
