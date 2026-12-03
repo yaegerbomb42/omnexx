@@ -7,6 +7,7 @@ import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
 import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import { outlineDelta } from './outline.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -161,9 +162,11 @@ async function applyEdits(
   // Re-read post-formatter disk state so the 20-line anchored echo reflects formatted line numbers.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
   const echo = renderAnchoredSnippet(finalDiskText, primaryFocusLine, ECHO_SNIPPET_LINES);
+  // Keep the model's symbol map current when the edit moved structure; "" when it did not.
+  const delta = outlineDelta(before, finalDiskText, path);
 
   return ok(
-    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${echo}`,
+    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${echo}${delta ? `\n\n${delta}` : ''}`,
   );
 }
 
@@ -295,12 +298,13 @@ export async function runCandidateTournament(
   const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
   const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
+  const delta = outlineDelta(before, finalDiskText, path);
 
   return {
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${echo}`,
+      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${echo}${delta ? `\n\n${delta}` : ''}`,
     ),
   };
 }

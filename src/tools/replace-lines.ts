@@ -5,6 +5,7 @@ import { openError } from './did-you-mean.js';
 import { recordEdit } from './edit.js';
 import { runPreflight } from '../verify/preflight.js';
 import { preWriteSyntaxCheck } from './post-edit.js';
+import { outlineDelta } from './outline.js';
 import { fail, ok, resolvePath, type Tool } from './types.js';
 
 const schema = z.strictObject({
@@ -82,8 +83,11 @@ export const replaceLinesTool: Tool<typeof schema> = {
       ctx,
     });
     const tail = preflightRes.tailNote ?? '';
+    // Re-read post-formatter disk state so the outline delta reflects formatted line numbers.
+    const finalDiskText = await readFile(abs, 'utf8').catch(() => newText);
+    const delta = outlineDelta(text, finalDiskText, input.path);
     return ok(
-      `replaced lines ${at.start}-${at.end} of ${input.path} with ${replacement.length}${moved}${tail}`,
+      `replaced lines ${at.start}-${at.end} of ${input.path} with ${replacement.length}${moved}${tail}${delta ? `\n\n${delta}` : ''}`,
     );
   },
 };
