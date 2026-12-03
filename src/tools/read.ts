@@ -4,8 +4,16 @@ import { z } from 'zod';
 import { estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
-import { extractSymbols, renderOutline } from './outline.js';
-import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
+import { extractSymbols, MAX_PACKED_SYMBOLS, renderOutline } from './outline.js';
+import {
+  fail,
+  ok,
+  resolvePath,
+  specialFileLabel,
+  type Tool,
+  type ToolContext,
+  type ToolOutput,
+} from './types.js';
 
 export const MAX_READ_LINES = 400;
 /** Longer lines (minified or generated code) are clipped; search finds text inside them. */
@@ -54,6 +62,15 @@ function clipLine(l: string): string {
   return `${l.slice(0, MAX_LINE_CHARS)}… [line is ${l.length} chars; search for text in it]`;
 }
 
+/**
+ * The answer for an un-ranged read of a file too long to show: the refusal plus a packed
+ * symbol map (top-level first, capped), so the next turn can range-read the right slice
+ * without a separate outline call — and the refusal itself stays small on huge files.
+ */
+function oversizedMessage(path: string, text: string, lineCount: number): string {
+  return `${path} has ${lineCount} lines; read it by range (start/end). Outline:\n${renderOutline(extractSymbols(text), lineCount, { maxSymbols: MAX_PACKED_SYMBOLS })}`;
+}
+
 /** One file (or range of it), shown in at most `maxChars`. */
 async function readOne(
   t: ReadTarget,
@@ -64,16 +81,17 @@ async function readOne(
 ): Promise<ToolOutput> {
   let text: string;
   try {
-    text = await readFile(await resolvePath(ctx, t.path, 'read'), 'utf8');
+    const abs = await resolvePath(ctx, t.path, 'read');
+    const special = await specialFileLabel(abs);
+    if (special) return fail(`${t.path} is not a regular file (${special}); not read`);
+    text = await readFile(abs, 'utf8');
   } catch (err) {
     return fail(await openError(ctx, t.path, err, '', 'read'));
   }
   if (text.includes('\0')) return fail(`${t.path} looks binary; not shown`);
   const lines = text.split('\n');
   if (t.start === undefined && t.end === undefined && lines.length > MAX_READ_LINES) {
-    return ok(
-      `${t.path} has ${lines.length} lines; read it by range (start/end). Outline:\n${renderOutline(extractSymbols(text), lines.length)}`,
-    );
+    return ok(oversizedMessage(t.path, text, lines.length));
   }
   const first = t.start ?? 1;
   if (t.end !== undefined && t.end < first) {
@@ -95,7 +113,19 @@ async function readOne(
     size += row.length + 1;
   }
   const body = shown.join('\n');
-  const more = last < lines.length ? `\n(lines ${last + 1}-${lines.length} not shown)` : '';
+  // A truncated read still maps what it withheld: the symbols past `last`, packed, so the
+  // next range is chosen from this result instead of a separate outline call.
+  let more = '';
+  if (last < lines.length) {
+    more = `\n(lines ${last + 1}-${lines.length} not shown)`;
+    const rest = extractSymbols(text).filter((s) => s.line > last);
+    if (rest.length) {
+      more += `\n${renderOutline(rest, lines.length, {
+        maxSymbols: MAX_PACKED_SYMBOLS,
+        header: `Outline of lines ${last + 1}-${lines.length}:`,
+      })}`;
+    }
+  }
   const shownText = `${body}${more}`;
   const step = ctx.turn ?? ctx.cycle;
   // The guard measures itself against a no-guard run in bench: `OMNEXX_READ_GUARD=off`.
@@ -138,6 +168,33 @@ function heading(t: ReadTarget): string {
 }
 
 /**
+ * What a budget-exhausted multi-file section can still say for free: for an oversized
+ * un-ranged file, the same packed outline a follow-up read would return (so that turn is
+ * saved, at identical token cost); for a special file, the guard's refusal. Anything else
+ * (small, ranged, missing, binary) keeps the plain "read it next" note.
+ */
+async function budgetTailSection(
+  t: ReadTarget,
+  ctx: ToolContext,
+): Promise<{ content: string; isError: boolean } | undefined> {
+  if (t.start !== undefined || t.end !== undefined) return undefined;
+  let abs: string;
+  try {
+    abs = await resolvePath(ctx, t.path, 'read');
+  } catch {
+    return undefined;
+  }
+  const special = await specialFileLabel(abs);
+  if (special)
+    return { content: `${t.path} is not a regular file (${special}); not read`, isError: true };
+  const text = await readFile(abs, 'utf8').catch(() => undefined);
+  if (text === undefined || text.includes('\0')) return undefined;
+  const lineCount = text.split('\n').length;
+  if (lineCount <= MAX_READ_LINES) return undefined;
+  return { content: oversizedMessage(t.path, text, lineCount), isError: false };
+}
+
+/**
  * Several files in one call, each under its own heading, sharing one MAX_READ_CHARS budget.
  * A file that can't be read is reported in its section; the call fails only if none could be.
  */
@@ -155,7 +212,11 @@ async function readMany(
   let savedTokens = 0;
   for (const t of targets) {
     if (left < MIN_SECTION_CHARS) {
-      sections.push(`${heading(t)}\n(not read: this call reached its size limit; read it next)`);
+      const tail = await budgetTailSection(t, ctx);
+      if (tail?.isError) failed++;
+      sections.push(
+        `${heading(t)}\n${tail?.content ?? '(not read: this call reached its size limit; read it next)'}`,
+      );
       continue;
     }
     const out = await readOne(t, anchors, ctx, left, refresh);

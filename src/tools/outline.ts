@@ -5,7 +5,7 @@ import { readTextOr } from '../core/atomic.js';
 import { isSecretPath } from '../security/paths.js';
 import { openError } from './did-you-mean.js';
 import { SKIP_DIRS } from './search.js';
-import { fail, ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
+import { fail, ok, specialFileLabel, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 export interface Symbol {
   line: number;
@@ -123,14 +123,65 @@ export function extractSymbols(text: string): Symbol[] {
   return out;
 }
 
-export function renderOutline(symbols: readonly Symbol[], totalLines: number): string {
+/**
+ * Symbols a packed outline shows at most. A read that refuses a huge file must not answer
+ * with a second huge payload: top-level symbols (the file's map) come first, nested ones
+ * fill the remaining slots, and the rest collapse into one remainder line.
+ */
+export const MAX_PACKED_SYMBOLS = 100;
+
+/** Symbols not contained in another symbol's line range: the file's top-level map. */
+function topLevelSymbols(symbols: readonly Symbol[]): Symbol[] {
+  const sorted = [...symbols].sort(
+    (a, b) => a.line - b.line || (b.endLine ?? b.line) - (a.endLine ?? a.line),
+  );
+  const top: Symbol[] = [];
+  const open: number[] = []; // end lines of ranges still open at the current symbol
+  for (const s of sorted) {
+    while (open.length && (open[open.length - 1] ?? 0) < s.line) open.pop();
+    if (!open.length) top.push(s);
+    if (s.endLine !== undefined && s.endLine > s.line) open.push(s.endLine);
+  }
+  return top;
+}
+
+/** At most `max` symbols, top-level first, presented in line order; the rest are counted. */
+function packSymbols(
+  symbols: readonly Symbol[],
+  max: number,
+): { shown: Symbol[]; hidden: number } {
+  if (symbols.length <= max) return { shown: [...symbols], hidden: 0 };
+  const top = topLevelSymbols(symbols);
+  const chosen = new Set<Symbol>(top.slice(0, max));
+  if (chosen.size < max) {
+    for (const s of symbols) {
+      if (chosen.size >= max) break;
+      chosen.add(s);
+    }
+  }
+  return {
+    shown: symbols.filter((s) => chosen.has(s)),
+    hidden: symbols.length - chosen.size,
+  };
+}
+
+export function renderOutline(
+  symbols: readonly Symbol[],
+  totalLines: number,
+  opts?: { maxSymbols?: number; header?: string },
+): string {
   if (!symbols.length) return `(no symbols found; ${totalLines} lines)`;
+  const { shown, hidden } =
+    opts?.maxSymbols !== undefined
+      ? packSymbols(symbols, opts.maxSymbols)
+      : { shown: symbols, hidden: 0 };
   return [
-    `${totalLines} lines`,
-    ...symbols.map((s) => {
+    opts?.header ?? `${totalLines} lines`,
+    ...shown.map((s) => {
       const range = s.endLine && s.endLine > s.line ? ` (lines ${s.line}-${s.endLine})` : '';
       return `${String(s.line).padStart(5)}  ${s.kind} ${s.name}${range}`;
     }),
+    ...(hidden ? [`… and ${hidden} more symbols not shown`] : []),
   ].join('\n');
 }
 
@@ -300,7 +351,10 @@ async function outlineDirectory(
 
 async function outlineOne(path: string, ctx: ToolContext): Promise<ToolOutput> {
   try {
-    const text = await readFile(ctx.jail.resolve(path, 'read'), 'utf8');
+    const abs = ctx.jail.resolve(path, 'read');
+    const special = await specialFileLabel(abs);
+    if (special) return fail(`${path} is not a regular file (${special}); not outlined`);
+    const text = await readFile(abs, 'utf8');
     return ok(renderOutline(extractSymbols(text), text.split('\n').length));
   } catch (err) {
     return fail(await openError(ctx, path, err, '', 'outline'));

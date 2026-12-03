@@ -6,6 +6,7 @@ import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
+import { denySpecialFileCreation } from '../guard/special-files.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
@@ -229,6 +230,16 @@ export const bashTool: Tool<typeof schema> = {
     if (verdict.allowed && heredoc && SHELLS.has(basename(command.trim())) && heredoc.stdin) {
       const bodyVerdict = checkCommand(heredoc.stdin, ctx.policy);
       if (!bodyVerdict.allowed) verdict = bodyVerdict;
+    }
+    // Special-file creation (mkfifo/mknod) is refused at the tool layer until command
+    // policy lists it: a writerless FIFO wedges later readers, including this agent.
+    if (verdict.allowed) {
+      const special =
+        denySpecialFileCreation(command) ??
+        (heredoc && SHELLS.has(basename(command.trim())) && heredoc.stdin
+          ? denySpecialFileCreation(heredoc.stdin)
+          : undefined);
+      if (special) verdict = { allowed: false, rule: special.rule, reason: special.reason };
     }
     const allowed =
       verdict.allowed ||
