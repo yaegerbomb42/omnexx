@@ -49,10 +49,21 @@ type InputItem = Record<string, unknown>;
 /**
  * Map our provider-neutral conversation to Responses input items. Function calls and
  * their outputs are top-level items (the canonical Responses shape), reasoning items
- * captured from earlier turns replay verbatim, and volatile system blocks ride the
- * first user item so the stable system text stays a byte-stable cached prefix —
- * the same discipline as the Chat Completions adapter.
+ * captured from earlier turns replay through their encrypted content (the provider is
+ * stateless: `store: false`, so an id-only reasoning reference names nothing server-side
+ * and is dropped), and volatile system blocks ride the first user item so the stable
+ * system text stays a byte-stable cached prefix — the same discipline as the Chat
+ * Completions adapter.
  */
+function reasoningItem(block: unknown): InputItem | undefined {
+  if (typeof block !== 'object' || block === null) return undefined;
+  const b = block as Record<string, unknown>;
+  if (b.type !== 'reasoning') return b;
+  const encrypted = b.encrypted_content;
+  if (typeof encrypted !== 'string' || !encrypted) return undefined;
+  const summary = Array.isArray(b.summary) && b.summary.length ? { summary: b.summary } : {};
+  return { type: 'reasoning', encrypted_content: encrypted, ...summary };
+}
 function toInput(req: CompletionRequest): InputItem[] {
   const out: InputItem[] = [];
   const stable = req.system.filter((b) => !b.volatile).map((b) => b.text);
@@ -83,8 +94,11 @@ function toInput(req: CompletionRequest): InputItem[] {
             arguments: stableJsonStringify(b.input ?? {}),
           });
         } else if (b.type === 'opaque' && b.provider === 'responses') {
-          flush();
-          out.push(b.block as InputItem);
+          const item = reasoningItem(b.block);
+          if (item) {
+            flush();
+            out.push(item);
+          }
         }
       }
       flush();
@@ -142,7 +156,9 @@ function mapStop(
  * mapped to uncached/cacheRead/output. Cache discipline mirrors the Chat
  * Completions adapter: stable system prefix, volatile blocks carried into the
  * first user item, sorted tools, stable JSON, `prompt_cache_key` routing.
- * Implements the Provider interface in types.ts.
+ * Fully stateless: `store: false` with `reasoning.encrypted_content` included,
+ * so reasoning state round-trips through the conversation instead of server
+ * storage. Implements the Provider interface in types.ts.
  */
 export class ResponsesProvider implements Provider {
   readonly name: string;
@@ -154,6 +170,10 @@ export class ResponsesProvider implements Provider {
       model: req.model,
       input: toInput(req),
       max_output_tokens: req.maxTokens,
+      // Stateless: nothing is stored server-side, and reasoning items come back with
+      // their encrypted content so the next turn can replay them (see reasoningItem).
+      store: false,
+      include: ['reasoning.encrypted_content'],
       ...(req.turnEffort === undefined ? {} : { reasoning: { effort: openaiReasoning(req) } }),
       ...(req.tools.length
         ? {
@@ -227,15 +247,15 @@ export class ResponsesProvider implements Provider {
     let reasoning = '';
     for (const item of data.output ?? []) {
       if (item.type === 'reasoning') {
-        // Replay verbatim next turn (the API wants its reasoning items back in order);
-        // the summary doubles as the visible reasoning text.
-        if (item.id)
+        // Replay next turn through the encrypted content (stateless: the id alone
+        // names nothing the server kept); the summary doubles as visible reasoning.
+        if (item.encrypted_content || item.id)
           content.push({
             type: 'opaque',
             provider: 'responses',
             block: {
               type: 'reasoning',
-              id: item.id,
+              ...(item.id ? { id: item.id } : {}),
               summary: item.summary ?? [],
               ...(item.encrypted_content ? { encrypted_content: item.encrypted_content } : {}),
             },

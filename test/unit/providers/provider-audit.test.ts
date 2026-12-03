@@ -407,13 +407,18 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       });
     });
 
-    it('captures reasoning items as opaque blocks and replays them verbatim', async () => {
+    it('is stateless: store:false, encrypted reasoning requested, captured and replayed', async () => {
       const { bodies, fetchFn } = captureBodies([
         {
           model: 'gpt-5',
           status: 'completed',
           output: [
-            { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'thinking' }] },
+            {
+              type: 'reasoning',
+              id: 'rs_1',
+              summary: [{ type: 'summary_text', text: 'thinking' }],
+              encrypted_content: 'enc-abc',
+            },
             { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
           ],
           usage: {},
@@ -424,6 +429,10 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const res = await p.complete(reqAt('Clock: T1', tools));
       expect(res.reasoning).toBe('thinking');
       expect(res.content[0]).toMatchObject({ type: 'opaque', provider: 'responses' });
+
+      const b1 = JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>;
+      expect(b1.store).toBe(false);
+      expect(b1.include).toEqual(['reasoning.encrypted_content']);
 
       await p.complete({
         ...reqAt('Clock: T2', tools),
@@ -437,8 +446,76 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const reasoningIdx = input.findIndex((it) => it.type === 'reasoning');
       const callIdx = input.findIndex((it) => it.type === 'function_call');
       expect(reasoningIdx).toBeGreaterThan(-1);
-      expect(input[reasoningIdx]).toMatchObject({ id: 'rs_1' });
+      // Replay carries the encrypted state, not a server-side id reference.
+      expect(input[reasoningIdx]).toEqual({
+        type: 'reasoning',
+        encrypted_content: 'enc-abc',
+        summary: [{ type: 'summary_text', text: 'thinking' }],
+      });
       expect(reasoningIdx).toBeLessThan(callIdx);
+    });
+
+    it('drops id-only reasoning from older history instead of sending a dangling reference', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      await p.complete({
+        ...reqAt('Clock: T1', tools),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'opaque',
+                provider: 'responses',
+                block: {
+                  type: 'reasoning',
+                  id: 'rs_old',
+                  summary: [{ type: 'summary_text', text: 'thinking' }],
+                },
+              },
+              { type: 'tool_use', id: 'c9', name: 'alpha', input: {} },
+            ],
+          },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'c9', content: 'ok' }] },
+        ],
+      });
+      const input = (JSON.parse(bodies[0] ?? '{}') as { input: Record<string, unknown>[] }).input;
+      expect(input.some((it) => it.type === 'reasoning')).toBe(false);
+      expect(input.some((it) => it.type === 'function_call')).toBe(true);
+    });
+
+    it('captures encrypted reasoning even when the item carries no id', async () => {
+      const { bodies, fetchFn } = captureBodies([
+        {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [
+            { type: 'reasoning', summary: [], encrypted_content: 'enc-noid' },
+            { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
+          ],
+          usage: {},
+        },
+        { model: 'gpt-5', status: 'completed', output: [], usage: {} },
+      ]);
+      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const res = await p.complete(reqAt('Clock: T1', tools));
+      expect(res.content[0]).toMatchObject({ type: 'opaque', provider: 'responses' });
+      await p.complete({
+        ...reqAt('Clock: T2', tools),
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+          { role: 'assistant', content: res.content },
+          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'c9', content: 'ok' }] },
+        ],
+      });
+      const input = (JSON.parse(bodies[1] ?? '{}') as { input: Record<string, unknown>[] }).input;
+      expect(input.find((it) => it.type === 'reasoning')).toEqual({
+        type: 'reasoning',
+        encrypted_content: 'enc-noid',
+      });
     });
   });
 
