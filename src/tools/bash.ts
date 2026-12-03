@@ -9,6 +9,26 @@ import { checkCommand } from '../security/command-policy.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
+import {
+  bumpEpoch,
+  bumpMutSeq,
+  clearSession,
+  editedFingerprint,
+  getLastCwd,
+  getLease,
+  getMutSeq,
+  hashText,
+  isLeaseableCommand,
+  isStrictFileRead,
+  leasePointer,
+  MIN_LEASE_CHARS,
+  mutatesSessionEnv,
+  normalizeCommand,
+  setLastCwd,
+  setLease,
+  treeHash,
+  type BashLeaseEntry,
+} from './bash-lease.js';
 import { fail, ok, type Tool } from './types.js';
 
 export const HEAD_LINES = 12;
@@ -82,16 +102,14 @@ export function splitHeredoc(command: string): { command: string; stdin: string 
 const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
-  command: z.string().min(1).describe('Shell command, run in a persistent named session'),
+  command: z.string().min(1).describe('Shell command'),
   timeout: z.string().optional().describe('Default 2m, max 10m; a bare number is ms'),
-  session: z
-    .enum(SESSION_NAMES)
-    .optional()
-    .describe('Named persistent shell session ("main" default, "test", or "repl")'),
+  session: z.enum(SESSION_NAMES).optional().describe('Session name (default "main")'),
   reset_session: z
     .boolean()
     .optional()
-    .describe('Reset the persistent session back to a clean repo root shell before running'),
+    .describe('Reset the session to a clean repo-root shell first'),
+  fresh: z.boolean().optional().describe('Bypass the read-only lease; always execute'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;
@@ -211,7 +229,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Run a shell command in a persistent named session ('main', 'test', 'repl') that preserves cwd, virtualenvs, and exported variables across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo and outside paths need the person's OK; unattended runs refuse them.",
+    "Run a shell command in a persistent named session ('main', 'test', 'repl') preserving cwd/env across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo, outside paths need approval; unattended runs refuse them. Repeated read-only commands on an unchanged tree return a 1-line lease pointer; fresh:true forces full output.",
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -243,6 +261,38 @@ export const bashTool: Tool<typeof schema> = {
       });
       return fail(`refused by policy (${verdict.rule}): ${verdict.reason}`);
     }
+    const sessionName = inferSession(command, input.session);
+    // Read-only result lease: an identical leaseable command on an unchanged tree returns
+    // a 1-line pointer (see bash-lease.ts). Host execution only — a sandbox tree is not
+    // the host tree the hash reads. Policy above always runs first.
+    const hostExec = ctx.exec !== undefined || ctx.sandbox === undefined;
+    const leases =
+      hostExec && process.env.OMNEXX_BASH_LEASE !== 'off'
+        ? (ctx.bashLeases ??= new Map<string, string>())
+        : undefined;
+    if (leases && input.reset_session) clearSession(leases, sessionName);
+    const leaseTrack =
+      leases !== undefined && !heredoc && !input.reset_session && isLeaseableCommand(command);
+    const normalized = leaseTrack ? normalizeCommand(command) : '';
+    const leaseCwd = leases ? (getLastCwd(leases, sessionName) ?? ctx.jail.root) : ctx.jail.root;
+    let leaseEntry: BashLeaseEntry | undefined;
+    let hashNow: string | undefined;
+    if (leases && leaseTrack) {
+      leaseEntry = getLease(leases, sessionName, leaseCwd, normalized);
+      hashNow = await treeHash(ctx.jail.root);
+      if (
+        !input.fresh &&
+        leaseEntry?.mode === 'tree' &&
+        hashNow !== undefined &&
+        leaseEntry.treeHash === hashNow &&
+        leaseEntry.mutSeq === getMutSeq(leases) &&
+        leaseEntry.editedFp === editedFingerprint(ctx.edited)
+      ) {
+        ctx.events.emit('tool.leased', { tool: 'bash', command, logId: leaseEntry.logId });
+        const text = `[exit ${String(leaseEntry.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`;
+        return leaseEntry.exitCode === 0 ? ok(text) : fail(text);
+      }
+    }
     let timeoutMs = Math.min(DEFAULT_BASH_TIMEOUT_MS, ctx.maxCmdTimeoutMs);
     if (input.timeout) {
       try {
@@ -259,7 +309,6 @@ export const bashTool: Tool<typeof schema> = {
     const devServer = isDevServer(input.command);
     if (devServer) timeoutMs = Math.min(timeoutMs, DEV_SERVER_PEEK_MS);
     const id = ctx.nextCommandId();
-    const sessionName = inferSession(command, input.session);
     // Dev servers bind high by default (vite/next read PORT): pick a free high port and hand
     // it over. The reservation is released at once — it cannot stay listening while the
     // server (a child of the persistent shell) binds the port.
@@ -314,6 +363,44 @@ export const bashTool: Tool<typeof schema> = {
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
+    if (leases) {
+      // Session facts first: cwd/env mutations by THIS call govern the next call's key.
+      if (r.cwd) setLastCwd(leases, sessionName, r.cwd);
+      if (mutatesSessionEnv(command)) bumpEpoch(leases, sessionName);
+      // A non-leaseable execution may have rewritten files the tree hash cannot see
+      // (ignored paths): void earlier leases. Leaseable executions cannot mutate.
+      if (!leaseTrack) bumpMutSeq(leases);
+      if (leaseTrack && !r.timedOut && !peeked && text.length >= MIN_LEASE_CHARS) {
+        // Hash the shaped body, not the status line (log id/duration differ per call).
+        const outHash = hashText(body);
+        // Non-git output mode: bytes already paid for; identical output still earns the
+        // pointer (tokens saved, execution not skipped).
+        if (
+          !input.fresh &&
+          hashNow === undefined &&
+          leaseEntry?.mode === 'output' &&
+          leaseEntry.outputHash === outHash &&
+          leaseEntry.exitCode === r.exitCode &&
+          isStrictFileRead(command)
+        ) {
+          ctx.events.emit('tool.leased', { tool: 'bash', command, logId: leaseEntry.logId });
+          const ptext = `[exit ${String(r.exitCode)}, leased, log ${leaseEntry.logId}]\n${leasePointer(leaseEntry, normalized)}`;
+          return r.exitCode === 0 ? ok(ptext) : fail(ptext);
+        }
+        setLease(leases, sessionName, leaseCwd, normalized, {
+          mode: hashNow !== undefined ? 'tree' : 'output',
+          ...(hashNow !== undefined ? { treeHash: hashNow } : {}),
+          outputHash: outHash,
+          outputChars: text.length,
+          exitCode: r.exitCode,
+          turn: ctx.turn ?? 0,
+          cycle: ctx.cycle,
+          logId: id,
+          mutSeq: getMutSeq(leases),
+          editedFp: editedFingerprint(ctx.edited),
+        });
+      }
+    }
     return peeked || (r.exitCode === 0 && !r.timedOut) ? ok(text) : fail(text);
   },
 };

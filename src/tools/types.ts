@@ -51,6 +51,13 @@ export interface ToolContext {
    */
   reads?: Map<string, string>;
   /**
+   * Read-only bash result leases (`src/tools/bash-lease.ts`), created lazily by the bash
+   * tool: an identical read-only command on an unchanged tree returns a 1-line pointer
+   * (with the original log id, so compaction cannot strand it) instead of re-sending the
+   * output. Scoped to this context object; never persisted.
+   */
+  bashLeases?: Map<string, string>;
+  /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never
    * set it, so there nothing can be overridden.
