@@ -14,7 +14,7 @@ import { UsageError } from '../../errors.js';
 import { EXIT } from '../exit-codes.js';
 import { confirm, println, type CliIO } from '../io.js';
 import { resolveRunDeps } from '../run-deps.js';
-import { parseTrajectoryFile, TRAJECTORY_FILE, trajectoryEnv } from './run-trajectory.js';
+import { parseTrajectoryFile, TRAJECTORY_FILE, withResolvedTrajectory } from './run-trajectory.js';
 
 /** Explicit run id, or the most recent run. */
 export async function pickRun(paths: OmnexxPaths, runId: string | undefined): Promise<RunStore> {
@@ -42,12 +42,13 @@ export async function superviseForeground(
   beforeReport?: () => Promise<void>,
 ): Promise<number> {
   const store = new RunStore(resolvePaths(callerIo.env), runId);
-  // The run's trajectory toggles (`run --mode micro`, …) survive detach and resume.
-  const trajectory = parseTrajectoryFile(await readTextOr(store.file(TRAJECTORY_FILE), '{}'));
-  const io: CliIO = { ...callerIo, env: { ...callerIo.env, ...trajectoryEnv(trajectory) } };
   const state = await store.readState();
   // Flags given to `omnexx run` (budget, gates, models…) outrank omnexx.toml for the whole run.
   const flags = JSON.parse(await readTextOr(store.file(RUN_FLAGS_FILE), '{}')) as ConfigInput;
+  // The run's trajectory flags (`run --mode micro`, …) survive detach and resume; below them the
+  // OMNEXX_TRAJECTORY_* env and the [trajectory] table apply, resolved in one place.
+  const saved = parseTrajectoryFile(await readTextOr(store.file(TRAJECTORY_FILE), '{}'));
+  const { io } = await withResolvedTrajectory(callerIo, state.repoRoot, saved, flags);
   const { deps } = await resolveRunDeps(io, state.repoRoot, flags, io.hooks);
   // Hot-reload at every cycle boundary: the mode (and any config edit) applies without a restart.
   const reloadConfig = async (): Promise<OmnexxConfig> =>
