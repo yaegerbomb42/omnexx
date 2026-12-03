@@ -188,7 +188,7 @@ describe('Stage 3 restore discipline', () => {
 describe('Stage 3 selection', () => {
   const fullStub = (stage3Outcomes: RunCommandResult[]): RunCommand => {
     let testRuns = 0;
-    return async (command, args, opts) => {
+    return async (_command, args, opts) => {
       if (args[0] === 'tsc') return ok();
       if (args[0] === 'eslint') return ok();
       if (args[0] === '--no-install') return fail(); // knip absent

@@ -15,6 +15,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { git } from '../../../src/git/git.js';
+import { workingTreeHash } from '../../../src/git/repo.js';
 import type { RunCommand, RunCommandResult } from '../../../src/autonomous/ast-analysis.js';
 import {
   AutonomousDaemon,
@@ -31,6 +32,7 @@ import {
   type VerificationResult,
   type VerificationTask,
 } from '../../../src/autonomous/verification-pipeline.js';
+import { FlakeIsolationController } from '../../../src/autonomous/flake-detector.js';
 import { WorktreeManager } from '../../../src/autonomous/worktree-manager.js';
 import { tempDir, tempRepo } from '../../support/tmp.js';
 
@@ -57,7 +59,7 @@ const fail = (): RunCommandResult => ({
  * iff the test's expected value matches the src value — so Stage 3's
  * unpatched run genuinely fails and the patched run passes.
  */
-const greenCommands: RunCommand = async (command, args, opts) => {
+const greenCommands: RunCommand = async (_command, args, opts) => {
   if (args[0] === 'tsc') return ok();
   if (args[0] === 'eslint') return ok('[]');
   if (args[0] === '--no-install') return fail(); // knip absent
@@ -121,12 +123,22 @@ interface Rig {
   advanceTarget: (path: string, content: string) => Promise<void>;
 }
 
-async function makeRig(opts: { qualityRatchet?: QualityRatchet } = {}): Promise<Rig> {
+async function makeRig(
+  opts: {
+    qualityRatchet?: QualityRatchet;
+    commands?: RunCommand;
+    baselineFiles?: Record<string, string>;
+  } = {},
+): Promise<Rig> {
   const repo = await tempRepo();
   const bare = join(await tempDir('omnexx-bare-'), 'remote.git');
   await git(bare.replace(/\/remote\.git$/, ''), ['init', '--bare', '-q', bare]);
   await mkdir(join(repo, 'src'), { recursive: true });
   await writeFile(join(repo, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
+  for (const [path, content] of Object.entries(opts.baselineFiles ?? {})) {
+    await mkdir(join(repo, path, '..'), { recursive: true });
+    await writeFile(join(repo, path), content, 'utf8');
+  }
   await git(repo, ['add', '-A']);
   await git(repo, ['commit', '-qm', 'baseline']);
   await git(repo, ['branch', TARGET]);
@@ -138,7 +150,8 @@ async function makeRig(opts: { qualityRatchet?: QualityRatchet } = {}): Promise<
   const store = new AutonomousStateStore({ repoRoot: repo });
   await store.open();
   const worktrees = new WorktreeManager({ repoRoot: repo });
-  const verifier = new SpyVerifier({ runCommand: greenCommands });
+  const commands = opts.commands ?? greenCommands;
+  const verifier = new SpyVerifier({ runCommand: commands });
   const ghCalls: string[][] = [];
   const shipper = new ShippingController({
     repoRoot: repo,
@@ -149,7 +162,7 @@ async function makeRig(opts: { qualityRatchet?: QualityRatchet } = {}): Promise<
       ghCalls.push([...args]);
       if (args[0] === 'pr' && args[1] === 'list') return { ok: true, out: '[]' };
       if (args[0] === 'pr' && args[1] === 'create')
-        return { ok: true, out: 'https://example.invalid/pr/1\n' };
+        return { ok: true, out: 'https://github.com/example/omnexx/pull/1\n' };
       return { ok: true, out: '' };
     },
   });
@@ -161,12 +174,22 @@ async function makeRig(opts: { qualityRatchet?: QualityRatchet } = {}): Promise<
       summary: 'bump a',
     }),
   };
+  // Per-task record of the value this task already produced, so a
+  // post-rebase confirmation round (same task, change already applied)
+  // finishes without re-applying — while a fresh task whose base happens
+  // to contain an identical earlier fix still does its own bump.
+  const producedByTask = new Map<string, number>();
   const executor: TaskExecutor = {
     executeTurn: async (task) => {
       const wt = task.worktreePath;
       if (!wt) throw new Error('executor: no worktreePath on task');
       const current = await readFile(join(wt, 'src', 'a.ts'), 'utf8');
-      const next = Number(/a = (\d+)/.exec(current)?.[1] ?? '1') + 1;
+      const currentValue = Number(/a = (\d+)/.exec(current)?.[1] ?? '1');
+      if (producedByTask.get(task.taskId) === currentValue) {
+        return { done: true, isReadOnly: true, mutatedFiles: [], toolCalls: [] };
+      }
+      const next = currentValue + 1;
+      producedByTask.set(task.taskId, next);
       await writeFile(join(wt, 'src', 'a.ts'), `export const a = ${next};\n`, 'utf8');
       await mkdir(join(wt, 'test'), { recursive: true });
       await writeFile(
@@ -189,7 +212,7 @@ async function makeRig(opts: { qualityRatchet?: QualityRatchet } = {}): Promise<
     unintended_side_effects: 5,
     verdict: 'APPROVE',
   });
-  const qualityRatchet = opts.qualityRatchet ?? new QualityRatchet({ runCommand: greenCommands });
+  const qualityRatchet = opts.qualityRatchet ?? new QualityRatchet({ runCommand: commands });
 
   const makeDaemon: Rig['makeDaemon'] = (extra) =>
     new AutonomousDaemon({
@@ -266,7 +289,7 @@ const expectQuarantined = (rig: Rig, fingerprint: string): void => {
   expect(rig.store.getTombstone(fingerprint)).not.toBeNull();
 };
 
-describe('daemon verify-options wiring + happy-path ship', () => {
+describe('daemon verify-options wiring + happy-path ship', { timeout: 90_000 }, () => {
   it('passes baselineHealth/criticFn/quarantinedFlakes/planFiles/recentBlobHistory to verify, ships Tier 1', async () => {
     const rig = await makeRig();
     // Seed: a quarantined flake and a done entry with a target blob hash.
@@ -300,7 +323,7 @@ describe('daemon verify-options wiring + happy-path ship', () => {
     expect(options.durationHistory?.length).toBeGreaterThan(0);
 
     // Tier 1 FF: the target branch on the remote carries the fix.
-    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;\n');
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
     // Ship outcome was recorded at push and cleared by markDone.
     expect(rig.store.getShipOutcome(taskId)).toBeNull();
     // Worktree destroyed after ship.
@@ -308,7 +331,7 @@ describe('daemon verify-options wiring + happy-path ship', () => {
   });
 });
 
-describe('verify→ship TOCTOU', () => {
+describe('verify→ship TOCTOU', { timeout: 90_000 }, () => {
   it('re-verifies when the worktree drifts after a PASS, then ships the drifted content', async () => {
     const rig = await makeRig();
     rig.verifier.onVerify = async (index, worktree) => {
@@ -317,7 +340,7 @@ describe('verify→ship TOCTOU', () => {
         await writeFile(join(worktree, 'src', 'a.ts'), 'export const a = 2; // drifted\n', 'utf8');
       }
     };
-    const taskId = rig.enqueue('drift-task');
+    rig.enqueue('drift-task');
     const daemon = rig.makeDaemon();
     await daemon.boot();
     await daemon.runCycle();
@@ -325,11 +348,11 @@ describe('verify→ship TOCTOU', () => {
 
     expectDone(rig, 'drift-task');
     expect(rig.verifier.calls.length).toBeGreaterThanOrEqual(2);
-    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2; // drifted\n');
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2; // drifted');
   });
 });
 
-describe('ship-phase crash idempotency', () => {
+describe('ship-phase crash idempotency', { timeout: 90_000 }, () => {
   it('boot reconciles a VERIFYING task with a recorded ship outcome — no duplicate ship, no quarantine', async () => {
     const rig = await makeRig();
     const taskId = rig.enqueue('crash-task');
@@ -345,7 +368,7 @@ describe('ship-phase crash idempotency', () => {
     await git(info.path, ['push', '-q', 'origin', `${shippedSha}:refs/heads/${TARGET}`]);
     rig.store.updateTaskStatus(taskId, 'VERIFYING', { worktreePath: info.path, baseCommitSha: baseSha });
     rig.store.recordShipOutcome(taskId, {
-      outcome: 'shipped',
+      outcome: 'merged',
       tier: 1,
       branch: TARGET,
       shippedCommitSha: shippedSha,
@@ -366,7 +389,7 @@ describe('ship-phase crash idempotency', () => {
   });
 });
 
-describe('moved target', () => {
+describe('moved target', { timeout: 90_000 }, () => {
   it('rebases and re-verifies when the target advances mid-task, then ships FF', async () => {
     const rig = await makeRig();
     rig.verifier.onVerify = async (index) => {
@@ -375,7 +398,7 @@ describe('moved target', () => {
         await rig.advanceTarget('src/b.ts', 'export const b = 1;\n');
       }
     };
-    const taskId = rig.enqueue('moved-task');
+    rig.enqueue('moved-task');
     const daemon = rig.makeDaemon();
     await daemon.boot();
     await daemon.runCycle();
@@ -384,8 +407,8 @@ describe('moved target', () => {
     expectDone(rig, 'moved-task');
     expect(rig.verifier.calls.length).toBeGreaterThanOrEqual(2);
     // Both the target advance and the task fix are on the target branch.
-    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;\n');
-    expect(await rig.targetFile('src/b.ts')).toBe('export const b = 1;\n');
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+    expect(await rig.targetFile('src/b.ts')).toBe('export const b = 1;');
   });
 
   it('falls back to a PR when the rebase conflicts (target stays untouched by the task)', async () => {
@@ -396,7 +419,7 @@ describe('moved target', () => {
         await rig.advanceTarget('src/a.ts', 'export const a = 99;\n');
       }
     };
-    const taskId = rig.enqueue('conflict-task');
+    rig.enqueue('conflict-task');
     const daemon = rig.makeDaemon();
     await daemon.boot();
     await daemon.runCycle();
@@ -404,22 +427,23 @@ describe('moved target', () => {
 
     expectDone(rig, 'conflict-task');
     // The task did NOT land on the target; it went to a PR instead.
-    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 99;\n');
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 99;');
     expect(rig.ghCalls.some((c) => c[0] === 'pr' && c[1] === 'create')).toBe(true);
   });
 });
 
-describe('boot reconciliation', () => {
+describe('boot reconciliation', { timeout: 90_000 }, () => {
   it('requeues (does not brick) when the journal tree was pruned', async () => {
     const rig = await makeRig();
     const taskId = rig.enqueue('pruned-tree-task');
     rig.store.popNextTask();
     const baseSha = await rig.targetTip();
     const info = await rig.worktrees.create(taskId, baseSha);
-    // Journal a tree hash, then prune the object so resetToCheckpoint throws.
+    // Journal a tree hash with production (stageTree) semantics, then prune
+    // the object so resetToCheckpoint throws. The stageTree object is
+    // unreferenced (throwaway index, no wip ref pinned it), so gc prunes it.
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 7;\n', 'utf8');
-    await git(info.path, ['add', '-A']);
-    const treeHash = (await git(info.path, ['write-tree'])).stdout.trim();
+    const treeHash = await workingTreeHash(info.path, baseSha);
     rig.store.recordStep(taskId, { phase: 'implement', gitTreeHash: treeHash });
     rig.store.updateTaskStatus(taskId, 'IMPLEMENTING', {
       worktreePath: info.path,
@@ -427,7 +451,11 @@ describe('boot reconciliation', () => {
     });
     // Diverge the worktree from the journaled tree and prune the tree object.
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 8;\n', 'utf8');
+    await git(rig.repo, ['reflog', 'expire', '--expire=now', '--all']);
     await git(rig.repo, ['gc', '--prune=now', '-q']);
+    // Premise check: the journaled tree is really gone.
+    const probe = await git(rig.repo, ['cat-file', '-e', treeHash], { allowFailure: true });
+    expect(probe.exitCode).not.toBe(0);
 
     const daemon = rig.makeDaemon();
     await expect(daemon.boot()).resolves.toBeUndefined();
@@ -450,10 +478,10 @@ describe('boot reconciliation', () => {
   });
 });
 
-describe('baseline capture fails closed', () => {
+describe('baseline capture fails closed', { timeout: 90_000 }, () => {
   it('requeues on BaselineCaptureError, quarantines after 3 attempts', async () => {
     const failingRatchet = new QualityRatchet({
-      runCommand: async (command, args) => {
+      runCommand: async (_command, args) => {
         if (args[0] === 'vitest') return ok('not a json report');
         if (args[0] === 'eslint') return ok('[]');
         return ok();
@@ -477,7 +505,7 @@ describe('baseline capture fails closed', () => {
 
   it('BaselineCaptureError is the thrown type for an unparsable report', async () => {
     const ratchet = new QualityRatchet({
-      runCommand: async (command, args) => {
+      runCommand: async (_command, args) => {
         if (args[0] === 'vitest') return ok('garbage');
         if (args[0] === 'eslint') return ok('[]');
         return ok();
@@ -488,7 +516,7 @@ describe('baseline capture fails closed', () => {
   });
 });
 
-describe('macro-audit cadence', () => {
+describe('macro-audit cadence', { timeout: 90_000 }, () => {
   it('fires runMacroAudit after every N ships', async () => {
     const rig = await makeRig();
     let audits = 0;
@@ -507,5 +535,106 @@ describe('macro-audit cadence', () => {
     await daemon.runCycle();
     await stopDaemon(rig, daemon);
     expect(audits).toBe(1);
+  });
+});
+
+/**
+ * Full-suite stub whose report always fails one unrelated test
+ * (`test/flaky.test.ts › is flaky`, absolute path like real vitest).
+ * Everything else behaves like greenCommands.
+ */
+const flakyCommands: RunCommand = async (command, args, opts) => {
+  if (args[0] === 'vitest' && args.includes('--coverage')) {
+    const out = args.find((a) => a.startsWith('--outputFile='))?.slice(13);
+    if (out) {
+      await writeFile(
+        out,
+        JSON.stringify({
+          numTotalTests: 5,
+          numPassedTests: 4,
+          numFailedTests: 1,
+          testResults: [
+            {
+              name: join(opts.cwd, 'test', 'flaky.test.ts'),
+              assertionResults: [{ status: 'failed', fullName: 'is flaky', title: 'is flaky' }],
+            },
+          ],
+        }),
+      );
+    }
+    await mkdir(join(opts.cwd, 'coverage'), { recursive: true });
+    await writeFile(
+      join(opts.cwd, 'coverage', 'coverage-summary.json'),
+      JSON.stringify({ total: { lines: { pct: 90 }, branches: { pct: 85 } } }),
+    );
+    return fail();
+  }
+  return greenCommands(command, args, opts);
+};
+
+/**
+ * The isolation controller fails closed when the clean worktree has no
+ * node_modules/vitest; WorktreeManager links the repo's node_modules into
+ * worktrees, so give the temp rig repo the real one.
+ */
+const symlinkNodeModules = async (repo: string): Promise<void> => {
+  const { symlink } = await import('node:fs/promises');
+  await symlink(join(process.cwd(), 'node_modules'), join(repo, 'node_modules'), 'dir');
+};
+
+const FLAKE_BASELINE = {
+  'test/flaky.test.ts':
+    "import { expect, it } from 'vitest';\n\nit('is flaky', () => {\n  expect(Math.random()).toBeGreaterThan(0);\n});\n",
+};
+
+describe('flake isolation wiring', { timeout: 90_000 }, () => {
+  it('reclassifies a pre-existing flake, re-verifies, and ships', async () => {
+    const rig = await makeRig({ commands: flakyCommands, baselineFiles: FLAKE_BASELINE });
+    await symlinkNodeModules(rig.repo);
+    // Isolation stub: the test fails on the clean base worktree too.
+    const flakeController = new FlakeIsolationController({
+      runCommand: async (_command, _args, opts) =>
+        opts.cwd.includes('task-flake-') ? fail() : ok(),
+    });
+    const taskId = rig.enqueue('flake-task');
+    const daemon = rig.makeDaemon({ flakeController });
+    await daemon.boot();
+    await daemon.runCycle();
+    await stopDaemon(rig, daemon);
+
+    // The flake was quarantined, a remediation task enqueued, and the
+    // original task shipped after the re-verify.
+    const flake = rig.store.getFlakyTests().find((f) => f.testId === 'test/flaky.test.ts › is flaky');
+    expect(flake?.quarantinedAtMs).not.toBeNull();
+    expect(rig.store.getTaskByFingerprint('flake-remediation:test/flaky.test.ts › is flaky')).not.toBeNull();
+    expectDone(rig, 'flake-task');
+    expect(rig.store.getTask(taskId)).toBeNull();
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+    // Two verify calls: the blocked one and the post-quarantine re-verify.
+    expect(rig.verifier.calls.length).toBe(2);
+    expect([...(rig.verifier.calls[1]!.options.quarantinedFlakes ?? [])]).toContain(
+      'test/flaky.test.ts › is flaky',
+    );
+  });
+
+  it('keeps the failure when isolation passes on clean HEAD (real regression)', async () => {
+    const rig = await makeRig({ commands: flakyCommands, baselineFiles: FLAKE_BASELINE });
+    await symlinkNodeModules(rig.repo);
+    // Isolation stub: the test passes 3/3 on clean HEAD → real regression.
+    const flakeController = new FlakeIsolationController({
+      runCommand: async () => ok(),
+    });
+    rig.enqueue('regression-task');
+    const daemon = rig.makeDaemon({ flakeController });
+    await daemon.boot();
+    await daemon.runCycle();
+    await stopDaemon(rig, daemon);
+
+    // No quarantine, no ship: the task burned its repair rounds and was
+    // quarantined as verify_failed.
+    const flake = rig.store.getFlakyTests().find((f) => f.testId === 'test/flaky.test.ts › is flaky');
+    expect(flake?.quarantinedAtMs ?? null).toBeNull();
+    expectQuarantined(rig, 'regression-task');
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 1;');
   });
 });

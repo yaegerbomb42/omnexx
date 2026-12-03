@@ -211,7 +211,7 @@ describe('collectDiff hardening', () => {
 
 /** Full-pipeline stub: everything passes; Stage 2 report configurable. */
 function pipelineStub(report: { numPassedTests: number; numFailedTests: number }): RunCommand {
-  return async (command, args, opts) => {
+  return async (_command, args, opts) => {
     if (args[0] === 'tsc') return ok();
     if (args[0] === 'eslint') return ok('[]');
     if (args[0] === '--no-install') return fail();
@@ -385,7 +385,7 @@ export default defineConfig({
     expect(result.outcome).toBe('PASS');
     const suiteCall = seen.find((a) => a.includes('--coverage'));
     expect(suiteCall).toBeDefined();
-    const projects = suiteCall!.filter((a, i) => suiteCall![i - 1] === '--project');
+    const projects = suiteCall!.filter((_a, i) => suiteCall![i - 1] === '--project');
     expect(projects).toEqual(['unit', 'integration']);
   });
 });

@@ -7,7 +7,7 @@
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { git } from '../../../src/git/git.js';
 import {
@@ -16,11 +16,8 @@ import {
   ShippingController,
   type ShipTask,
 } from '../../../src/autonomous/shipping.js';
-import {
-  GitError,
-  NoChangesError,
-  WorktreeManager,
-} from '../../../src/autonomous/worktree-manager.js';
+import { NoChangesError, WorktreeManager } from '../../../src/autonomous/worktree-manager.js';
+import { GitError } from '../../../src/errors.js';
 import { tempDir, tempRepo } from '../../support/tmp.js';
 
 async function commitAll(dir: string, message: string): Promise<string> {
@@ -246,9 +243,11 @@ describe('WorktreeManager.commit classification', () => {
     const info = await rig.worktrees.create('commit-3', rig.baseSha);
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
     const gitDir = (await git(info.path, ['rev-parse', '--git-dir'])).stdout.trim();
-    await writeFile(join(info.path, gitDir, 'index.lock'), '', 'utf8');
+    // --git-dir is absolute for a linked worktree; resolve, don't join.
+    const lockPath = resolve(info.path, gitDir, 'index.lock');
+    await writeFile(lockPath, '', 'utf8');
     const sha = await rig.worktrees.commit('commit-3', 'fix', ['src/a.ts']);
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(existsSync(join(info.path, gitDir, 'index.lock'))).toBe(false);
+    expect(existsSync(lockPath)).toBe(false);
   });
 });

@@ -59,7 +59,7 @@ const textReply = (text: string): CompletionResponse => ({
   content: [{ type: 'text', text }],
   stopReason: 'end_turn',
   // Non-zero usage so the budget-ledger assertions below can see the spend:
-  // 1500 tokens per call × 5 calls = 7500 tokens recorded.
+  // 1500 tokens per call × 6 calls = 9000 tokens recorded.
   usage: { uncached: 1000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 500 },
   model: 'scripted',
 });
@@ -193,7 +193,9 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
       });
 
       // 1: planner JSON. 2–3: round 1 (wrong fix, then done). 4–5: round 2
-      // (correct fix + stronger test, then done).
+      // (correct fix + stronger test, then done). 6: the Stage 4 critic
+      // grading the round-2 diff (the critic is a real provider call since
+      // the daemon-v2 hardening wired criticFn into verification).
       const provider = new ScriptedProvider([
         textReply(PLAN_JSON),
         toolReply([
@@ -221,6 +223,16 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
           },
         ]),
         textReply('Fixed add() properly and added a negative-case assertion.'),
+        textReply(
+          JSON.stringify({
+            logic_soundness: 5,
+            minimal_diff: 5,
+            convention_compliance: 5,
+            unintended_side_effects: 5,
+            verdict: 'APPROVE',
+            notes: 'Correct fix with a strengthened test.',
+          }),
+        ),
       ]);
 
       const collaborators = await buildDaemonCollaborators({
@@ -246,8 +258,9 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
       // the post-run assertions.
       await store.open();
 
-      // Exactly the 5 scripted calls: planner once, two turns per round.
-      expect(provider.requests).toHaveLength(5);
+      // Exactly the 6 scripted calls: planner once, two turns per round,
+      // and the Stage 4 critic on the passing round.
+      expect(provider.requests).toHaveLength(6);
 
       // The task shipped and was marked done — no tombstone, no retry.
       const done = store.getDoneEntry('e2e-adder-fix');
@@ -273,12 +286,13 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
       const testShow = await git(bare, ['show', 'omnexx/auto-main:test/adder.test.ts']);
       expect(testShow.stdout).toContain('add(-1, 1)');
 
-      // Budget: all 5 model calls were recorded into the ledger (1 planner +
-      // 4 executor turns), so the gate's caps can actually see the spend.
+      // Budget: all 6 model calls were recorded into the ledger (1 planner +
+      // 4 executor turns + 1 critic), so the gate's caps can actually see
+      // the spend.
       const ledger = new JsonFileBudgetLedger(join(repo, '.omnexx', 'budget_ledger.json'));
       const entries = ledger.entries();
-      expect(entries).toHaveLength(5);
-      expect(entries.reduce((sum, e) => sum + e.tokens, 0)).toBe(7500);
+      expect(entries).toHaveLength(6);
+      expect(entries.reduce((sum, e) => sum + e.tokens, 0)).toBe(9000);
       expect(entries.every((e) => e.taskId === task.taskId)).toBe(true);
       expect(entries.reduce((sum, e) => sum + e.usd, 0)).toBeGreaterThan(0);
     },
