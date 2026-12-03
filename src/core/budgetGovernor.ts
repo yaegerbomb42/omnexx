@@ -186,10 +186,11 @@ export class MemoryBudgetLedger implements BudgetLedger {
 }
 
 /**
- * JSON-file ledger under `.omnexx/` (default `budget_ledger.json`). There is no SQLite
- * state store in this repo, so per the daemon spec the ledger is a JSON file, not a
- * second SQLite wrapper; the shared table name `budget_ledger` is kept as the file stem
- * so a future SQLite migration can adopt it without renaming callers.
+ * JSON-file ledger under `.omnexx/` (default `budget_ledger.json`). The
+ * production daemon ledger is SQLite (`SqliteBudgetLedger` over the state
+ * store's `budget_entries` table); this JSON ledger remains as the
+ * one-boot migration source for pre-unification installs and as a test
+ * seam. The shared table name `budget_ledger` is kept as the file stem.
  *
  * Integrity contract (fail closed):
  * - Writes are crash-safe (fsync'd atomic rename, random tmp suffix).

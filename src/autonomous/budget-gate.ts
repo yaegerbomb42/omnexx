@@ -8,11 +8,14 @@
  * via `DaemonBudgetGovernor.recordUsage`) — so a check is safe to run every
  * cycle.
  *
- * Ledger: the governor's own `JsonFileBudgetLedger` at
- * `<repoRoot>/.omnexx/budget_ledger.json` (the store's `budget_ledger` table
- * holds windowed aggregates written by nobody in production yet, so it is
- * not a usable spend source). Price card is empty: the gate reads the
- * ledger's recorded USD directly and never prices a new call.
+ * Ledger: the state store's SQLite `budget_entries` table (via
+ * {@link SqliteBudgetLedger}), the same rows `daemon status` burn reads —
+ * gate, governor, and status can never disagree. The legacy JSON ledger
+ * at `<repoRoot>/.omnexx/budget_ledger.json` is imported once on first
+ * boot and never written again; it remains only as the migration source
+ * and as a test seam when no store is supplied. Price card is empty: the
+ * gate reads the ledger's recorded USD directly and never prices a new
+ * call.
  */
 import { join } from 'node:path';
 import type { AutonomousConfig } from '../config/sections/autonomous.js';
@@ -27,6 +30,7 @@ import {
   type UsageDecision,
 } from '../core/budgetGovernor.js';
 import type { BudgetGate } from './daemon.js';
+import { SqliteBudgetLedger, type BudgetLedgerStore } from './budget-ledger-sqlite.js';
 
 /** The two governor reads the gate needs (a structural type, so tests can stub it). */
 export interface BudgetGateSource {
@@ -74,8 +78,12 @@ function evaluateBudgetGate(
   // as not-ok, never as zero spend. The ledger quarantines itself and keeps
   // throwing until a human inspects it, so this parks the daemon in
   // BUDGET_PAUSE with a visible reason instead of spending blind.
+  // Reason precedence: corruption (most specific) → unproductive circuit
+  // (needs a human; hiding it behind a window reason would imply an
+  // auto-resume that will not happen) → window caps (auto-resume).
   let usage: ReturnType<BudgetGateSource['windowUsage']>;
   try {
+    usage = governor.windowUsage(nowMs);
     if (governor.isCircuitOpen()) {
       return {
         ok: false,
@@ -83,7 +91,6 @@ function evaluateBudgetGate(
           'budget circuit breaker open: unproductive spend with zero SHIPs — human inspection needed',
       };
     }
-    usage = governor.windowUsage(nowMs);
   } catch (err) {
     if (err instanceof BudgetLedgerCorruptError) {
       return { ok: false, reason: `budget ledger corrupt — fail-closed: ${err.message}` };
@@ -125,9 +132,15 @@ export interface BuildDaemonBudgetGateOptions {
   budget: AutonomousConfig['budget'];
   /** `--max-cost-day` override for the daily USD cap. */
   maxCostDayUsd?: number;
-  /** Test seam: supply a ledger instead of the JSON file. */
+  /**
+   * The opened state store: spend lives in its SQLite `budget_entries`
+   * table (the production path). The JSON ledger at `ledgerPath` is
+   * imported into it once, on first boot.
+   */
+  store?: BudgetLedgerStore;
+  /** Test seam: supply a ledger instead of the store/JSON file. */
   ledger?: BudgetLedger;
-  /** Test seam: override the JSON ledger path. */
+  /** JSON ledger path (migration source; the ledger itself without a store). */
   ledgerPath?: string;
   now?: () => number;
 }
@@ -305,7 +318,8 @@ export function createUsageRecorder(
 /**
  * Build the governor + gate pair the daemon runs with: caps mapped from
  * `[autonomous.budget]` (with the `--max-cost-day` override applied to the
- * daily USD cap) over the JSON-file ledger.
+ * daily USD cap) over the store's SQLite ledger when a store is supplied
+ * (production), else the JSON-file ledger (tests / store-less wiring).
  */
 export function buildDaemonBudgetGate(options: BuildDaemonBudgetGateOptions): {
   gate: BudgetGate;
@@ -316,7 +330,11 @@ export function buildDaemonBudgetGate(options: BuildDaemonBudgetGateOptions): {
   caps: DaemonBudgetCaps;
 } {
   const ledgerPath = options.ledgerPath ?? join(options.repoRoot, '.omnexx', 'budget_ledger.json');
-  const ledger = options.ledger ?? new JsonFileBudgetLedger(ledgerPath);
+  const ledger =
+    options.ledger ??
+    (options.store
+      ? new SqliteBudgetLedger(options.store, { jsonLedgerPath: ledgerPath })
+      : new JsonFileBudgetLedger(ledgerPath));
   const caps: DaemonBudgetCaps = {
     taskSoftTokens: options.budget.max_tokens_per_task_soft,
     taskSoftWarnAt: 0.8,

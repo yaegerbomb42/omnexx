@@ -13,7 +13,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, openSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import pc from 'picocolors';
 import { buildDaemonBudgetGate } from '../../autonomous/budget-gate.js';
 import type {
@@ -38,7 +38,6 @@ import { TriageEngine } from '../../autonomous/triage.js';
 import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
-import { JsonFileBudgetLedger } from '../../core/budgetGovernor.js';
 import { tombstoneCooldownsFromHours } from '../../autonomous/state-store.js';
 import type { OmnexxConfig } from '../../config/schema.js';
 import type { AutonomousCollector } from '../../config/sections/autonomous.js';
@@ -86,18 +85,10 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
   const burn = await readBurn(paths, now);
   const last = await readLastActivity(paths);
   const active = last ? await findTask(paths, last.taskId) : null;
-  // Unproductive-spend circuit, derived from the JSON ledger the gate reads
-  // (the SQLite burn table above is written by nobody in production): spend
-  // since the last SHIP/reset marker vs the configured cap.
-  const ledgerEntries = new JsonFileBudgetLedger(
-    join(io.cwd, '.omnexx', 'budget_ledger.json'),
-  ).entries();
-  let unproductiveSpendUsd = 0;
-  for (let i = ledgerEntries.length - 1; i >= 0; i--) {
-    const e = ledgerEntries[i];
-    if (e === undefined || e.shipped || e.circuitReset) break;
-    unproductiveSpendUsd += e.usd;
-  }
+  // Unproductive-spend circuit, derived from the same ledger entries the
+  // gate enforces (readBurn sums them): spend since the last SHIP/reset
+  // marker vs the configured cap.
+  const unproductiveSpendUsd = burn.unproductiveSpendUsd;
   const unproductiveCapUsd = config.autonomous.budget.max_unproductive_spend_usd;
   const budgetCircuitOpen = unproductiveSpendUsd > 0 && unproductiveSpendUsd >= unproductiveCapUsd;
   const data = {
@@ -123,6 +114,7 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     cost_24h_usd: burn.cost24hUsd,
     unproductive_spend_usd: unproductiveSpendUsd,
     budget_circuit_open: budgetCircuitOpen,
+    ...(burn.ledgerError ? { budget_ledger_error: burn.ledgerError } : {}),
     // Ratchet health is not persisted anywhere yet; the quality ratchet measures
     // the live worktree, so there is nothing to report while the daemon is down.
     ratchet_health: null as string | null,
@@ -149,6 +141,9 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     `${tokens.toLocaleString()} tokens · $${cost.toFixed(2)}`;
   println(io.stdout, `  burn 1h ${burnLine(data.tokens_1h, data.cost_1h_usd)}`);
   println(io.stdout, `  burn 24h ${burnLine(data.tokens_24h, data.cost_24h_usd)}`);
+  if (burn.ledgerError) {
+    println(io.stdout, pc.red(`  ${burn.ledgerError} — burn unknown, budget gate fail-closed`));
+  }
   if (data.budget_circuit_open) {
     println(
       io.stdout,
@@ -266,6 +261,7 @@ export async function buildDaemonCollaborators(
   } = buildDaemonBudgetGate({
     repoRoot,
     budget: config.autonomous.budget,
+    store,
     ...(options.maxCostDayUsd !== undefined ? { maxCostDayUsd: options.maxCostDayUsd } : {}),
     ...(options.ledger ? { ledger: options.ledger } : {}),
   });

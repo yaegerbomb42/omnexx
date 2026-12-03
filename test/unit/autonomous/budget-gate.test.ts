@@ -55,9 +55,14 @@ describe('daemon budget gate fail-closed behaviour', () => {
 
   it('reports not-ok when recorded spend reaches the hourly cap', async () => {
     const now = Date.now();
+    // The SHIP marker zeroes unproductive spend so the hourly window is
+    // the only cap that trips (the circuit reason outranks window caps).
     writeFileSync(
       ledgerPath,
-      JSON.stringify([{ at: now - 1_000, usd: 3, tokens: 10, taskId: 't', shipped: false }]),
+      JSON.stringify([
+        { at: now - 1_000, usd: 3, tokens: 10, taskId: 't', shipped: false },
+        { at: now - 500, usd: 0, tokens: 0, taskId: 't', shipped: true },
+      ]),
       'utf8',
     );
     const { gate } = buildDaemonBudgetGate({ repoRoot: dir, budget, ledgerPath });

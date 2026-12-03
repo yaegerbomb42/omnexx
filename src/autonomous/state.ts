@@ -256,18 +256,76 @@ export async function readLastActivity(paths: AutonomousPaths): Promise<LastActi
   }
 }
 
-/** Token/cost burn summed from budget_ledger windows that started in the window. */
-export async function readBurn(
-  paths: AutonomousPaths,
-  nowMs: number,
-): Promise<{ tokens1h: number; cost1hUsd: number; tokens24h: number; cost24hUsd: number }> {
-  const empty = { tokens1h: 0, cost1hUsd: 0, tokens24h: 0, cost24hUsd: 0 };
+/** Burn + unproductive spend read from the unified budget ledger. */
+export interface BudgetBurn {
+  tokens1h: number;
+  cost1hUsd: number;
+  tokens24h: number;
+  cost24hUsd: number;
+  /** Spend since the last SHIP / circuit-reset marker (circuit-breaker input). */
+  unproductiveSpendUsd: number;
+  /** Set when the ledger could not be read (corrupt DB): burn is unknown, not $0. */
+  ledgerError?: string;
+}
+
+/**
+ * Token/cost burn from the budget ledger's per-entry rows (`budget_entries`)
+ * — the same rows the budget gate enforces, summed over rolling 1h/24h
+ * windows. Falls back to the legacy `budget_ledger` window aggregates only
+ * for a DB that predates the entries table (the daemon creates it on boot).
+ * An unreadable DB reports `ledgerError` instead of silently showing $0.
+ */
+export async function readBurn(paths: AutonomousPaths, nowMs: number): Promise<BudgetBurn> {
+  const empty: BudgetBurn = {
+    tokens1h: 0,
+    cost1hUsd: 0,
+    tokens24h: 0,
+    cost24hUsd: 0,
+    unproductiveSpendUsd: 0,
+  };
   if (!existsSync(paths.dbPath)) return empty;
   const sqlite = await loadSqlite();
   if (!sqlite) return empty;
   let db: SqliteDb | null = null;
   try {
     db = new sqlite.DatabaseSync(paths.dbPath, { readOnly: true });
+    const hasEntries =
+      db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'budget_entries'`,
+        )
+        .get() !== undefined;
+    if (hasEntries) {
+      const window = (windowMs: number): { tokens: number; usd: number } => {
+        const row = db
+          ?.prepare(
+            `SELECT COALESCE(SUM(tokens), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd
+             FROM budget_entries WHERE shipped = 0 AND at_ms > ?`,
+          )
+          .get(nowMs - windowMs);
+        return {
+          tokens: typeof row?.tokens === 'number' ? row.tokens : 0,
+          usd: typeof row?.usd === 'number' ? row.usd : 0,
+        };
+      };
+      const hour = window(3_600_000);
+      const day = window(24 * 3_600_000);
+      let unproductiveSpendUsd = 0;
+      const recent = db
+        .prepare(`SELECT usd, shipped, circuit_reset FROM budget_entries ORDER BY id DESC`)
+        .all();
+      for (const r of recent) {
+        if (r.shipped === 1 || r.circuit_reset === 1) break;
+        unproductiveSpendUsd += typeof r.usd === 'number' ? r.usd : 0;
+      }
+      return {
+        tokens1h: hour.tokens,
+        cost1hUsd: hour.usd,
+        tokens24h: day.tokens,
+        cost24hUsd: day.usd,
+        unproductiveSpendUsd,
+      };
+    }
     const rows = db
       .prepare(`SELECT tokens_spent, cost_usd, window_start_ms FROM budget_ledger`)
       .all();
@@ -286,8 +344,11 @@ export async function readBurn(
       }
     }
     return burn;
-  } catch {
-    return empty;
+  } catch (err) {
+    return {
+      ...empty,
+      ledgerError: `budget ledger unreadable: ${err instanceof Error ? err.message : String(err)}`,
+    };
   } finally {
     db?.close();
   }

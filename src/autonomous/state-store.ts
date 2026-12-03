@@ -17,6 +17,10 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { git } from '../git/git.js';
 import { blobsChanged } from './fingerprint.js';
+import {
+  BudgetLedgerCorruptError,
+  type LedgerEntry,
+} from '../core/budgetGovernor.js';
 
 export const AUTONOMOUS_DB_REL_PATH = '.omnexx/autonomous.db';
 export const GIT_NOTES_REF = 'refs/notes/omnexx-auto';
@@ -245,6 +249,26 @@ CREATE TABLE IF NOT EXISTS budget_ledger (
   window_start_ms INTEGER NOT NULL
 );
 
+-- The daemon budget ledger proper: one row per recorded model call (or
+-- zero-cost SHIP / circuit-reset marker), the single spend source the
+-- budget gate, governor, and status burn all read. Rolling 1h/24h windows
+-- are computed from at_ms; the window_key aggregates above are legacy.
+CREATE TABLE IF NOT EXISTS budget_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at_ms INTEGER NOT NULL,
+  usd REAL NOT NULL,
+  tokens INTEGER NOT NULL,
+  task_id TEXT NOT NULL,
+  shipped INTEGER NOT NULL DEFAULT 0,
+  circuit_reset INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_budget_entries_at ON budget_entries(at_ms);
+
+CREATE TABLE IF NOT EXISTS budget_ledger_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS discarded_findings (
   fingerprint TEXT PRIMARY KEY,
   source_collector TEXT NOT NULL,
@@ -326,6 +350,44 @@ function num(row: Row, key: string): number {
 
 function json(row: Row, key: string): unknown {
   return JSON.parse(str(row, key)) as unknown;
+}
+
+/** Strict write-side validation for one budget entry (throws TypeError). */
+function validateBudgetEntry(entry: LedgerEntry): void {
+  const bad =
+    !Number.isFinite(entry.at) ||
+    !Number.isFinite(entry.usd) ||
+    entry.usd < 0 ||
+    !Number.isFinite(entry.tokens) ||
+    entry.tokens < 0 ||
+    typeof entry.taskId !== 'string' ||
+    typeof entry.shipped !== 'boolean' ||
+    (entry.circuitReset !== undefined && typeof entry.circuitReset !== 'boolean');
+  if (bad) throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
+}
+
+/** Strict read-side row → entry conversion; null when the row is malformed. */
+function budgetEntryFromRow(row: Row): LedgerEntry | null {
+  const at = row['at_ms'];
+  const usd = row['usd'];
+  const tokens = row['tokens'];
+  const taskId = row['task_id'];
+  const shipped = row['shipped'];
+  const circuitReset = row['circuit_reset'];
+  if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return null;
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof taskId !== 'string') return null;
+  if (shipped !== 0 && shipped !== 1) return null;
+  if (circuitReset !== 0 && circuitReset !== 1) return null;
+  return {
+    at,
+    usd,
+    tokens,
+    taskId,
+    shipped: shipped === 1,
+    ...(circuitReset === 1 ? { circuitReset: true } : {}),
+  };
 }
 
 /**
@@ -1073,6 +1135,119 @@ export class AutonomousStateStore {
       tokensSpent: num(row, 'tokens_spent'),
       costUsd: num(row, 'cost_usd'),
       windowStartMs: num(row, 'window_start_ms'),
+    };
+  }
+
+  // -- budget ledger entries (the daemon's single spend source) -------------
+
+  /**
+   * Append one spend entry. Validates strictly (finite, non-negative,
+   * typed) and throws TypeError on a malformed entry, mirroring the JSON
+   * ledger's contract: a pricing slip must fail loudly here instead of
+   * poisoning the sums every cap compares against.
+   */
+  recordBudgetEntry(entry: LedgerEntry): void {
+    validateBudgetEntry(entry);
+    this.requireDb()
+      .prepare(
+        `INSERT INTO budget_entries (at_ms, usd, tokens, task_id, shipped, circuit_reset)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.at,
+        entry.usd,
+        entry.tokens,
+        entry.taskId,
+        entry.shipped ? 1 : 0,
+        entry.circuitReset ? 1 : 0,
+      );
+  }
+
+  /**
+   * Every ledger entry, oldest first. A malformed row (negative or
+   * non-finite spend, wrong types — e.g. written by a buggy older build or
+   * a hand-edited DB) throws {@link BudgetLedgerCorruptError} so spend
+   * accounting fails closed instead of summing garbage into cap checks.
+   */
+  listBudgetEntries(): LedgerEntry[] {
+    const rows = this.requireDb()
+      .prepare('SELECT * FROM budget_entries ORDER BY id ASC')
+      .all() as Row[];
+    return rows.map((row) => {
+      const entry = budgetEntryFromRow(row);
+      if (entry === null) {
+        throw new BudgetLedgerCorruptError(
+          this.dbPath,
+          `budget_entries row ${String(row['id'])} is malformed: ${JSON.stringify(row)}`,
+        );
+      }
+      return entry;
+    });
+  }
+
+  /** Import entries in one transaction (JSON-ledger migration). */
+  importBudgetEntries(entries: readonly LedgerEntry[]): void {
+    for (const entry of entries) validateBudgetEntry(entry);
+    this.transaction(() => {
+      for (const entry of entries) this.recordBudgetEntry(entry);
+    });
+  }
+
+  getBudgetLedgerMeta(key: string): string | null {
+    const row = this.requireDb()
+      .prepare('SELECT value FROM budget_ledger_meta WHERE key = ?')
+      .get(key) as Row | undefined;
+    return row === undefined ? null : str(row, 'value');
+  }
+
+  setBudgetLedgerMeta(key: string, value: string): void {
+    this.requireDb()
+      .prepare(
+        `INSERT INTO budget_ledger_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
+  }
+
+  /**
+   * Rolling-window burn from the entries table — the same numbers the
+   * budget gate enforces, so `daemon status` can never disagree with the
+   * gate (the old window-aggregate table was written by nobody and status
+   * always showed $0).
+   */
+  budgetBurn(nowMs: number): {
+    tokens1h: number;
+    cost1hUsd: number;
+    tokens24h: number;
+    cost24hUsd: number;
+    unproductiveSpendUsd: number;
+  } {
+    const db = this.requireDb();
+    const window = (windowMs: number): { tokens: number; usd: number } => {
+      const row = db
+        .prepare(
+          `SELECT COALESCE(SUM(tokens), 0) AS tokens, COALESCE(SUM(usd), 0) AS usd
+           FROM budget_entries WHERE shipped = 0 AND at_ms > ?`,
+        )
+        .get(nowMs - windowMs) as Row;
+      return { tokens: num(row, 'tokens'), usd: num(row, 'usd') };
+    };
+    const hour = window(3_600_000);
+    const day = window(24 * 3_600_000);
+    let unproductiveSpendUsd = 0;
+    const recent = db
+      .prepare('SELECT usd, shipped, circuit_reset FROM budget_entries ORDER BY id DESC')
+      .all() as Row[];
+    for (const row of recent) {
+      if (num(row, 'shipped') === 1 || num(row, 'circuit_reset') === 1) break;
+      unproductiveSpendUsd += num(row, 'usd');
+    }
+    return {
+      tokens1h: hour.tokens,
+      cost1hUsd: hour.usd,
+      tokens24h: day.tokens,
+      cost24hUsd: day.usd,
+      unproductiveSpendUsd,
     };
   }
 
