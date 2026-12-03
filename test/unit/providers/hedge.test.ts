@@ -245,4 +245,112 @@ describe('speculative pool tail-latency hedging', () => {
     expect(cooled).toEqual([{ provider: 'ollama', ms: 30 * 60_000 }]);
     expect(events.some((e) => e.type === 'provider.failover' && e.provider === 'ollama')).toBe(true);
   });
+
+  it('keeps warm hedge winner sticky at order[0], prefers cross-provider backup, and uses WARM_HEDGE_DELAY_MS', async () => {
+    const repo = await makeRepo();
+    const toolCtx = await toolContext(repo);
+    const turnCalls: string[] = [];
+    let abortedTurn1Primary = false;
+    let step = 0;
+
+    const provider: Provider = {
+      name: 'sticky-hedge',
+      complete: (req: CompletionRequest): Promise<CompletionResponse> => {
+        const key = `${req.route ?? 'default'}:${req.model}`;
+        turnCalls.push(key);
+        if (step === 0 && req.model === 'slow-a') {
+          return new Promise((resolve, reject) => {
+            const t = setTimeout(
+              () =>
+                resolve({
+                  model: req.model,
+                  stopReason: 'end_turn',
+                  content: [{ type: 'text', text: 'slow-fallback' }],
+                  usage: { uncached: 4_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10 },
+                }),
+              400,
+            );
+            req.signal?.addEventListener(
+              'abort',
+              () => {
+                abortedTurn1Primary = true;
+                clearTimeout(t);
+                reject(new ProviderError('aborted', { retryable: false }));
+              },
+              { once: true },
+            );
+          });
+        }
+        if (step === 0 && req.model === 'fast-b') {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              step++;
+              resolve({
+                model: req.model,
+                stopReason: 'tool_use',
+                content: [{ type: 'tool_use', id: 't1', name: 'noop', input: {} }],
+                usage: { uncached: 4_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10 },
+              });
+            }, 5);
+          });
+        }
+        // Turn 2: sticky primary 'mistral:fast-b' has lastPreviousPrompt >= 3000, so waiting
+        // 40ms with default hedgeDelayMs=25ms tests both sticky affinity AND WARM_HEDGE_DELAY_MS (6000ms)
+        return new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                model: req.model,
+                stopReason: 'end_turn',
+                content: [{ type: 'text', text: `done-by-${key}` }],
+                usage: { uncached: 100, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 3_900, output: 5 },
+              }),
+            40,
+          );
+        });
+      },
+    };
+
+    const noopTool = {
+      name: 'noop',
+      description: 'noop stub',
+      schema: { parse: (x: unknown) => x, safeParse: (x: unknown) => ({ success: true as const, data: x }) } as never,
+      readOnly: true,
+      concurrent: true,
+      run: async () => ({ content: 'ok' }),
+    };
+
+    const res = await runAgentLoop(
+      {
+        system: [{ text: 'sys' }],
+        first: { role: 'user', content: [{ type: 'text', text: 'go' }] },
+        tools: [],
+      },
+      {
+        provider,
+        // Same-provider sibling 'slow-b' appears before cross-provider 'fast-b': cross-provider must win hedge selection.
+        models: [
+          cheapModel('nvidia', 'slow-a'),
+          cheapModel('nvidia', 'slow-b'),
+          cheapModel('mistral', 'fast-b'),
+        ],
+        tools: [noopTool],
+        toolCtx,
+        budget: budgetSchema.parse({}),
+        maxTokens: 256,
+        clock: new FakeClock(),
+        events: toolCtx.events,
+        hedgeDelayMs: 25,
+        spentUsd: () => 0,
+        onUsage: () => Promise.resolve(),
+        control: () => Promise.resolve('continue'),
+      },
+    );
+
+    expect(abortedTurn1Primary).toBe(true);
+    // Turn 1 dialed nvidia:slow-a + mistral:fast-b (NOT nvidia:slow-b);
+    // Turn 2 kept mistral:fast-b sticky as primary and did NOT launch a redundant hedge within 40ms.
+    expect(turnCalls).toEqual(['nvidia:slow-a', 'mistral:fast-b', 'mistral:fast-b']);
+    expect(res.finalText).toBe('done-by-mistral:fast-b');
+  });
 });
