@@ -21,7 +21,6 @@ below are from 2026-10-12 and kept for the channel details.
 
 ## Waiting on the owner
 
-- [ ] Review the VS Code sidebar and report problems.
 - [ ] Replace the Azure DevOps and Open VSX tokens (they were pasted into a chat).
 - [ ] Live-test `omnexx connect notion|email`, `omnexx --ollama`, and a long `run --for 8h`.
 - [ ] Optional, later: a PyPI account (for `pip`/`uvx`) and an Apple developer account.
@@ -31,13 +30,12 @@ below are from 2026-10-12 and kept for the channel details.
 0. **Measure, then release** (2026-10-17; `feat/autonomy-2` shipped long ago, now at 0.18.2): see
    [HANDOFF.md](HANDOFF.md) §4. Rerun the head-to-head 3x per task (`npm run bench --
 --suite jimmy10 --agents omnexx,cline,openhands --endpoint DEEPSEEK` after `set -a; . ~/.omnexx-bench.env; set +a`) for stable
-   numbers, and finish the judge row (Nimble steer vs off; it hasn't changed results so far).
+   numbers.
    Remaining gaps (2026-10-16 bench: omnexx 616k fresh tokens vs Cline 1.32M; bench `[context] lazy_tools` and #227/#228 next); 20 duplicate CSS selectors
    need a visual check; CLM context mode not started.
 
 1. Watch the two listing PRs and answer review comments.
-2. Release automation: publish the extension from CI with `VSCE_PAT` / `OVSX_PAT` secrets, and
-   update the Homebrew tap from `release.yml` after npm approval.
+2. Release automation: update the Homebrew tap from `release.yml` after npm approval.
 3. **Connector follow-ups** (from live-test reports). Known gaps: Asana and Square (dynamic client
    registration only on deprecated SSE); Box, HubSpot remote, Asana v2 (no dynamic
    registration); Salesforce and Zoom (no free path); `google` connectors need the user's own

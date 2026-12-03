@@ -9,20 +9,12 @@ Omnexx gives an LLM a shell in your repository and leaves it alone for hours. Th
 - **Command policy for `bash`.** The command is parsed (shell-quote), split on `;`, `&&`, `||` and pipes, and each command is checked. Denied: `sudo`/`su`, `ssh`/`scp`/`rsync`/`nc`, `docker`, `kill`/`pkill`, `crontab`/`launchctl`/`systemctl`, `eval`/`exec`/`source`, `gh`, every `git` subcommand except read-only ones, `npm|pnpm|yarn publish` and friends, `curl`/`wget` (unless `allow_network`; never piped into a shell), command and process substitution, references to secret-looking variables, arguments that look like credential paths, and writes (redirections, `cp`, `mv`, `rm`, `tee`, `sed -i`, `dd of=`, …) outside the worktree or the run's own scratch dir. Shells with `-c` are checked recursively. Refusals are logged as `tool.denied`.
 - **No keys in child processes.** Gates, checks, the `bash` tool and workers run with a minimal allow-listed environment; anything whose name looks like a secret is dropped even if you pass it through. The API key exists only in the supervisor.
 - **Secret scanner on every candidate commit.** Every candidate patch is scanned before commit using token regexes and Shannon entropy detection on added lines (`src/security/secret-scan.ts`). Commits attempting to introduce credentials are rejected and rolled back. Specific file paths can be exempted via `[security] secret_allow = ["path-glob"]`.
-- **Redaction everywhere.** Events, logs, saved patches (credential files are dropped from them), progress, the report, judge payloads and ntfy pushes go through the redaction filter. A test plants a corpus of fake secrets in the env and in a `.env` file, runs a hostile scripted agent, and greps every file Omnexx wrote: zero hits.
+- **Redaction everywhere.** Events, logs, saved patches (credential files are dropped from them), progress and the report go through the redaction filter. A test plants a corpus of fake secrets in the env and in a `.env` file, runs a hostile scripted agent, and greps every file Omnexx wrote: zero hits.
 - **Anti-cheat and the ratchet** stop the most common "make the checks pass" shortcuts (see [architecture.md](architecture.md)).
 
 ## Threat Model: Extended Tooling & Adapters
 
-### 1. Browser Tool
-
-- **Threat:** Browser sessions could be weaponized to execute arbitrary JavaScript (`eval` / `execute_script`) against external or local endpoints, access sensitive local services, or leak DOM data.
-- **Mitigation:**
-  - Browser evaluation (`eval`, `execute_script`) is disabled by default (`checkBrowserToolPolicy()`).
-  - Restrict browser navigation to allowed hosts (`[browser] allow = ["localhost", "127.0.0.1", "*.local"]`).
-  - Output trees and screenshots are scrubbed and size-capped.
-
-### 2. Model Context Protocol (MCP) Clients
+### 1. Model Context Protocol (MCP) Clients
 
 - **Threat:** External MCP servers may expose destructive operations (e.g. `delete_file`, `drop_database`, remote modifications) that bypass local command policies.
 - **Mitigation:**
@@ -30,14 +22,14 @@ Omnexx gives an LLM a shell in your repository and leaves it alone for hours. Th
   - Stdio MCP server arguments and environments only forward explicit variable names, never hardcoded credential values.
   - Results are redacted and capped to 8k tokens.
 
-### 3. Web Tools (Fetch & Search)
+### 2. Web Tools (Fetch & Search)
 
 - **Threat:** Uncontrolled egress or data exfiltration via web fetch/search tools, SSRF into internal network resources.
 - **Mitigation:**
   - `web_fetch` enforces host allowlists/denylists, robots.txt compliance, 5 MB payload caps, and request timeouts.
   - No secret headers or environment secrets are sent over external fetch requests.
 
-### 4. Worker Backends (Claude Code, Codex, Aider, OpenCode, Cline, etc.)
+### 3. Worker Backends (Claude Code, Codex, Aider, OpenCode, Cline, etc.)
 
 - **Threat:** Third-party coding harnesses use their own execution loops and auto-approval modes, which could modify repo git history, push commits to remote repositories, or read credentials from the parent supervisor.
 - **Mitigation:**

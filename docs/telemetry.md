@@ -4,7 +4,7 @@
 
 ```
 12:04:31 ▸ read     src/auth/session.ts:40-120
-12:04:32 · route    edit-small → groq:llama-4-70b  nimble p=0.91  48ms
+12:04:32 · route    edit-small → groq:llama-4-70b  rules  48ms
 12:04:35 ▸ edit     src/auth/session.ts
 12:04:41 ✓ gates    test ✓ 214/214 (6.1s)  lint ✓ (900ms)
 12:04:41 ✓ commit   3f2a1c9  M1.T02  2 files +12 −3

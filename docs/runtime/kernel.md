@@ -27,7 +27,6 @@ public_skills = true
 ```
 
 Env: `OMNEXX_KERNEL_ENABLED`, `OMNEXX_KERNEL_OLLAMA_URL`, `OMNEXX_KERNEL_OLLAMA_MODEL`  
-VS Code: `omnexx.kernel.enabled` (default true), `omnexx.kernel.ollamaUrl`, `omnexx.kernel.ollamaModel`
 
 ## Capability catalog (dynamic MCP / skills)
 

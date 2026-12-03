@@ -41,18 +41,6 @@ config section name is the TOML table name. Keep barrel lines sorted to avoid me
 - What: `auth set|clear` currently calls `assertProvider` (now accepts any lowercase name) and `storeKey`/`clearKey` — no change needed beyond what W4 did in src/auth/keys.ts; keep the `readSecret` flow as is. `doctor`'s anthropic-key check is unchanged.
 - Why: `omnexx auth set <any-provider>` works with no further edits.
 
-### W5 Browser tool (branch ws/5-browser)
-
-- Where: src/cli/commands/doctor.ts, function doctorChecks
-- What: Call `checks.push(await browserDoctorCheck())` from `src/tools/extra/browser/detector.js`.
-- Why: Surface missing browser automation backend (`agent-browser` or `playwright-core`) to users in `omnexx doctor`.
-
-### W5 Browser gate runner (branch ws/5-browser)
-
-- Where: src/verify/gates.ts, function runGate
-- What: Dispatch gates with `gate.kind === 'browser'` to `runBrowserGate(gate, ctx)` from `src/verify/browser-gate.js`.
-- Why: Execute browser YAML/TOML acceptance gates as first-class gates alongside command gates.
-
 ### W6 + W7 MCP client & web tools (branch ws/6-mcp-web)
 
 - Where: `src/core/run.ts` or supervisor lifecycle teardown

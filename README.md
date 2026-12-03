@@ -10,12 +10,11 @@ and runs on any model, including free local ones.</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/omnexx"><img src="https://img.shields.io/npm/v/omnexx?color=36c5f0&label=npm" alt="npm"></a>
-  <a href="https://marketplace.visualstudio.com/items?itemName=yaegerbomb42.omnexx"><img src="https://img.shields.io/visual-studio-marketplace/v/yaegerbomb42.omnexx?color=a78bfa&label=VS%20Code" alt="VS Code"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3fb950" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/yaegerbomb42/omnexx/main/docs/assets/demo.gif" alt="omnexx demo: install, the VS Code panel, and a real unattended run" width="820">
+  <img src="https://raw.githubusercontent.com/yaegerbomb42/omnexx/main/docs/assets/demo.gif" alt="omnexx demo: install, the terminal UI, and a real unattended run" width="820">
 </p>
 
 ## Install
@@ -27,8 +26,6 @@ curl -fsSL https://omnexx.org/install.sh | sh  # one-liner
 ```
 
 Then `omnexx --ollama` to start free on a local model, or just `omnexx` and paste an API key.
-In VS Code or Cursor, install the [omnexx extension](https://marketplace.visualstudio.com/items?itemName=yaegerbomb42.omnexx)
-for the chat panel.
 
 ## Real numbers
 
@@ -41,16 +38,11 @@ From an unattended run that built a Markdown notes app from a single goal, on fr
 Every kept step is a small commit that passed your tests, typecheck and lint; everything else is
 rolled back. A public benchmark against other harnesses is in progress.
 
-## The VS Code panel
+## The terminal UI
 
-<p>
-  <img src="https://raw.githubusercontent.com/yaegerbomb42/omnexx/main/docs/assets/panel.png" alt="omnexx chat panel mid-task: stats, step timeline, conversation and live log" width="380">
-  <img src="https://raw.githubusercontent.com/yaegerbomb42/omnexx/main/docs/assets/model-picker.png" alt="omnexx model picker" width="380">
-</p>
-
-Chat, plan, or run for hours from the sidebar. Watch the step timeline, tokens, cost and a live
-log; approve or auto-approve guarded actions; switch models or add any of 75+ providers in one
-click.
+Chat, plan, or run for hours from the terminal. Watch the step timeline, tokens, cost and a
+live log; approve or auto-approve guarded actions; switch models or add any of 75+ providers
+with `/provider`.
 
 > **Alpha.** Built in the open; expect rough edges. It spends your own API credits unless you
 > use a free or local model.
@@ -74,7 +66,7 @@ tests, typecheck and lint, and keeps going. Close the terminal any time; `omnexx
 | ---------------------------- | ---------------------------------------------------------------- |
 | you drive, turn by turn      | one prompt, then it drives for hours or days                     |
 | stops when the context fills | fresh context every cycle, so it never runs out                  |
-| "done" = the model says so   | done = your tests, types, lint and a real browser check all pass |
+| "done" = the model says so   | done = your tests, types and lint all pass |
 | stops at the literal ask     | infers the intended build, ships it, then hardens and polishes   |
 | one model per session        | a pool of models, each used until its quota runs out             |
 | "done" when the model stops  | an independent review per change and an audit before finishing   |
@@ -87,12 +79,12 @@ At the `omnexx` prompt:
   providers are known by name; the key is saved to a 0600 file, never shown and never sent to a
   model. `omnexx providers list` shows them all.
 - **`/connect env`**: use the keys already in your environment (only the variable name is saved).
-- **`/models`**: tick the models to use and how: top-first, random, or smart (Nimble picks).
+- **`/models`**: tick the models to use and how: top-first, random, or smart (most capable first).
   Each runs until its quota is out, then the next takes over.
 - **`/settings`**: how the agent manages itself: effort per task (1 quick MVP … 10 monolith),
   effort per turn (thinking depth), context (5k … 1M tokens), time on task and max tokens per
-  turn. Offered at every launch until you pick "don't ask again"; the VS Code panel has the same
-  **Agent** card. See [docs/config.md](docs/config.md#agent-the-five-settings-the-agent-manages-itself-by).
+  turn. Offered at every launch until you pick "don't ask again". See
+  [docs/config.md](docs/config.md#agent-the-five-settings-the-agent-manages-itself-by).
 - **`/connect ollama`** (or `lmstudio`, `vllm`, `litellm`): a local model, no key.
 - **`/connect https://host/v1 KEY`**: any OpenAI-compatible endpoint.
 - **`/provider https://host KEY`**: any OpenAI- _or_ Anthropic-compatible endpoint; the API, a
@@ -112,12 +104,13 @@ Base URLs, key variables and the probe are in [docs/providers.md](docs/providers
 - **`/chat`**: talk to a connected model directly and ask it to set up more ("add my groq key").
   Pasted keys only ever reach it as placeholders.
 
-### Websites get checked in a real browser
+### Your checks decide
 
-Give a check `kind = "browser"` and omnexx starts your app on a free `$PORT`, opens it with
-[agent-browser](https://github.com/vercel-labs/agent-browser) or playwright-core, and rejects any
-change that leaves the page blank or throws a JavaScript error. New projects get this check
-automatically once they have an `npm start` script.
+Gates are your own commands (`kind = "command"`, the default) or artifact checks
+(`kind = "exists"` with a `path` that must exist). A website's checks are just commands:
+point a gate at your test suite, typechecker, linter, or your own browser test runner, and
+omnexx runs it against a recorded baseline with a ratchet — no new failures, and the
+known-failure count can't go up.
 
 ## What it does
 
@@ -135,11 +128,14 @@ Omnexx is the loop around the model:
 - **Helpers and memory.** The agent can hand read-only questions to helper agents that run in parallel with their own context, and `recall` searches the whole run's history, not just the last few cycles.
 - **Your checkout is never touched.** Work happens in a git worktree on `omnexx/<runId>`; nothing is pushed unless you opt in.
 
-Optional: an advisory **fast judge** (Nimble on Ollama, usually on your Mac over Tailscale) that suggests the next move and flags drift. It's off by default and can never override the gates. See [docs/judge.md](docs/judge.md).
+Optional: the **Two-Mode Trajectory Router** (`[trajectory]`, off by default) routes scoped
+micro-tasks to a fast model inside an 8k-token budget and escalates to the planner after two
+failures, so the big model is spent on planning, not on small verified edits. See
+[docs/config.md](docs/config.md#trajectory-two-mode-trajectory-router).
 
 ## Free and local with Ollama
 
-If Ollama is running, `omnexx` (or `omnexx --ollama`, or the VS Code panel) just works. With no
+If Ollama is running, `omnexx` (or `omnexx --ollama`) just works. With no
 provider set up, it:
 
 - finds Ollama on `localhost:11434` (or `OLLAMA_HOST`) and lists the models you've pulled;
@@ -152,8 +148,7 @@ provider set up, it:
   `using Ollama's qwen3-coder:30b (local, free, tools, 32k context) for chat, planning and work`.
 
 No usable model yet? It suggests one for your machine (`ollama pull qwen3-coder`, or
-`qwen2.5-coder:7b` under 32 GB) and offers to pull it: `y` in the terminal, **Pull it now** in
-VS Code. Ollama not running? It says how to install (https://ollama.com/download) or start it.
+`qwen2.5-coder:7b` under 32 GB) and offers to pull it (`y` in the terminal). Ollama not running? It says how to install (https://ollama.com/download) or start it.
 
 ```bash
 npx omnexx --ollama           # set up as above, then open the chat
@@ -213,7 +208,7 @@ worker each reviewed change is one extra call. See [docs/config.md](docs/config.
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Config](docs/config.md) · [Usage & budgets](docs/usage.md) · [Safety](docs/safety.md) · [Judge](docs/judge.md) · [Workers](docs/workers.md) · [VPS quickstart](docs/deploy-vps.md) · [Decisions](docs/DECISIONS.md) · [Plan](docs/PLAN.md) · [Comparison](docs/comparison.md)
+[Architecture](docs/architecture.md) · [Config](docs/config.md) · [Usage & budgets](docs/usage.md) · [Safety](docs/safety.md) · [Workers](docs/workers.md) · [VPS quickstart](docs/deploy-vps.md) · [Decisions](docs/DECISIONS.md) · [Plan](docs/PLAN.md) · [Comparison](docs/comparison.md)
 
 ## License
 
