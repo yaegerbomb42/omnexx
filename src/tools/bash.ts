@@ -6,19 +6,21 @@ import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
-import { foldOutputNoise } from './output-compress.js';
+import { cleanOutputLine, foldOutputNoise } from './output-compress.js';
+import {
+  describeSignal,
+  renderSignalGroup,
+  scanSignalLines,
+  type RescueResult,
+} from './middle-rescue.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
 
 export const HEAD_LINES = 12;
 export const TAIL_LINES = 20;
-/** Error-looking lines kept from the omitted middle. */
-const MAX_ERROR_LINES = 20;
 /** A command result never puts more than this into the conversation (~1.5k tokens). */
 export const MAX_OUTPUT_CHARS = 6_000;
-const ERROR_LINE =
-  /\b(error|fail(ed|ure|ing)?|exception|panic|traceback|assert(ion)?|cannot|not found|undefined)\b/i;
 
 /** Longer lines (minified bundles, base64, one-line JSON) are clipped; read_log has them whole. */
 export const MAX_LINE_CHARS = 500;
@@ -28,10 +30,15 @@ const clipLine = (l: string): string =>
 
 /**
  * Lean by default (plan §4.4): the test outcome first when the output is a test run, then the
- * first 20 and last 40 lines plus error-looking lines from the middle, within MAX_OUTPUT_CHARS.
- * Deterministic, costs no tokens; the full output stays readable through read_log.
+ * first HEAD_LINES and last TAIL_LINES lines plus signal lines rescued from the omitted middle
+ * (see middle-rescue.ts), within MAX_OUTPUT_CHARS. Deterministic, costs no tokens; the full
+ * output stays readable through read_log.
+ *
+ * `output` is the folded text (foldOutputNoise) that head/tail render from. When `rawOutput`
+ * is given, the rescue scan runs on the raw lines instead: folding pre-collapses some signal
+ * (e.g. compiler errors past the third), and raw line numbers match read_log paging exactly.
  */
-export function trimOutput(output: string, logId: string): string {
+export function trimOutput(output: string, logId: string, rawOutput?: string): string {
   const lines = output.replace(/\s+$/, '').split('\n').map(clipLine);
   const summary = testSummary(output);
   const lead = summary ? [`tests: ${summary}`] : [];
@@ -40,25 +47,74 @@ export function trimOutput(output: string, logId: string): string {
   const head = lines.slice(0, HEAD_LINES);
   const tail = lines.slice(-TAIL_LINES);
   const middle = lines.slice(HEAD_LINES, -TAIL_LINES);
-  const errors = middle.filter((l) => ERROR_LINE.test(l)).slice(0, MAX_ERROR_LINES);
-  const omitted = middle.length - errors.length;
-  const note = `… ${String(omitted)} lines omitted (read_log id="${logId}" to page through them)${errors.length ? '; error-looking lines kept:' : ''}`;
-  const parts = [...lead, ...head, note, ...errors, '…', ...tail];
-  return capChars(parts, logId);
+
+  const visible = new Set(
+    [...head, ...tail].map((l) => l.trim().replace(/\s+/g, ' ').toLowerCase()),
+  );
+  const rawLines = rawOutput === undefined ? undefined : splitRawLines(rawOutput);
+  const useRaw = rawLines !== undefined && rawLines.length > HEAD_LINES + TAIL_LINES;
+  const scanLines = useRaw ? rawLines.slice(HEAD_LINES, -TAIL_LINES) : middle;
+  const rescue = scanSignalLines(scanLines, HEAD_LINES + 1, visible, cleanOutputLine);
+  return assemble(lead, head, middle.length, rescue, tail, logId);
 }
 
-/** Drop lines from the head side of the tail until the result fits, keeping lead and errors. */
-function capChars(parts: string[], logId: string): string {
-  let text = parts.join('\n');
-  if (text.length <= MAX_OUTPUT_CHARS) return text;
-  const tailStart = parts.lastIndexOf('…') + 1;
-  const kept = [...parts];
-  while (kept.join('\n').length > MAX_OUTPUT_CHARS && kept.length > tailStart + 1)
-    kept.splice(tailStart, 1);
-  text = kept.join('\n');
-  return text.length <= MAX_OUTPUT_CHARS
-    ? text
-    : `${text.slice(0, MAX_OUTPUT_CHARS)}\n… [cut at ${String(MAX_OUTPUT_CHARS)} chars; read_log id="${logId}"]`;
+/** Raw log lines in read_log coordinates: split on \n, one trailing empty line dropped. */
+function splitRawLines(raw: string): string[] {
+  const lines = raw.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+/**
+ * Join the trimmed parts within MAX_OUTPUT_CHARS. Overflow sheds tail lines first (from the
+ * head side of the tail, keeping the final lines), then head lines, then the weakest rescued
+ * lines — rescued signal is never sliced away by a raw character cut. The result is always
+ * within the cap, marker included.
+ */
+function assemble(
+  lead: string[],
+  head: string[],
+  middleLength: number,
+  rescue: RescueResult,
+  tail: string[],
+  logId: string,
+): string {
+  const keptHead = [...head];
+  const keptTail = [...tail];
+  const keptGroups = [...rescue.shown];
+  const build = (): string => {
+    // The note is rebuilt from what survives, so every count stays exact under cap pressure.
+    const omitted = middleLength - keptGroups.length;
+    const note =
+      rescue.total === 0
+        ? `… ${String(omitted)} lines omitted (read_log id="${logId}" to page through them)`
+        : `… ${String(omitted)} lines omitted (read_log id="${logId}" to page through them); ` +
+          `${String(rescue.total)} signal lines in omitted region (${describeSignal(rescue.byCategory)}), ` +
+          `showing ${String(keptGroups.length)}:`;
+    const rescueLines = keptGroups.map(renderSignalGroup);
+    const represented = keptGroups.reduce((sum, g) => sum + g.count, 0);
+    const more = rescue.total - represented;
+    if (more > 0) rescueLines.push(`+${String(more)} more signal lines in log`);
+    return [...lead, ...keptHead, note, ...rescueLines, '…', ...keptTail].join('\n');
+  };
+  while (build().length > MAX_OUTPUT_CHARS && keptTail.length > 1) keptTail.shift();
+  while (build().length > MAX_OUTPUT_CHARS && keptHead.length > 1) keptHead.pop();
+  // Drop rescued groups weakest-first (highest tier, then latest line), keeping at least one;
+  // the "+N more" line is recomputed from what remains, so counts stay exact.
+  while (build().length > MAX_OUTPUT_CHARS && keptGroups.length > 1) {
+    let weakest = 0;
+    keptGroups.forEach((g, i) => {
+      const w = keptGroups[weakest];
+      if (w && (g.tier > w.tier || (g.tier === w.tier && g.lineNo > w.lineNo))) weakest = i;
+    });
+    keptGroups.splice(weakest, 1);
+  }
+  let text = build();
+  if (text.length > MAX_OUTPUT_CHARS) {
+    const marker = `\n… [cut at ${String(MAX_OUTPUT_CHARS)} chars; read_log id="${logId}"]`;
+    text = `${text.slice(0, MAX_OUTPUT_CHARS - marker.length)}${marker}`;
+  }
+  return text;
 }
 
 /** `cmd <<'EOF'` … `EOF` (also <<-, unquoted or "quoted" tags), the whole command. */
@@ -309,8 +365,15 @@ export const bashTool: Tool<typeof schema> = {
     const peeked = devServer && r.timedOut;
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // A recognized test failure becomes a short digest; anything else stays on trimOutput.
+    // trimOutput rescues signal from the raw output (read_log line numbers); a timed-out
+    // command's body is partial output and says so, so the tail reads as "where it died".
+    const partial =
+      r.timedOut && !peeked
+        ? `partial output (timed out after ${String(Math.round(timeoutMs / 1000))}s):\n`
+        : '';
     const body =
-      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
+      partial +
+      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id, r.output)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
