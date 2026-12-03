@@ -57,6 +57,8 @@ import {
 import { EXIT } from '../exit-codes.js';
 import { println, type CliIO } from '../io.js';
 import type { CommandRegistrar } from './extra/types.js';
+import { register as registerQueue } from './queue.js';
+import { register as registerReview } from './review.js';
 
 async function autonomousPaths(io: CliIO) {
   const { config } = await loadConfig({ cwd: io.cwd, env: io.env });
@@ -531,4 +533,7 @@ export const register: CommandRegistrar = (program, io, setExit) => {
       const n = Number(opts.lines ?? '50');
       setExit(await daemonLogs(io, Number.isFinite(n) && n > 0 ? Math.floor(n) : 50));
     });
+  // The daemon's work queue and the human verdict on its finished tasks live under it.
+  registerQueue(daemon, io, setExit);
+  registerReview(daemon, io, setExit);
 };

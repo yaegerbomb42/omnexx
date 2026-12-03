@@ -73,15 +73,15 @@ describe('work domain config', () => {
   });
 });
 
-describe('--mode flag', () => {
+describe('--domain flag', () => {
   it('maps to the [execution] domain layer', () => {
-    expect(flagsToConfig({ mode: 'general' })).toEqual({ execution: { domain: 'general' } });
-    expect(flagsToConfig({ mode: 'swe' })).toEqual({ execution: { domain: 'swe' } });
+    expect(flagsToConfig({ domain: 'general' })).toEqual({ execution: { domain: 'general' } });
+    expect(flagsToConfig({ domain: 'swe' })).toEqual({ execution: { domain: 'swe' } });
     expect(flagsToConfig({})).not.toHaveProperty('execution');
   });
 
-  it('rejects an unknown mode', () => {
-    expect(() => flagsToConfig({ mode: 'docs' })).toThrow(UsageError);
+  it('rejects an unknown domain', () => {
+    expect(() => flagsToConfig({ domain: 'docs' })).toThrow(UsageError);
   });
 });
 

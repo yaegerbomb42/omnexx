@@ -1,9 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 import { handleSkills } from '../../../src/cli/chat-skills.js';
-import { registerMarket } from '../../../src/cli/commands/skills-market.js';
 import type { CliIO } from '../../../src/cli/io.js';
 import { listSkills } from '../../../src/instructions/skills.js';
 import { readSkillsState } from '../../../src/instructions/skills-state.js';
@@ -245,32 +243,5 @@ describe('skills for the editor and the CLI', () => {
     };
     expect(removed.installed).toEqual([]);
     expect((await readSkillsState(env)).installed).toEqual({});
-  });
-
-  it('omnexx skills search / info / install / disable / market', async () => {
-    const { cliIo, out, err } = await io();
-    let code = 0;
-    const run = async (...args: string[]) => {
-      const program = new Command().exitOverride();
-      const cmd = program.command('skills');
-      registerMarket(cmd, cliIo, (c) => (code = c));
-      await program.parseAsync(['node', 'omnexx', 'skills', ...args]);
-    };
-    await run('search', 'word');
-    expect(out()).toContain('anthropics/skills:skills/docx');
-    await run('info', 'pdf');
-    expect(out()).toMatch(/scripts\/fill\.py/);
-    await run('install', 'pdf');
-    expect(out()).toMatch(/Installed pdf[\s\S]*never run automatically/);
-    await run('disable', 'pdf');
-    expect(out()).toContain('pdf is off');
-    await run('market', 'add', 'acme/market');
-    expect(out()).toContain('Added marketplace acme/market (2 skills)');
-    await run('market');
-    expect(out()).toMatch(/anthropics\/skills\nacme\/market/);
-    expect(code).toBe(0);
-    await run('install', 'nope');
-    expect(err()).toMatch(/no marketplace skill "nope"/);
-    expect(code).toBe(1);
   });
 });

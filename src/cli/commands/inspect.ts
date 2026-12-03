@@ -5,11 +5,10 @@ import { formatDuration } from '../../config/duration.js';
 import { readTextOr } from '../../core/atomic.js';
 import { readEvents } from '../../core/events.js';
 import { STALE_AFTER_MS } from '../../core/heartbeat.js';
-import { runHealth, type RunHealth } from '../../core/health.js';
+import { runHealth } from '../../core/health.js';
 import { compactPlanView, planCounts } from '../../core/plan.js';
 import { resolvePaths } from '../../core/paths.js';
-import { writeReport } from '../../core/report.js';
-import { listRunIds, RunStore } from '../../core/run-store.js';
+import { RunStore } from '../../core/run-store.js';
 import { git } from '../../git/git.js';
 import { UsageError } from '../../errors.js';
 import { EXIT } from '../exit-codes.js';
@@ -123,75 +122,6 @@ export async function statusCommand(
   return EXIT.ok;
 }
 
-/** One `omnexx runs --json` row: enough for an editor to list runs and match them to a folder. */
-async function runRow(store: RunStore, now: number) {
-  const s = await store.readState();
-  const alive = await supervisorAlive(store);
-  // Only live runs need their events read for health; ended ones are simply ended.
-  let health: RunHealth = 'ended';
-  if (['planned', 'running', 'paused'].includes(s.status)) {
-    const hb = await store.readHeartbeat();
-    const last = (await readEvents(store.eventsPath)).at(-1);
-    health = runHealth({
-      status: s.status,
-      supervisorAlive: alive,
-      heartbeatStale: hb ? now - hb.ts > STALE_AFTER_MS : true,
-      lastEvent: last ? { type: last.type, ts: last.ts } : undefined,
-      now,
-    });
-  }
-  // The goal's first line names the run in the editor's History.
-  const goal = (await store.readGoal()).text.split('\n').find((l) => l.trim()) ?? '';
-  return {
-    runId: s.runId,
-    goal: goal.replace(/^#+\s*/, '').trim(),
-    status: s.status,
-    phase: s.phase,
-    cycle: s.cycle,
-    task: s.taskId,
-    repoName: s.repoName,
-    repoRoot: s.repoRoot,
-    worktree: s.worktree,
-    branch: s.branch,
-    startedAt: s.startedAt,
-    finishedAt: health === 'ended' ? s.updatedAt : undefined,
-    usd: s.spend.usd,
-    commits: s.acceptedCommits,
-    supervisorAlive: alive,
-    health,
-  };
-}
-
-export async function runsCommand(io: CliIO, json = false): Promise<number> {
-  const paths = resolvePaths(io.env);
-  const ids = await listRunIds(paths);
-  if (json) {
-    const rows = await Promise.all(
-      ids.map((id) => runRow(new RunStore(paths, id), Date.now()).catch(() => undefined)),
-    );
-    println(
-      io.stdout,
-      JSON.stringify(
-        rows.filter((r) => r !== undefined),
-        null,
-        2,
-      ),
-    );
-    return EXIT.ok;
-  }
-  if (!ids.length) println(io.stdout, 'no runs yet');
-  for (const id of ids) {
-    const s = await new RunStore(paths, id).readState().catch(() => undefined);
-    println(
-      io.stdout,
-      s
-        ? `${id}  ${s.status.padEnd(12)} ${s.repoName}  cycle ${s.cycle}  $${s.spend.usd.toFixed(2)}  ${s.acceptedCommits} commits`
-        : `${id}  (unreadable state)`,
-    );
-  }
-  return EXIT.ok;
-}
-
 export async function logsCommand(
   io: CliIO,
   runId: string | undefined,
@@ -263,32 +193,6 @@ export async function diffCommand(
   const diff = await git(s.worktree, ['diff', `${from}..${s.lastGreen}`]);
   println(io.stdout, stat.stdout);
   println(io.stdout, diff.stdout);
-  return EXIT.ok;
-}
-
-export async function checkpointsCommand(io: CliIO, runId: string | undefined): Promise<number> {
-  const store = await pickRun(resolvePaths(io.env), runId);
-  const s = await store.readState();
-  if (!s.checkpoints.length) println(io.stdout, 'no milestone checkpoints yet');
-  for (const c of s.checkpoints) {
-    println(
-      io.stdout,
-      `${c.milestoneId.padEnd(5)} ${c.sha.slice(0, 10)}  ${new Date(c.at).toISOString().slice(0, 16).replace('T', ' ')}  ${c.tests !== undefined ? `${c.tests} tests passing` : '-'}  $${c.usd.toFixed(2)}  ${c.tag}`,
-    );
-  }
-  return EXIT.ok;
-}
-
-export async function reportCommand(io: CliIO, runId: string | undefined): Promise<number> {
-  const store = await pickRun(resolvePaths(io.env), runId);
-  const text = await writeReport(
-    store,
-    await store.readState(),
-    await store.readPlan(),
-    Date.now(),
-  );
-  io.stdout.write(text);
-  println(io.stderr, `written to ${store.file('REPORT.md')}`);
   return EXIT.ok;
 }
 

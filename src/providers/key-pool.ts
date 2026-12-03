@@ -83,3 +83,50 @@ export function loadKeysFromEnvMap(
   }
   return [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
 }
+
+/** The keys file next to the user config: `~/.config/omnexx/keys.env`. */
+export const KEYS_ENV_FILE = 'keys.env';
+
+/**
+ * Parse a dotenv-style keys file: `NAME=value` lines, optional `export `, optional single or
+ * double quotes, `#` comments and blank lines. Lines that aren't an env assignment are skipped.
+ */
+export function parseKeysEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(raw);
+    if (!m) continue;
+    let value = m[2] ?? '';
+    const quoted = /^(['"])(.*)\1$/.exec(value);
+    if (quoted) value = quoted[2] ?? '';
+    else value = value.replace(/\s+#.*$/, '');
+    out[m[1]!] = value;
+  }
+  return out;
+}
+
+/**
+ * The env var *names* holding a provider's keys, in rotation order: `PREFIX_API_KEY`, then
+ * `PREFIX_API_KEY_1..n` numerically. Only set, non-empty ones count. Names (never values) are
+ * what an endpoint's `api_key_envs` stores.
+ */
+export function keyEnvNames(
+  env: Readonly<Record<string, string | undefined>>,
+  prefix: string,
+): string[] {
+  const base = `${prefix}_API_KEY`;
+  const numbered = Object.keys(env)
+    .map((k) => ({ k, n: new RegExp(`^${base}_(\\d+)$`).exec(k)?.[1] }))
+    .filter((e): e is { k: string; n: string } => e.n !== undefined)
+    .sort((a, b) => Number(a.n) - Number(b.n))
+    .map((e) => e.k);
+  return [base, ...numbered].filter((k) => Boolean(env[k]?.trim()));
+}
+
+/** A pool over every key `loadKeysFromEnvMap` finds for `prefix`. */
+export function poolFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  prefix: string,
+): ProviderKeyPool {
+  return new ProviderKeyPool(loadKeysFromEnvMap(env, prefix));
+}
