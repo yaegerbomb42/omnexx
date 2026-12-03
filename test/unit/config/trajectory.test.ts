@@ -59,8 +59,8 @@ describe('[trajectory] config table', () => {
       const { cwd, env } = await setup(toml);
       const err = await loadConfig({ cwd, env }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ConfigError);
-      expect(String((err as Error).message)).toMatch(msg);
-      expect(String((err as Error).message)).toMatch(/omnexx\.toml/);
+      expect((err as Error).message).toMatch(msg);
+      expect((err as Error).message).toMatch(/omnexx\.toml/);
     }
   });
 

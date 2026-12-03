@@ -16,6 +16,7 @@ import { brand, type Brand } from '../cli/brand.js';
 import type { CliIO } from '../cli/io.js';
 import { pickRun, supervisorAlive } from '../cli/commands/control.js';
 import { steerRun } from '../cli/commands/steer.js';
+import { LIVE_COMMANDS } from '../cli/surface.js';
 import { git } from '../git/git.js';
 import {
   connect,
@@ -127,10 +128,6 @@ export const SLASH: readonly SlashCommand[] = [
   { name: 'stop', help: 'stop the agent now (same as esc)' },
   { name: 'diff', help: 'browse what changed' },
   {
-    name: 'facts',
-    help: 'verified facts about this repo: /facts, /facts --stale, /facts forget F3',
-  },
-  {
     name: 'autonomous',
     help: 'work on its own for a set time: pick how long, then the goal (or /autonomous 8h [goal])',
   },
@@ -138,7 +135,7 @@ export const SLASH: readonly SlashCommand[] = [
   { name: 'undo', help: 'put the files back as they were before the last message' },
   {
     name: 'skills',
-    help: 'skills: /skills list, /skills search <q>, /skills install <id>, /skills disable <name>',
+    help: 'skills: /skills list, /skills add <path|url>, /skills remove <name>, /skills import',
   },
   {
     name: 'context',
@@ -163,8 +160,6 @@ export const MORE_SLASH = [
   'run <goal>',
   'plan',
   'status',
-  'report',
-  'runs',
   'attach',
   'detach',
   'steer',
@@ -199,7 +194,7 @@ const MODE_INTRO: Record<Mode, string> = {
 const NEXT_MODE: Record<Mode, Mode> = { chat: 'plan', plan: 'run', run: 'chat' };
 
 /** Commands that never return or need the real terminal. */
-const BLOCKED = new Set(['supervise', 'service']);
+const BLOCKED = new Set(['supervise', 'chat-server']);
 const MAX_ENTRIES = 5_000;
 
 /**
@@ -1432,7 +1427,6 @@ export class Session {
         else this.push('system', 'nothing is running');
         return;
       case 'status':
-      case 'report':
         await this.cli([cmd, ...(this.runId ? [this.runId] : []), ...args]);
         return;
       case 'connect': {
@@ -1519,14 +1513,12 @@ export class Session {
         await this.code?.clear();
         this.push('system', 'chat conversation cleared');
         return;
-      case 'cards':
-        await this.cli(['agent-cards', ...(args.length ? args : ['list'])]);
-        return;
       case 'mcp':
         await this.cli(['mcp', ...(args.length ? args : ['list'])]);
         return;
       case 'apps':
-        await this.cli(['connect', ...args]);
+        // App connectors live in the MCP gallery (src/mcp/catalog.ts) since `connect` was removed.
+        await this.cli(['mcp', 'gallery', ...args]);
         return;
       case 'skills':
         await this.cli(['skills', ...(args.length ? args : ['list'])]);
@@ -1554,6 +1546,9 @@ export class Session {
           throw new Error(
             `/${cmd} needs the plain terminal; run \`omnexx ${line}\` outside the TUI`,
           );
+        // Only hand the CLI a command it has: a removed or mistyped one gets a clear answer here
+        // instead of commander's "unknown command" from a CLI the person never typed into.
+        if (!LIVE_COMMANDS.has(cmd)) throw new Error(`unknown command /${cmd}; /help lists them`);
         await this.cli([cmd, ...args]);
       }
     }
