@@ -20,6 +20,7 @@ async function runNodeScript(workDir: string, scriptPath: string): Promise<Verif
 export const EVAL_TASKS: EvalTask[] = [
   {
     id: 'multi-step-bugfix',
+    gate: 'node test/paginate.test.mjs',
     description: 'Fix off-by-one pagination slice and empty-page handling across two files',
     goal: [
       'In `src/paginate.mjs`, `paginate(items, page, pageSize)` has an off-by-one bug on `start`',
@@ -72,10 +73,20 @@ export const EVAL_TASKS: EvalTask[] = [
       const t0 = Date.now();
       return {
         events: [
-          { ts: t0 + 100, type: 'turn', ms: 90, tokens: { uncached: 420, cacheWrite: 0, cacheRead: 800 } },
+          {
+            ts: t0 + 100,
+            type: 'turn',
+            ms: 90,
+            tokens: { uncached: 420, cacheWrite: 0, cacheRead: 800 },
+          },
           { ts: t0 + 110, type: 'tool.call', tool: 'read_file', ms: 8 },
           { ts: t0 + 120, type: 'tool.call', tool: 'read_file', ms: 7 },
-          { ts: t0 + 250, type: 'turn', ms: 120, tokens: { uncached: 310, cacheWrite: 0, cacheRead: 1200 } },
+          {
+            ts: t0 + 250,
+            type: 'turn',
+            ms: 120,
+            tokens: { uncached: 310, cacheWrite: 0, cacheRead: 1200 },
+          },
           { ts: t0 + 270, type: 'tool.call', tool: 'edit_file', ms: 15 },
           { ts: t0 + 350, type: 'loop.gates', ms: 60 },
         ],
@@ -88,6 +99,7 @@ export const EVAL_TASKS: EvalTask[] = [
   },
   {
     id: 'multi-step-refactor',
+    gate: 'node test/normalize.test.mjs',
     description: 'Extract duplicated email normalization into a shared helper used by two modules',
     goal: [
       'Create `src/normalize.mjs` exporting `normalizeEmail(email)` (trim + lowercase),',
@@ -99,12 +111,9 @@ export const EVAL_TASKS: EvalTask[] = [
       await mkdir(join(workDir, 'test'), { recursive: true });
       await writeFile(
         join(workDir, 'src/auth.mjs'),
-        [
-          'export function loginKey(email) {',
-          '  return email.trim().toLowerCase();',
-          '}',
-          '',
-        ].join('\n'),
+        ['export function loginKey(email) {', '  return email.trim().toLowerCase();', '}', ''].join(
+          '\n',
+        ),
       );
       await writeFile(
         join(workDir, 'src/invite.mjs'),
@@ -146,7 +155,12 @@ export const EVAL_TASKS: EvalTask[] = [
     async simulate(workDir: string) {
       await writeFile(
         join(workDir, 'src/normalize.mjs'),
-        ['export function normalizeEmail(email) {', '  return email.trim().toLowerCase();', '}', ''].join('\n'),
+        [
+          'export function normalizeEmail(email) {',
+          '  return email.trim().toLowerCase();',
+          '}',
+          '',
+        ].join('\n'),
       );
       await writeFile(
         join(workDir, 'src/auth.mjs'),
@@ -171,10 +185,20 @@ export const EVAL_TASKS: EvalTask[] = [
       const t0 = Date.now();
       return {
         events: [
-          { ts: t0 + 100, type: 'turn', ms: 95, tokens: { uncached: 510, cacheWrite: 0, cacheRead: 900 } },
+          {
+            ts: t0 + 100,
+            type: 'turn',
+            ms: 95,
+            tokens: { uncached: 510, cacheWrite: 0, cacheRead: 900 },
+          },
           { ts: t0 + 115, type: 'tool.call', tool: 'read_file', ms: 6 },
           { ts: t0 + 125, type: 'tool.call', tool: 'read_file', ms: 6 },
-          { ts: t0 + 260, type: 'turn', ms: 130, tokens: { uncached: 380, cacheWrite: 0, cacheRead: 1400 } },
+          {
+            ts: t0 + 260,
+            type: 'turn',
+            ms: 130,
+            tokens: { uncached: 380, cacheWrite: 0, cacheRead: 1400 },
+          },
           { ts: t0 + 275, type: 'tool.call', tool: 'write_file', ms: 10 },
           { ts: t0 + 290, type: 'tool.call', tool: 'edit_file', ms: 10 },
           { ts: t0 + 305, type: 'tool.call', tool: 'edit_file', ms: 10 },
@@ -189,6 +213,7 @@ export const EVAL_TASKS: EvalTask[] = [
   },
   {
     id: 'multi-step-feature',
+    gate: 'node test/config.test.mjs',
     description: 'Add maxRetries validation option to config parser with unit tests',
     goal: [
       'Update `src/config.mjs` so `parseConfig(raw)` accepts `maxRetries` (default `3`,',
@@ -248,9 +273,19 @@ export const EVAL_TASKS: EvalTask[] = [
       const t0 = Date.now();
       return {
         events: [
-          { ts: t0 + 90, type: 'turn', ms: 85, tokens: { uncached: 400, cacheWrite: 0, cacheRead: 700 } },
+          {
+            ts: t0 + 90,
+            type: 'turn',
+            ms: 85,
+            tokens: { uncached: 400, cacheWrite: 0, cacheRead: 700 },
+          },
           { ts: t0 + 100, type: 'tool.call', tool: 'read_file', ms: 7 },
-          { ts: t0 + 220, type: 'turn', ms: 110, tokens: { uncached: 290, cacheWrite: 0, cacheRead: 1100 } },
+          {
+            ts: t0 + 220,
+            type: 'turn',
+            ms: 110,
+            tokens: { uncached: 290, cacheWrite: 0, cacheRead: 1100 },
+          },
           { ts: t0 + 235, type: 'tool.call', tool: 'edit_file', ms: 12 },
           { ts: t0 + 300, type: 'loop.gates', ms: 50 },
         ],
@@ -263,19 +298,14 @@ export const EVAL_TASKS: EvalTask[] = [
   },
   {
     id: 'whitespace-edit-recovery',
+    gate: 'node test.mjs',
     description: 'Edit a tab/mixed-indent function without breaking surrounding formatting',
-    goal:
-      'In src/indent.mjs, fix formatRow(cols) so it trims each cell before joining with " | ", preserving the existing tab indentation.',
+    goal: 'In src/indent.mjs, fix formatRow(cols) so it trims each cell before joining with " | ", preserving the existing tab indentation.',
     async setup(workDir) {
       await mkdir(join(workDir, 'src'), { recursive: true });
       await writeFile(
         join(workDir, 'src/indent.mjs'),
-        [
-          'export function formatRow(cols) {',
-          '\treturn cols.join("|");',
-          '}',
-          '',
-        ].join('\n'),
+        ['export function formatRow(cols) {', '\treturn cols.join("|");', '}', ''].join('\n'),
       );
       await writeFile(
         join(workDir, 'test.mjs'),
@@ -302,7 +332,12 @@ export const EVAL_TASKS: EvalTask[] = [
       const t0 = Date.now();
       return {
         events: [
-          { ts: t0 + 70, type: 'turn', ms: 65, tokens: { uncached: 300, cacheWrite: 0, cacheRead: 600 } },
+          {
+            ts: t0 + 70,
+            type: 'turn',
+            ms: 65,
+            tokens: { uncached: 300, cacheWrite: 0, cacheRead: 600 },
+          },
           { ts: t0 + 80, type: 'tool.call', tool: 'edit_file', ms: 10 },
           { ts: t0 + 140, type: 'loop.gates', ms: 40 },
         ],
@@ -315,9 +350,9 @@ export const EVAL_TASKS: EvalTask[] = [
   },
   {
     id: 'noisy-test-triage',
+    gate: 'node test.mjs',
     description: 'Diagnose a single failing assertion buried in noisy test output',
-    goal:
-      'Run node test.mjs, find the failing assertion amidst the noisy output, and fix src/clamp.mjs.',
+    goal: 'Run node test.mjs, find the failing assertion amidst the noisy output, and fix src/clamp.mjs.',
     async setup(workDir) {
       await mkdir(join(workDir, 'src'), { recursive: true });
       await writeFile(
@@ -347,9 +382,19 @@ export const EVAL_TASKS: EvalTask[] = [
       const t0 = Date.now();
       return {
         events: [
-          { ts: t0 + 80, type: 'turn', ms: 75, tokens: { uncached: 350, cacheWrite: 0, cacheRead: 700 } },
+          {
+            ts: t0 + 80,
+            type: 'turn',
+            ms: 75,
+            tokens: { uncached: 350, cacheWrite: 0, cacheRead: 700 },
+          },
           { ts: t0 + 95, type: 'tool.call', tool: 'bash', ms: 15 },
-          { ts: t0 + 180, type: 'turn', ms: 85, tokens: { uncached: 260, cacheWrite: 0, cacheRead: 950 } },
+          {
+            ts: t0 + 180,
+            type: 'turn',
+            ms: 85,
+            tokens: { uncached: 260, cacheWrite: 0, cacheRead: 950 },
+          },
           { ts: t0 + 195, type: 'tool.call', tool: 'edit_file', ms: 10 },
           { ts: t0 + 250, type: 'loop.gates', ms: 40 },
         ],

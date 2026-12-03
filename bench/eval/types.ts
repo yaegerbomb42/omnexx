@@ -11,6 +11,8 @@ export interface EvalTask {
   id: string;
   description: string;
   goal: string;
+  /** The visible check a real run gates on in `--mode omnexx` (e.g. `node test/x.test.mjs`). */
+  gate?: string;
   /** Populate `workDir` with the initial project files. */
   setup(workDir: string): Promise<void>;
   /** Verify the final state of `workDir` after the agent finishes. */
