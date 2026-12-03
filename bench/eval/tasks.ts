@@ -260,4 +260,103 @@ export const EVAL_TASKS: EvalTask[] = [
       };
     },
   },
+  {
+    id: 'whitespace-edit-recovery',
+    description: 'Edit a tab/mixed-indent function without breaking surrounding formatting',
+    goal:
+      'In src/indent.mjs, fix formatRow(cols) so it trims each cell before joining with " | ", preserving the existing tab indentation.',
+    async setup(workDir) {
+      await mkdir(join(workDir, 'src'), { recursive: true });
+      await writeFile(
+        join(workDir, 'src/indent.mjs'),
+        [
+          'export function formatRow(cols) {',
+          '\treturn cols.join("|");',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      await writeFile(
+        join(workDir, 'test.mjs'),
+        [
+          "import assert from 'node:assert/strict';",
+          "import { formatRow } from './src/indent.mjs';",
+          "assert.equal(formatRow([' a ', 'b ']), 'a | b');",
+        ].join('\n'),
+      );
+    },
+    async verify(workDir) {
+      return runNodeScript(workDir, 'test.mjs');
+    },
+    async simulate(workDir) {
+      await writeFile(
+        join(workDir, 'src/indent.mjs'),
+        [
+          'export function formatRow(cols) {',
+          '\treturn cols.map((c) => c.trim()).join(" | ");',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      const t0 = Date.now();
+      return {
+        events: [
+          { ts: t0 + 70, type: 'turn', ms: 65, tokens: { uncached: 300, cacheWrite: 0, cacheRead: 600 } },
+          { ts: t0 + 80, type: 'tool.call', tool: 'edit_file', ms: 10 },
+          { ts: t0 + 140, type: 'loop.gates', ms: 40 },
+        ],
+        tokens_in: 300,
+        tokens_out: 90,
+        cached: 600,
+        usd: 0.0009,
+      };
+    },
+  },
+  {
+    id: 'noisy-test-triage',
+    description: 'Diagnose a single failing assertion buried in noisy test output',
+    goal:
+      'Run node test.mjs, find the failing assertion amidst the noisy output, and fix src/clamp.mjs.',
+    async setup(workDir) {
+      await mkdir(join(workDir, 'src'), { recursive: true });
+      await writeFile(
+        join(workDir, 'src/clamp.mjs'),
+        'export function clamp(v, min, max) {\n  if (v < min) return min;\n  if (v > max) return min;\n  return v;\n}\n',
+      );
+      await writeFile(
+        join(workDir, 'test.mjs'),
+        [
+          "import assert from 'node:assert/strict';",
+          "import { clamp } from './src/clamp.mjs';",
+          'for (let i = 0; i < 50; i++) console.log(`noise line ${i}`);',
+          'assert.equal(clamp(5, 0, 10), 5);',
+          'assert.equal(clamp(-3, 0, 10), 0);',
+          'assert.equal(clamp(15, 0, 10), 10);',
+        ].join('\n'),
+      );
+    },
+    async verify(workDir) {
+      return runNodeScript(workDir, 'test.mjs');
+    },
+    async simulate(workDir) {
+      await writeFile(
+        join(workDir, 'src/clamp.mjs'),
+        'export function clamp(v, min, max) {\n  if (v < min) return min;\n  if (v > max) return max;\n  return v;\n}\n',
+      );
+      const t0 = Date.now();
+      return {
+        events: [
+          { ts: t0 + 80, type: 'turn', ms: 75, tokens: { uncached: 350, cacheWrite: 0, cacheRead: 700 } },
+          { ts: t0 + 95, type: 'tool.call', tool: 'bash', ms: 15 },
+          { ts: t0 + 180, type: 'turn', ms: 85, tokens: { uncached: 260, cacheWrite: 0, cacheRead: 950 } },
+          { ts: t0 + 195, type: 'tool.call', tool: 'edit_file', ms: 10 },
+          { ts: t0 + 250, type: 'loop.gates', ms: 40 },
+        ],
+        tokens_in: 610,
+        tokens_out: 120,
+        cached: 1650,
+        usd: 0.0016,
+      };
+    },
+  },
 ];
