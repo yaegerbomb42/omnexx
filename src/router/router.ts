@@ -46,13 +46,11 @@ export class ModelRouter {
     this.candidates = listCandidates(deps.config);
   }
 
-  get mode(): 'rules' {
-    return 'rules';
-  }
+  readonly mode = 'rules' as const;
 
-  async pick(ctx: RouteContext): Promise<RouteDecision> {
+  pick(ctx: RouteContext): Promise<RouteDecision> {
     const start = this.deps.now();
-    const decision = await this.decide(ctx, start);
+    const decision = this.decide(ctx, start);
     this.deps.events?.emit('route.decision', {
       action: decision.action,
       model: decision.chain[0]
@@ -63,10 +61,10 @@ export class ModelRouter {
       ...(decision.reason ? { reason: decision.reason } : {}),
       ms: decision.ms,
     });
-    return decision;
+    return Promise.resolve(decision);
   }
 
-  private async decide(ctx: RouteContext, start: number): Promise<RouteDecision> {
+  private decide(ctx: RouteContext, start: number): RouteDecision {
     const stage = ctx.stage ?? stageForAction(ctx.action);
     const roleChain = ctx.escalate
       ? escalationChain(this.deps.roleChains)

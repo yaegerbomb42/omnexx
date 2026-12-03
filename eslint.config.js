@@ -11,7 +11,6 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
-      'vscode/out/**',
       'coverage/**',
       'node_modules/**',
       'test/fixtures/**',
@@ -25,15 +24,6 @@ export default tseslint.config(
       'bench/evolve-prune/candidates/**',
       'test/.build/**',
       'eslint.config.js',
-      'vscode/build.mjs',
-      // Plain-JS webview asset (terminal drawer controller): not part of any
-      // tsconfig, so the project service cannot type-check it — like build.mjs.
-      'vscode/media/terminal.js',
-      // Visual-testing harness: the preview fixtures and the headless capture
-      // runner are plain JS dev tooling, not part of any tsconfig — same as
-      // build.mjs above. They are still prettier-formatted (see format:check).
-      'vscode/preview/**',
-      'vscode/scripts/capture-ui.mjs',
       'scripts/copy-kernel-data.mjs',
       'bench/venv*/**',
       'src/.*/**',
@@ -45,12 +35,7 @@ export default tseslint.config(
   {
     languageOptions: {
       parserOptions: {
-        projectService: {
-          // This one DOM test is typechecked by the webview tsconfig (DOM lib), not the
-          // root one: lint it with that project instead of the default.
-          allowDefaultProject: ['test/unit/vscode-roles-providers.test.ts'],
-          defaultProject: 'vscode/src/webview/tsconfig.json',
-        },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },

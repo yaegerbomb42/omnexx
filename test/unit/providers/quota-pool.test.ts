@@ -134,7 +134,7 @@ describe('smart pool mode', () => {
     await writePoolMode(paths, 'smart');
     const { config } = await loadConfig({ cwd: await tempDir(), env });
     expect(config.models.worker).toEqual(['anthropic:sonnet', 'anthropic:haiku']);
-    expect(config.models.routing?.worker).toBe('fallback');
+    expect(config.models.routing.worker).toBe('fallback');
     expect('judge' in config).toBe(false);
   });
 });

@@ -188,12 +188,12 @@ export const readTool: Tool<typeof schema> = {
       return n <= 0 ? 1 : n;
     };
     const files = Array.isArray(rawFiles)
-      ? rawFiles.map((f) =>
+      ? rawFiles.map((f: unknown) =>
           typeof f === 'string'
             ? { path: f }
             : typeof f === 'object' && f !== null
               ? {
-                  ...f,
+                  ...(f as Record<string, unknown>),
                   start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
                   end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
                 }
