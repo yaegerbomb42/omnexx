@@ -9,8 +9,8 @@ import { runPreflight } from '../verify/preflight.js';
 import {
   guardPreWriteDiagnostics,
   preWriteSyntaxCheck,
-  renderAnchoredSnippet,
   renderBlockingDiags,
+  renderEditConfirmation,
   renderGuardRejection,
 } from './post-edit.js';
 import type { Diag } from './ts-check.js';
@@ -28,7 +28,6 @@ function linesOf(text: string, needle: string): number[] {
 }
 
 export const WRITE_MAX_LINES = 250;
-export const ECHO_SNIPPET_LINES = 10;
 
 const editSchema = z.strictObject({ old_str: z.string().min(1), new_str: z.string() });
 
@@ -166,7 +165,6 @@ async function applyEdits(
     return applied.miss ? { content: applied.error, isError: true, miss: true } : fail(applied.error);
   text = applied.text;
   const notes = applied.notes;
-  const primaryFocusLine = applied.focusLine;
   const altCandidate = edits.length === 1 ? (applied.altText ?? null) : null;
 
   let syntaxCheck = await preWriteSyntaxCheck(ctx, abs, text);
@@ -202,12 +200,12 @@ async function applyEdits(
   });
   const tail = preflightRes.tailNote ?? '';
 
-  // Re-read post-formatter disk state so the 20-line anchored echo reflects formatted line numbers.
+  // Re-read post-formatter disk state so the confirmation's spans and hashes are disk truth.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
-  const echo = renderAnchoredSnippet(finalDiskText, primaryFocusLine, ECHO_SNIPPET_LINES);
+  const confirmation = renderEditConfirmation(before, finalDiskText);
 
   return ok(
-    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${echo}`,
+    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${confirmation}`,
   );
 }
 
@@ -370,7 +368,7 @@ export async function runCandidateTournament(
   });
   const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
-  const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
+  const confirmation = renderEditConfirmation(before, finalDiskText);
   const rejectedNote = rejected.length
     ? `; rejected before writing: ${rejected
         .map((r) => {
@@ -386,7 +384,7 @@ export async function runCandidateTournament(
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed syntax + type checks${how})${rejectedNote}${tail}\n\n${echo}`,
+      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed syntax + type checks${how})${rejectedNote}${tail}\n\n${confirmation}`,
     ),
   };
 }
