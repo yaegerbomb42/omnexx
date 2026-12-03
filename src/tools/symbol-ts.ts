@@ -1,5 +1,5 @@
 import type { SymbolQuery, SymbolResult } from './symbol-types.js';
-import { MAX_REFS, MAX_TYPES, REF_CHARS } from './symbol-types.js';
+import { MAX_CALL_SITES, MAX_REFS, MAX_TYPES, REF_CHARS } from './symbol-types.js';
 import { askTsWorker, LS_PRELUDE } from './ts-worker.js';
 
 /**
@@ -10,8 +10,12 @@ import { askTsWorker, LS_PRELUDE } from './ts-worker.js';
  */
 const WORKER_SOURCE = `${LS_PRELUDE}
 const MAX_REFS = ${String(MAX_REFS)};
+const MAX_CALL_SITES = ${String(MAX_CALL_SITES)};
 const MAX_TYPES = ${String(MAX_TYPES)};
 const REF_CHARS = ${String(REF_CHARS)};
+// Callee bodies travel capped; the renderer cuts further and notes the true end line.
+const MAX_BODY_LINES = 120;
+const SITE_CONTEXT = 2;
 const KINDS = new Set(['function', 'method', 'class', 'interface', 'type', 'enum', 'const', 'let', 'var', 'getter', 'setter']);
 const rel = (f) => f.slice(root.length + 1);
 const local = (f) => f.startsWith(root + '/') && !f.includes('/node_modules/');
@@ -46,6 +50,10 @@ function block(sf, node) {
   const s = lineOf(sf, node.getStart(sf));
   const e = lineOf(sf, node.getEnd());
   return { file: rel(sf.fileName), start: s + 1, end: e + 1, lines: sf.text.split('\\n').slice(s, e + 1) };
+}
+function cappedBlock(sf, node) {
+  const b = block(sf, node);
+  return b.lines.length > MAX_BODY_LINES ? { ...b, lines: b.lines.slice(0, MAX_BODY_LINES) } : b;
 }
 function ref(sf, pos) {
   const l = lineOf(sf, pos);
@@ -114,6 +122,9 @@ function enclosing(n) {
 }
 function callers(sf, decl) {
   const out = new Map();
+  const sites = [];
+  const defStart = decl.getStart(sf);
+  const defEnd = decl.getEnd();
   for (const group of ls.findReferences(sf.fileName, nameOf(decl).getStart(sf)) || []) {
     for (const r of group.references) {
       if (r.isDefinition || !local(r.fileName)) continue;
@@ -123,9 +134,17 @@ function callers(sf, decl) {
       const enc = enclosing(n);
       const hit = ref(rsf, enc ? enc.getStart(rsf) : r.textSpan.start);
       out.set(hit.file + ':' + hit.line, hit);
+      // A call site: the reference itself, outside the definition (no recursion noise).
+      if (rsf === sf && r.textSpan.start >= defStart && r.textSpan.start < defEnd) continue;
+      const l = lineOf(rsf, r.textSpan.start);
+      const lines = rsf.text.split('\\n');
+      const from = Math.max(0, l - SITE_CONTEXT);
+      const to = Math.min(lines.length - 1, l + SITE_CONTEXT);
+      sites.push({ line: l + 1, context: { file: rel(rsf.fileName), start: from + 1, end: to + 1, lines: lines.slice(from, to + 1) } });
     }
   }
-  return [...out.values()];
+  sites.sort((a, b) => (a.context.file < b.context.file ? -1 : a.context.file > b.context.file ? 1 : a.line - b.line));
+  return { refs: [...out.values()], sites: sites.slice(0, MAX_CALL_SITES), siteTotal: sites.length };
 }
 function callees(sf, decl, fn) {
   const out = new Map();
@@ -137,7 +156,7 @@ function callees(sf, decl, fn) {
         const hit = defBlock(d);
         if (!hit || hit.dd === decl) continue;
         const r = ref(hit.dsf, hit.dd.getStart(hit.dsf));
-        out.set(r.file + ':' + r.line, r);
+        out.set(r.file + ':' + r.line, { ref: r, block: cappedBlock(hit.dsf, hit.dd) });
       }
     }
     ts.forEachChild(n, visit);
@@ -158,12 +177,15 @@ function readSymbol(symbol, path, depth) {
   }
   const { sf, decl } = decls[0];
   const fn = fnOf(decl);
-  const up = depth ? callers(sf, decl) : [];
+  const up = depth ? callers(sf, decl) : { refs: [], sites: [], siteTotal: 0 };
   const down = depth ? callees(sf, decl, fn) : [];
   return {
     kind: 'found', engine: 'typescript', def: block(sf, decl), types: types(sf, decl, fn),
-    callers: up.slice(0, MAX_REFS), callees: down.slice(0, MAX_REFS),
-    callerTotal: up.length, calleeTotal: down.length,
+    callers: up.refs.slice(0, MAX_REFS), callees: down.slice(0, MAX_REFS).map((h) => h.ref),
+    callerTotal: up.refs.length, calleeTotal: down.length,
+    calleeBodies: depth === 2 ? down.slice(0, MAX_REFS).map((h) => h.block) : [],
+    callSites: depth === 2 ? up.sites : [],
+    callSiteTotal: depth === 2 ? up.siteTotal : 0,
   };
 }
 parentPort.on('message', ({ id, symbol, path, depth }) => {

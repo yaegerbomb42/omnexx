@@ -82,16 +82,16 @@ export function splitHeredoc(command: string): { command: string; stdin: string 
 const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
-  command: z.string().min(1).describe('Shell command, run in a persistent named session'),
-  timeout: z.string().optional().describe('Default 2m, max 10m; a bare number is ms'),
+  command: z.string().min(1).describe('Shell command'),
+  timeout: z.string().optional().describe('Default 2m, max 10m; bare number = ms'),
   session: z
     .enum(SESSION_NAMES)
     .optional()
-    .describe('Named persistent shell session ("main" default, "test", or "repl")'),
+    .describe('Named session ("main" default, "test", "repl")'),
   reset_session: z
     .boolean()
     .optional()
-    .describe('Reset the persistent session back to a clean repo root shell before running'),
+    .describe('Reset session to a clean repo-root shell first'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;
@@ -211,7 +211,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Run a shell command in a persistent named session ('main', 'test', 'repl') that preserves cwd, virtualenvs, and exported variables across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo and outside paths need the person's OK; unattended runs refuse them.",
+    "Shell command in a persistent named session ('main'/'test'/'repl'); cwd/env persist. Dev servers stop at 20s. git writes, network, sudo, outside paths need the person's OK.",
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
