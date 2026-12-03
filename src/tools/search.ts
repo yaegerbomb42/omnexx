@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { OmnexxError } from '../errors.js';
 import { globToRegExp } from '../security/glob.js';
 import { isSecretPath } from '../security/paths.js';
-import { formatHits, LIST_MAX, matchCounts } from './search-format.js';
+import { extractSymbols, type Symbol } from './outline.js';
+import { formatHits, LIST_MAX, matchCounts, matchLinesByFile } from './search-format.js';
 import { fail, ok, type Tool } from './types.js';
 
 export const MAX_HITS = 100;
@@ -23,9 +24,7 @@ export const SKIP_DIRS = new Set([
 ]);
 
 const schema = z.strictObject({
-  pattern: z
-    .string()
-    .describe('Regular expression (ripgrep syntax); empty lists the files instead'),
+  pattern: z.string().describe('Regex (ripgrep syntax); empty lists files'),
   glob: z.string().optional().describe('File glob, e.g. "src/**/*.ts"'),
   path: z.string().optional().describe('Directory to search'),
 });
@@ -57,6 +56,40 @@ const HOME_NOISE = [
 ];
 /** Matches kept per file, so one huge file can't fill the result. */
 const PER_FILE = 20;
+/** Files whose symbols tag the matches; most-matched first, the rest render untagged. */
+const MAX_ENRICH_FILES = 25;
+/** Files larger than this are not symbol-extracted for tagging. */
+const MAX_ENRICH_BYTES = 1_000_000;
+/** Extensions extractSymbols understands; tagging prose or data would invent structure. */
+const SOURCE_FILE =
+  /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|sh)$/i;
+
+/**
+ * Symbols of the matched source files, so formatHits can tag each match with the function or
+ * class enclosing it. Bounded: at most MAX_ENRICH_FILES files (most matches first), each at
+ * most MAX_ENRICH_BYTES; anything unreadable or binary simply renders untagged.
+ */
+async function symbolsForMatches(
+  dir: string,
+  lines: readonly string[],
+): Promise<Map<string, Symbol[]>> {
+  const byFile = [...matchLinesByFile(lines)]
+    .filter(([file]) => SOURCE_FILE.test(file))
+    .sort((a, b) => b[1].length - a[1].length)
+    .slice(0, MAX_ENRICH_FILES);
+  const out = new Map<string, Symbol[]>();
+  await Promise.all(
+    byFile.map(async ([file]) => {
+      const abs = join(dir, file);
+      const info = await stat(abs).catch(() => undefined);
+      if (!info?.isFile() || info.size > MAX_ENRICH_BYTES) return;
+      const text = await readFile(abs, 'utf8').catch(() => undefined);
+      if (text === undefined || text.includes('\0')) return;
+      out.set(file, extractSymbols(text));
+    }),
+  );
+  return out;
+}
 
 function excludes(atHome: boolean): string[] {
   const dirs = atHome ? [...NOISE_DIRS, ...HOME_NOISE] : NOISE_DIRS;
@@ -165,7 +198,7 @@ async function viaJs(
 
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep) over file contents, grouped by file; over ${LIST_MAX} files gives counts. Scope it with path and glob.`,
+  description: `Regex search (ripgrep) over file contents, grouped by file with enclosing-symbol tags; over ${LIST_MAX} matches gives counts. Scope with path/glob.`,
   schema,
   readOnly: true,
   concurrent: true,
@@ -226,7 +259,8 @@ export const searchTool: Tool<typeof schema> = {
         capped.length && total <= LIST_MAX
           ? `\n(${capped.slice(0, 5).join(', ')} ${capped.length === 1 ? 'has' : 'have'} more than ${String(PER_FILE)} matches; search one with path set to it to see them all)`
           : '';
-      return ok(literalNote + ctx.redactor.text(formatHits(lines)) + perFile);
+      const symbols = await symbolsForMatches(dir, lines);
+      return ok(literalNote + ctx.redactor.text(formatHits(lines, symbols)) + perFile);
     } catch (err) {
       return fail(`search failed: ${(err as Error).message}`);
     }
