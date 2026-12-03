@@ -6,7 +6,7 @@ import { openError } from './did-you-mean.js';
 import { missText } from './edit-recovery.js';
 import { fuzzyReplace } from './fuzzy-match.js';
 import { runPreflight } from '../verify/preflight.js';
-import { diagnoseInMemory, preWriteSyntaxCheck, renderAnchoredSnippet } from './post-edit.js';
+import { diagnoseInMemory, preWriteSyntaxCheck, renderEditConfirmation } from './post-edit.js';
 import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 /** 1-based line numbers where `needle` starts in `text` (the first ten). */
@@ -21,7 +21,6 @@ function linesOf(text: string, needle: string): number[] {
 }
 
 export const WRITE_MAX_LINES = 250;
-export const ECHO_SNIPPET_LINES = 10;
 
 const editSchema = z.strictObject({ old_str: z.string().min(1), new_str: z.string() });
 
@@ -37,16 +36,8 @@ type OneResult =
       /** Alternate text without automatic re-indentation when fuzzy matching triggered. */
       altText?: string;
       note?: string;
-      focusLine: number;
     }
   | { error: string; miss?: true };
-
-/** Compute the 1-based center line of a newly applied replacement snippet. */
-function computeFocusLine(beforeText: string, matchIndex: number, newStr: string): number {
-  const startLine = beforeText.slice(0, matchIndex).split('\n').length;
-  const newSpan = newStr.split('\n').length;
-  return startLine + Math.floor(newSpan / 2);
-}
 
 /** One edit: an exact unique match, else a unique whitespace-insensitive one, else an error. */
 function applyOne(
@@ -57,16 +48,13 @@ function applyOne(
 ): OneResult {
   const n = countOccurrences(text, e.old_str);
   if (n === 1) {
-    const matchIdx = text.indexOf(e.old_str);
-    const focusLine = computeFocusLine(text, matchIdx, e.new_str);
-    return { text: text.replace(e.old_str, () => e.new_str), focusLine };
+    return { text: text.replace(e.old_str, () => e.new_str) };
   }
   if (n === 0) {
     const fuzzy = fuzzyReplace(text, e.old_str, e.new_str);
     if (fuzzy.found === 1) {
       const re = fuzzy.reindented ? ', new_str re-indented' : '';
       const note = `edit ${index} matched lines ${fuzzy.start}-${fuzzy.end} ignoring whitespace${re}`;
-      const focusLine = fuzzy.start + Math.floor(e.new_str.split('\n').length / 2);
 
       // Build a verbatim-indent fallback candidate in case auto-reindentation skewed block structure.
       let altText: string | undefined;
@@ -76,7 +64,7 @@ function applyOne(
         const afterLines = lines.slice(fuzzy.end);
         altText = [...beforeLines, e.new_str, ...afterLines].join('\n');
       }
-      return { text: fuzzy.text, ...(altText ? { altText } : {}), note, focusLine };
+      return { text: fuzzy.text, ...(altText ? { altText } : {}), note };
     }
     if (fuzzy.found === 0) return { error: missText(index, path, text, e.old_str), miss: true };
     return ambiguous(index, path, `${fuzzy.lines.length} times ignoring whitespace`, fuzzy.lines);
@@ -117,13 +105,11 @@ async function applyEdits(
   const before = text;
   let altCandidate: string | null = null;
   const notes: string[] = [];
-  let primaryFocusLine = 1;
 
   for (const [i, e] of edits.entries()) {
     const r = applyOne(text, e, i + 1, path);
     if ('error' in r)
       return r.miss ? { content: r.error, isError: true, miss: true } : fail(r.error);
-    if (i === 0) primaryFocusLine = r.focusLine;
     if (r.altText !== undefined && edits.length === 1) {
       altCandidate = r.altText;
     }
@@ -158,12 +144,12 @@ async function applyEdits(
   });
   const tail = preflightRes.tailNote ?? '';
 
-  // Re-read post-formatter disk state so the 20-line anchored echo reflects formatted line numbers.
+  // Re-read post-formatter disk state so the confirmation's spans and hashes are disk truth.
   const finalDiskText = await readFile(abs, 'utf8').catch(() => text);
-  const echo = renderAnchoredSnippet(finalDiskText, primaryFocusLine, ECHO_SNIPPET_LINES);
+  const confirmation = renderEditConfirmation(before, finalDiskText);
 
   return ok(
-    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${echo}`,
+    `edited ${path} (${edits.length} replacement${edits.length > 1 ? 's' : ''}${how})${tail}\n\n${confirmation}`,
   );
 }
 
@@ -205,7 +191,6 @@ export async function runCandidateTournament(
     id: string;
     text: string;
     notes: string[];
-    focusLine: number;
     fuzzyCount: number;
     newDiagCount: number;
     diffSize: number;
@@ -217,7 +202,6 @@ export async function runCandidateTournament(
   for (const cand of candidates) {
     let current = before;
     const notes: string[] = [];
-    let focusLine = 1;
     let fuzzyCount = 0;
     let failed = false;
 
@@ -228,7 +212,6 @@ export async function runCandidateTournament(
         failed = true;
         break;
       }
-      if (i === 0) focusLine = r.focusLine;
       current = r.text;
       if (r.note) {
         notes.push(r.note);
@@ -248,7 +231,6 @@ export async function runCandidateTournament(
       id: cand.id,
       text: current,
       notes,
-      focusLine,
       fuzzyCount,
       newDiagCount: diags.length,
       diffSize: Math.abs(current.length - before.length),
@@ -294,13 +276,13 @@ export async function runCandidateTournament(
   });
   const tail = preflightRes.tailNote ?? '';
   const finalDiskText = await readFile(abs, 'utf8').catch(() => winner.text);
-  const echo = renderAnchoredSnippet(finalDiskText, winner.focusLine, ECHO_SNIPPET_LINES);
+  const confirmation = renderEditConfirmation(before, finalDiskText);
 
   return {
     winnerId: winner.id,
     evaluated: candidates.length,
     output: ok(
-      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${echo}`,
+      `edited ${path} via candidate "${winner.id}" (${survivors.length}/${candidates.length} passed AST gate${how})${tail}\n\n${confirmation}`,
     ),
   };
 }
