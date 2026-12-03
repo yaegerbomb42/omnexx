@@ -470,6 +470,16 @@ export class WatchdogMonitor {
     if (taskId !== undefined) this.currentTaskId = taskId;
   }
 
+  /**
+   * Drop a finished child's pgid (exit notification). Guarded by identity:
+   * a late exit for an older child must not clear the pgid of a newer one
+   * already registered — and a cleared pgid is never signaled again (it
+   * may have been recycled by an unrelated process).
+   */
+  clearChildProcessGroup(pgid: number): void {
+    if (this.currentPgid === pgid) this.currentPgid = undefined;
+  }
+
   /** Kill the registered child process group, if any (daemon shutdown hygiene). */
   killChildProcessGroup(): void {
     if (this.currentPgid !== undefined) {

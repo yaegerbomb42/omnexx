@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { git } from '../git/git.js';
@@ -254,24 +254,29 @@ export async function measureHealth(
   if (!opts.skipTests) {
     const tmpDir = await mkdtemp(join(tmpdir(), 'omnexx-health-'));
     const reportPath = join(tmpDir, 'vitest.json');
-    const suite = await run(
-      'npx',
-      [
-        'vitest',
-        'run',
-        '--coverage',
-        '--coverage.reporter=json-summary',
-        '--reporter=json',
-        `--outputFile=${reportPath}`,
-      ],
-      { cwd: root, timeoutMs },
-    );
-    testSuiteDurationMs = suite.durationMs;
     try {
-      const report = JSON.parse(readFileSync(reportPath, 'utf8')) as VitestJsonReport;
-      passingTestCount = report.numPassedTests ?? 0;
-    } catch {
-      passingTestCount = 0;
+      const suite = await run(
+        'npx',
+        [
+          'vitest',
+          'run',
+          '--coverage',
+          '--coverage.reporter=json-summary',
+          '--reporter=json',
+          `--outputFile=${reportPath}`,
+        ],
+        { cwd: root, timeoutMs },
+      );
+      testSuiteDurationMs = suite.durationMs;
+      try {
+        const report = JSON.parse(readFileSync(reportPath, 'utf8')) as VitestJsonReport;
+        passingTestCount = report.numPassedTests ?? 0;
+      } catch {
+        passingTestCount = 0;
+      }
+    } finally {
+      // One health capture per task: the report tmp dir must not leak.
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
     try {
       const summary = JSON.parse(
@@ -453,6 +458,7 @@ export class QualityRatchet {
       };
     } finally {
       await git(root, ['bisect', 'reset'], { allowFailure: true });
+      await rm(bisectDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 }

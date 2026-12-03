@@ -164,6 +164,22 @@ const DAEMON_DENY: readonly { pattern: RegExp; rule: string; reason: string }[] 
     reason: 'chmod +s (setuid/setgid) is never allowed',
   },
   {
+    // A FIFO read (`read x < fifo`) blocks forever with no writer — the
+    // classic daemon wedge. Special files are never part of a task.
+    pattern: /\b(mkfifo|mknod)\b/,
+    rule: 'special-file',
+    reason: 'mkfifo/mknod are not allowed: FIFO reads wedge the agent',
+  },
+  {
+    // Package installs are network egress + arbitrary install scripts. The
+    // daemon's worktrees ship with dependencies installed; a task never
+    // needs to fetch more.
+    pattern:
+      /\b(npm|pnpm|yarn|bun)\s+(install|i|ci|add|exec|dlx|create|update|upgrade|link|rebuild|fetch)\b|\b(npx|bunx)\b|\bpip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b|\bcargo\s+(install|add|update)\b|\bgem\s+(install|update)\b|\bbundle\s+(install|update)\b|\bgo\s+(install|get)\b/,
+    rule: 'package-install',
+    reason: 'package installs are not allowed in daemon bash (network egress + install scripts)',
+  },
+  {
     pattern: /(^|[\s'"])\.\.([/\\]|$)/,
     rule: 'path-traversal',
     reason: '.. traversal outside the worktree is not allowed',
