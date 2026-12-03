@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyPriorityToWeights,
+  dedupeModels,
   inferPromptIntent,
+  sectionsForTrajectory,
   selectOptimalAction,
   togglesFromIntent,
   type ActionCandidate,
@@ -119,5 +122,43 @@ describe('Hamiltonian Objective Function', () => {
       candidates,
     );
     expect(stalled.best.id).toBe('planner_step');
+  });
+
+  it('modulates weights by priority, adapts sections by context, and dedupes model chains', () => {
+    const base = inferPromptIntent('update config loader');
+    const fast = applyPriorityToWeights(base, 'fast');
+    const deep = applyPriorityToWeights(base, 'deep');
+    expect(fast.wSpeed).toBeGreaterThan(base.wSpeed);
+    expect(deep.wRigor).toBeGreaterThanOrEqual(0.9);
+    expect(deep.wScope).toBeGreaterThanOrEqual(0.85);
+
+    const baseSections = {
+      role: 'pinned' as const,
+      codemap: 'optional' as const,
+      intent: 'pinned' as const,
+      lessons: 'hidden' as const,
+      progress: 'pinned' as const,
+    };
+    expect(sectionsForTrajectory(baseSections, 'tight')).toEqual({
+      role: 'optional',
+      codemap: 'optional',
+      intent: 'optional',
+      lessons: 'hidden',
+      progress: 'pinned',
+    });
+    expect(sectionsForTrajectory(baseSections, 'full')).toEqual({
+      role: 'pinned',
+      codemap: 'pinned',
+      intent: 'pinned',
+      lessons: 'hidden',
+      progress: 'pinned',
+    });
+
+    const deduped = dedupeModels([
+      { provider: 'groq', id: 'llama-3.1-8b-instant', tag: 'first' },
+      { provider: 'groq', id: 'llama-3.1-8b-instant', tag: 'dup' },
+      { provider: 'anthropic', id: 'claude-sonnet-4-5', tag: 'frontier' },
+    ]);
+    expect(deduped.map((m) => m.tag)).toEqual(['first', 'frontier']);
   });
 });

@@ -215,4 +215,64 @@ describe('Round 1 Loop Optimizations: Window Clamping, Overflow-400 Recovery, Ne
     expect(serialized).toContain('[blocked: identical read call already failed');
     expect(serialized).toContain('"isError":true');
   });
+
+  it('injects Slot 11 stall_pivot after 2 consecutive stalls and clears it once an edit succeeds', async () => {
+    const repo = await makeRepo();
+    let step = 0;
+    const provider = new ScriptedProvider(() => {
+      if (step === 0) {
+        step++;
+        return { tools: [{ name: 'read', input: { path: 'a.ts' } }] };
+      }
+      if (step === 1) {
+        step++;
+        return { tools: [{ name: 'read', input: { path: 'b.ts' } }] };
+      }
+      if (step === 2) {
+        step++;
+        return { tools: [{ name: 'str_replace', input: { id: 'fix' } }] };
+      }
+      step++;
+      return { text: 'fixed' };
+    });
+    const readTool: Tool = {
+      name: 'read',
+      description: 'read stub',
+      schema: z.strictObject({ path: z.string() }),
+      readOnly: true,
+      concurrent: true,
+      run: async ({ path }: { path: string }) => ({ content: `file:${path}` }),
+    };
+    const editTool: Tool = {
+      name: 'str_replace',
+      description: 'edit stub',
+      schema: z.strictObject({ id: z.string() }),
+      readOnly: false,
+      concurrent: false,
+      run: async () => ({ content: 'applied' }),
+    };
+
+    const deps = await baseDeps(repo, provider);
+    const res = await runAgentLoop(
+      {
+        system: [{ text: 'sys' }],
+        first: { role: 'user', content: [{ type: 'text', text: 'go' }] },
+        tools: [],
+      },
+      {
+        ...deps,
+        tools: [readTool, editTool],
+      },
+    );
+
+    expect(res.finalText).toBe('fixed');
+    expect(provider.requests).toHaveLength(4);
+    expect(JSON.stringify(provider.requests[1]!.messages)).not.toContain('[harness:stall_pivot]');
+    expect(JSON.stringify(provider.requests[2]!.messages.at(-1))).toContain(
+      '[harness:stall_pivot]',
+    );
+    expect(JSON.stringify(provider.requests[3]!.messages.at(-1))).not.toContain(
+      '[harness:stall_pivot]',
+    );
+  });
 });

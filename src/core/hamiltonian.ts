@@ -10,7 +10,12 @@
  *  - V(x): remaining failing checks + open subgoals + stall penalty weighted by (wScope, wRigor)
  */
 
-import type { TrajectoryToggles } from './trajectory-router.js';
+import type { SectionModes } from '../agent/sections.js';
+import type {
+  TrajectoryContextToggle,
+  TrajectoryPriorityToggle,
+  TrajectoryToggles,
+} from './trajectory-router.js';
 
 export interface PromptIntentWeights {
   /** 0..1: urgency / desire for minimal turns & lowest latency ("fix this quick"). */
@@ -144,4 +149,70 @@ export function togglesFromIntent(weights: PromptIntentWeights): TrajectoryToggl
     verify: weights.wRigor >= 0.75 ? 'strict' : 'affected',
     autonomy: weights.wScope >= 0.85 ? 'daemon' : 'interactive',
   };
+}
+
+/**
+ * Modulate inferred intent weights when the operator passes `--priority fast|deep`.
+ */
+export function applyPriorityToWeights(
+  weights: PromptIntentWeights,
+  priority: TrajectoryPriorityToggle,
+): PromptIntentWeights {
+  if (priority === 'fast') {
+    return {
+      wSpeed: Math.min(1, weights.wSpeed + 0.25),
+      wScope: Math.max(0.15, Number((weights.wScope * 0.75).toFixed(3))),
+      wRigor: weights.wRigor,
+    };
+  }
+  return {
+    wSpeed: Math.max(0.15, Number((weights.wSpeed * 0.65).toFixed(3))),
+    wScope: Math.max(weights.wScope, 0.85),
+    wRigor: Math.max(weights.wRigor, 0.9),
+  };
+}
+
+/**
+ * Adapt context section visibility to `--context tight|balanced|full` without exposing hidden sections.
+ */
+export function sectionsForTrajectory(
+  base: SectionModes,
+  context: TrajectoryContextToggle,
+): SectionModes {
+  if (context === 'balanced') return base;
+  const pick = (mode: SectionModes[keyof SectionModes], fallback: SectionModes[keyof SectionModes]) =>
+    mode === 'hidden' ? 'hidden' : fallback;
+  if (context === 'tight') {
+    return {
+      role: pick(base.role, 'optional'),
+      codemap: pick(base.codemap, 'optional'),
+      intent: pick(base.intent, 'optional'),
+      lessons: pick(base.lessons, 'optional'),
+      progress: pick(base.progress, 'pinned'),
+    };
+  }
+  return {
+    role: pick(base.role, 'pinned'),
+    codemap: pick(base.codemap, 'pinned'),
+    intent: pick(base.intent, 'pinned'),
+    lessons: pick(base.lessons, 'pinned'),
+    progress: pick(base.progress, 'pinned'),
+  };
+}
+
+/**
+ * Deduplicate resolved model chains by `<provider>:<id>` while preserving preference order.
+ */
+export function dedupeModels<T extends { provider: string; id: string }>(
+  models: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const m of models) {
+    const key = `${m.provider}:${m.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(m);
+  }
+  return out;
 }

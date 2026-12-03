@@ -678,6 +678,7 @@ export async function runAgentLoop(
   let forcedSummaryTurn = false;
   let turnDirective = '';
   for (;;) {
+    turnDirective = '';
     // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
     // Route non-kernel refreshTools through ToolEpoch so Slot 0 stays prefix-cached until a fold.
     if (deps.refreshTools && !deps.kernel) {
@@ -847,6 +848,12 @@ export async function runAgentLoop(
     // provider still bills once; failures are recorded as retry waste if the signature repeats.
     let callAttempts = 1;
     let lastEstimate = 0;
+    if (consecutiveStalls >= 2 && !forcedSummaryTurn) {
+      const stallHint =
+        '[harness:stall_pivot] Last 2 turns had errors or zero edits. Inspect the failing symbol/error or make a concrete edit next turn; avoid repeating probes.';
+      turnDirective = turnDirective ? `${turnDirective}\n\n${stallHint}` : stallHint;
+    }
+
     const lastPreviousPrompt = previousPromptTokens;
     // Attempts in a row where some provider answered 5xx, and the last one that did.
     let serverFailures = 0;
