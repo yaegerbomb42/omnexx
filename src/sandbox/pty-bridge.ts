@@ -67,6 +67,8 @@ export interface PtyBackend {
   readonly pid: number;
   readonly exitCode: number | null;
   write(data: string): void;
+  /** Signal end-of-input on the child's stdin (pipe close, or EOT on a real pty). */
+  endInput(): void;
   resize(cols: number, rows: number): void;
   onData(cb: (chunk: string) => void): () => void;
   onExit(cb: (info: PtyExitInfo) => void): () => void;
@@ -104,6 +106,13 @@ export interface PtyBridgeOptions {
   name?: string;
   /** How the child is classified in the process registry. Defaults to 'task'. */
   kind?: ChildKind;
+  /**
+   * Called at spawn with the child's pid and process-group id (both backends
+   * lead their group/session, so pgid === pid). The daemon's watchdog
+   * registers the pgid here so a hung sandboxed command can be group-killed
+   * mid-flight. Never called for a failed spawn (pid -1).
+   */
+  onSpawn?: (info: { pid: number; pgid: number }) => void;
   /** Process-registry hooks; defaults to Omnexx's process-registry. */
   registry?: PtyRegistry;
   /** Backend factory; defaults to node-pty when present, else child_process. */
@@ -242,6 +251,11 @@ class NodePtyBackend implements PtyBackend {
     }
   }
 
+  endInput(): void {
+    // A real pty has no stdin close; EOT (^D) is the EOF the line discipline delivers.
+    this.write('\x04');
+  }
+
   resize(cols: number, rows: number): void {
     if (this.exitedFlag) return;
     try {
@@ -368,6 +382,15 @@ class ChildPtyBackend implements PtyBackend {
     }
   }
 
+  endInput(): void {
+    if (this.exitedFlag) return;
+    try {
+      this.child.stdin.end();
+    } catch {
+      // Raced the child's exit; EOF is moot once the process is gone.
+    }
+  }
+
   resize(): void {
     // No real pty in the fallback: there is nothing to resize. Kept as a
     // no-op so the bridge surface is identical regardless of backend.
@@ -478,6 +501,7 @@ export class PtyBridge {
         startedAt: Date.now(),
       });
       this.registered = true;
+      this.options.onSpawn?.({ pid: backend.pid, pgid: backend.pid });
     }
     return this;
   }
@@ -502,6 +526,13 @@ export class PtyBridge {
     if (this.disposed) throw new Error('PtyBridge has been disposed');
     this.start();
     if (this.backend !== null) this.backend.write(data);
+  }
+
+  /** Signal end-of-input on the child's stdin. Throws after `dispose()`. */
+  endInput(): void {
+    if (this.disposed) throw new Error('PtyBridge has been disposed');
+    this.start();
+    if (this.backend !== null) this.backend.endInput();
   }
 
   /** Resize the terminal. No-op when the backend has no real terminal. Throws after `dispose()`. */

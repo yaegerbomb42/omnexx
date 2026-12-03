@@ -20,8 +20,20 @@ export interface HelperCard {
 export interface ToolContext {
   /** Where `bash` runs: the host, or the run's sandbox. */
   exec?: Executor;
-  /** Isolated sandbox execution session (Step 8.6). */
+  /**
+   * Isolated sandbox execution session (Step 8.6). When set, `bash` routes
+   * through the sandbox in preference to `exec` — attaching a session is how
+   * a run opts into sandboxed execution, and the host executor must not
+   * shadow it.
+   */
   sandbox?: SandboxSession;
+  /**
+   * Live child tracking for the daemon watchdog: `bash` reports every spawned
+   * child's pid/pgid at spawn and drops it at exit, so a hung command can be
+   * group-killed mid-flight (and a dead child's pgid is never signaled).
+   */
+  onChildSpawn?: ((info: { pid: number; pgid: number }) => void) | undefined;
+  onChildExit?: ((info: { pid: number; pgid: number }) => void) | undefined;
   jail: PathJail;
   env: Record<string, string>;
   store: RunStore;

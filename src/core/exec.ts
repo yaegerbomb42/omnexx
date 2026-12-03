@@ -28,6 +28,19 @@ export interface ExecOptions {
   resetSession?: boolean;
   /** Force a disposable one-shot subshell instead of a persistent session. */
   oneShot?: boolean;
+  /**
+   * Called synchronously at spawn with the child's pid and process-group id
+   * (every exec path spawns detached, so pgid === pid). The daemon's
+   * watchdog registers the pgid here so a hung command can be group-killed
+   * mid-flight; registration after the command returns could never do that.
+   */
+  onSpawn?: (info: { pid: number; pgid: number }) => void;
+  /**
+   * Called when the command has finished (before the result resolves), with
+   * the same pid/pgid `onSpawn` reported. Consumers must drop the pgid here:
+   * a dead child's pgid is recyclable and must never be signaled later.
+   */
+  onExit?: (info: { pid: number; pgid: number }) => void;
 }
 
 export interface ExecResult {
@@ -38,6 +51,8 @@ export interface ExecResult {
   durationMs: number;
   cwd?: string;
   session?: string;
+  /** Process-group id the command ran in (record only; live tracking is via onSpawn/onExit). */
+  pgid?: number;
 }
 
 /** Runs one shell command and waits for it: on the host, or inside the run's sandbox. */
@@ -59,6 +74,8 @@ export interface ArgvResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  /** Process-group id the program ran in (detached spawn, so pgid === pid). */
+  pgid?: number;
 }
 
 /**
@@ -76,6 +93,9 @@ export async function runArgv(
     redact: (s: string) => string;
     stdoutPath: string;
     stderrPath: string;
+    /** Live child tracking, mirroring ExecOptions: spawn/exit with the group id. */
+    onSpawn?: (info: { pid: number; pgid: number }) => void;
+    onExit?: (info: { pid: number; pgid: number }) => void;
   },
 ): Promise<ArgvResult> {
   const [file, ...args] = argv;
@@ -90,6 +110,8 @@ export async function runArgv(
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.stdin !== undefined ? { input: opts.stdin } : { stdin: 'ignore' }),
   });
+  // Detached spawn: the child leads its own process group, so pgid === pid.
+  if (child.pid !== undefined) opts.onSpawn?.({ pid: child.pid, pgid: child.pid });
   let timedOut = false;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   const timer = setTimeout(() => {
@@ -105,7 +127,10 @@ export async function runArgv(
   const r = await child;
   clearTimeout(timer);
   if (graceTimer) clearTimeout(graceTimer);
-  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
+  if (child.pid !== undefined) {
+    killGroup(child.pid, 'SIGKILL');
+    opts.onExit?.({ pid: child.pid, pgid: child.pid });
+  }
   const stdout = opts.redact(typeof r.stdout === 'string' ? r.stdout : '');
   const stderr = opts.redact(typeof r.stderr === 'string' ? r.stderr : '');
   await writeFile(opts.stdoutPath, stdout, { mode: 0o600 });
@@ -116,6 +141,7 @@ export async function runArgv(
     stdout,
     stderr,
     durationMs: Date.now() - started,
+    ...(child.pid !== undefined ? { pgid: child.pid } : {}),
   };
 }
 
@@ -506,6 +532,13 @@ export class ShellSession {
     }
 
     const proc = this.ensureProcess(opts.env);
+    // Live child tracking: the command runs in the session shell's process
+    // group (the shell is detached, so pgid === shell pid; killing the group
+    // kills shell + command, and the session respawns the shell next turn).
+    // Reported per command — spawn at start, exit at finalize — so a
+    // watchdog registration never outlives the command it tracks.
+    const shellPid = proc.pid;
+    if (shellPid !== undefined) opts.onSpawn?.({ pid: shellPid, pgid: shellPid });
     const nonce = randomUUID().replace(/-/g, '');
     const sentinelPrefix = `__OMNEXX_DONE_${nonce}__`;
     const eofToken = `__OMNEXX_EOF_${nonce}__`;
@@ -567,6 +600,7 @@ export class ShellSession {
         if (opts.logPath) {
           await writeLogSafe(opts.logPath, cleaned);
         }
+        if (shellPid !== undefined) opts.onExit?.({ pid: shellPid, pgid: shellPid });
         resolve({
           output: cleaned,
           exitCode,
@@ -574,6 +608,7 @@ export class ShellSession {
           durationMs: performance.now() - startMs,
           cwd: this.lastCwd,
           session: this.name,
+          ...(shellPid !== undefined ? { pgid: shellPid } : {}),
         });
       };
 
@@ -633,8 +668,14 @@ export class ShellSession {
       proc.once('exit', onExit);
       proc.stdin.once('error', onStdinError);
       if (opts.signal) {
-        if (opts.signal.aborted) interruptCommand();
-        else opts.signal.addEventListener('abort', onAbort, { once: true });
+        if (opts.signal.aborted) {
+          // Pre-aborted: never write the payload — the command must not run
+          // at all (writing first and reaping second races the shell).
+          timedOut = true;
+          void finalize(124, output.fullOutput());
+          return;
+        }
+        opts.signal.addEventListener('abort', onAbort, { once: true });
       }
       try {
         proc.stdin.write(payload);
@@ -698,6 +739,19 @@ async function writeLogSafe(logPath: string, content: string): Promise<void> {
 /** Disposable one-shot execution for isolated commands or when `opts.oneShot` is set. */
 export async function runDisposableShell(command: string, opts: ExecOptions): Promise<ExecResult> {
   const started = Date.now();
+  // A signal aborted before the command starts must not run it at all:
+  // spawning first and SIGTERMing second races the shell, which can execute
+  // the command before the signal lands.
+  if (opts.signal?.aborted) {
+    return {
+      exitCode: 124,
+      timedOut: false,
+      aborted: true,
+      output: '',
+      durationMs: Date.now() - started,
+      cwd: opts.cwd,
+    };
+  }
   const child = execa(command, {
     shell: '/bin/sh',
     cwd: opts.cwd,
@@ -710,6 +764,8 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.stdin !== undefined ? { input: opts.stdin } : { stdin: 'ignore' }),
   });
+  // Detached spawn: the child leads its own process group, so pgid === pid.
+  if (child.pid !== undefined) opts.onSpawn?.({ pid: child.pid, pgid: child.pid });
   let timedOut = false;
   let aborted = false;
   const grace = opts.killGraceMs ?? 5_000;
@@ -741,7 +797,10 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
   clearTimeout(timer);
   if (graceTimer) clearTimeout(graceTimer);
   opts.signal?.removeEventListener('abort', onAbort);
-  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
+  if (child.pid !== undefined) {
+    killGroup(child.pid, 'SIGKILL');
+    opts.onExit?.({ pid: child.pid, pgid: child.pid });
+  }
   const raw = typeof result.all === 'string' ? result.all : '';
   const output = opts.redact ? opts.redact(raw) : raw;
   if (opts.logPath) await writeFile(opts.logPath, output, { mode: 0o600 });
@@ -752,6 +811,7 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
     output,
     durationMs: Date.now() - started,
     cwd: opts.cwd,
+    ...(child.pid !== undefined ? { pgid: child.pid } : {}),
   };
 }
 

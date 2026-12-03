@@ -182,6 +182,7 @@ describe('daemon loop termination & clean exit', () => {
     const store = new AutonomousStateStore({ repoRoot: repo, dbPath: ':memory:' });
     const daemon = new AutonomousDaemon({
       repoRoot: repo,
+      paths: { home: join(repo, '.omnexx', 'registry-home'), configHome: join(repo, '.omnexx', 'registry-config') },
       store,
       clock: new FakeClock(),
       idleSleepBaseMs: 10,
@@ -201,6 +202,7 @@ describe('daemon loop termination & clean exit', () => {
     const store = new AutonomousStateStore({ repoRoot: repo, dbPath: ':memory:' });
     const daemon = new AutonomousDaemon({
       repoRoot: repo,
+      paths: { home: join(repo, '.omnexx', 'registry-home'), configHome: join(repo, '.omnexx', 'registry-config') },
       store,
       clock: new FakeClock(),
       idleSleepBaseMs: 10,

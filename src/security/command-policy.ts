@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { parse, type ParseEntry } from 'shell-quote';
-import { isInside, isSecretPath } from './paths.js';
+import { canonicalPath, isInside, isSecretPath } from './paths.js';
 import { isSecretEnvName } from './redact.js';
 
 export type PolicyVerdict = { allowed: true } | { allowed: false; rule: string; reason: string };
@@ -14,6 +14,13 @@ export interface PolicyContext {
   extraDeny: readonly string[];
   /** Scratch dirs outside the worktree that commands may write into (the run's own tmp dir). */
   scratch: readonly string[];
+  /**
+   * Unattended-daemon hardening: refuse package-manager installs/execs and
+   * command-execution wrappers (xargs, find -exec, awk system()) that fetch
+   * or run unvetted code. Interactive runs leave this unset — a person
+   * approves those commands instead.
+   */
+  denyPackageInstalls?: boolean;
 }
 
 /** What to do instead, named on the denial so the next turn is not a repeat. */
@@ -103,6 +110,80 @@ const PKG_DENY = new Set([
   'access',
   'whoami',
 ]);
+
+/**
+ * Shell keywords that can head a simple-command segment without being the
+ * command (`do curl …`, `if curl …`, `{ curl …; }`). Stripped during
+ * unwrapping so the real command head is checked.
+ */
+const SHELL_KEYWORDS = new Set([
+  'do',
+  'then',
+  'else',
+  'elif',
+  'if',
+  'while',
+  'until',
+  '!',
+  '{',
+  '}',
+  'esac',
+  'done',
+  'fi',
+  'coproc',
+]);
+
+/**
+ * Daemon-mode package-manager subcommands that fetch or execute unvetted
+ * code (installs run lifecycle scripts; exec/dlx fetch-and-run). `run`,
+ * `test`, `build` and friends stay allowed — verification needs them.
+ */
+const PKG_INSTALL_DENY: Record<string, ReadonlySet<string>> = {
+  npm: new Set(['install', 'i', 'ci', 'add', 'exec', 'x', 'dlx', 'create', 'update', 'upgrade', 'link', 'rebuild']),
+  pnpm: new Set(['install', 'i', 'add', 'exec', 'dlx', 'create', 'update', 'up', 'link', 'rebuild', 'fetch']),
+  yarn: new Set(['install', 'add', 'dlx', 'create', 'upgrade', 'up', 'link', 'rebuild']),
+  bun: new Set(['install', 'i', 'add', 'x', 'create', 'update', 'upgrade', 'link']),
+  cargo: new Set(['install', 'add', 'update']),
+  gem: new Set(['install', 'update']),
+  bundle: new Set(['install', 'update']),
+  go: new Set(['install', 'get']),
+};
+
+/** Flags that consume the next token as their value (skipped when finding a subcommand). */
+const PKG_VALUE_FLAGS = new Set([
+  '--prefix',
+  '--workspace',
+  '-w',
+  '--registry',
+  '--loglevel',
+  '--cache',
+  '--userconfig',
+  '--globalconfig',
+  '-C',
+  '--dir',
+  '--filter',
+  '--cwd',
+  '--config',
+  '--otp',
+  '--tag',
+  '--access',
+  '--global',
+]);
+
+/** The first bare (non-flag) token of a package-manager argv: its subcommand. */
+function pkgSubcommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (a === '--') return args[i + 1];
+    if (PKG_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    return a;
+  }
+  return undefined;
+}
 const WRITERS = new Set([
   'rm',
   'rmdir',
@@ -136,7 +217,14 @@ const CONTROL = new Set([';', '&&', '||', '|', '&', '|&', '(', ')', ';;']);
 const REDIRECT_OUT = new Set(['>', '>>', '>|', '&>', '>&', '&>>']);
 
 class Checker {
-  constructor(private readonly ctx: PolicyContext) {}
+  /** Canonical (symlink-resolved) root/scratch: containment is judged on real paths. */
+  private readonly rootReal: string;
+  private readonly scratchReal: readonly string[];
+
+  constructor(private readonly ctx: PolicyContext) {
+    this.rootReal = canonicalPath(resolve(ctx.root));
+    this.scratchReal = ctx.scratch.map((s) => canonicalPath(resolve(s)));
+  }
 
   private abs(p: string): string {
     const expanded =
@@ -147,15 +235,18 @@ class Checker {
   private writable(p: string): boolean {
     if (p === '/dev/null' || p === '/dev/stdout' || p === '/dev/stderr' || p === '/dev/tty')
       return true;
-    const a = this.abs(p);
-    if (a === this.ctx.root || basename(a) === '.git') return false;
-    if (isInside(this.ctx.root, a)) return !isInside(resolve(this.ctx.root, '.git'), a);
+    // Canonicalize through symlinks (deepest existing ancestor): a committed
+    // symlink inside the worktree pointing outside must not smuggle a write
+    // past the lexical containment check.
+    const a = canonicalPath(this.abs(p));
+    if (a === this.rootReal || basename(a) === '.git') return false;
+    if (isInside(this.rootReal, a)) return !isInside(resolve(this.rootReal, '.git'), a);
     // Only the run's own scratch dir, never its root: a broad "/tmp/omnexx-*" rule would also
     // match OMNEXX_HOME under the system temp dir and let `rm -rf ../` reach other worktrees.
-    if (this.ctx.scratch.some((s) => isInside(s, a) && a !== s)) return true;
+    if (this.scratchReal.some((s) => isInside(s, a) && a !== s)) return true;
     // Allow diagnostic redirect files directly in system tmp (e.g. /tmp/*.txt, /tmp/*.log),
     // but not subdirectories of /tmp (which could belong to other runs).
-    const tmp = tmpdir();
+    const tmp = canonicalPath(tmpdir());
     const parent = dirname(a);
     const isDirectTmpChild =
       (parent === tmp || parent === '/tmp' || parent === '/private/tmp') &&
@@ -240,8 +331,28 @@ class Checker {
   private simple(words: string[], pipedTo: string[] | undefined, depth: number): PolicyVerdict {
     let argv = words.filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || words.indexOf(w) > 0);
     while (argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0] ?? '')) argv = argv.slice(1);
-    // Look through wrappers like `env FOO=1 cmd` or `timeout 30 cmd`.
+    // Look through shell keywords and wrappers so the real command head is
+    // what gets checked: `for i in 1; do curl …; done`, `if curl …; then`,
+    // `{ curl …; }`, `case x in y) curl …;; esac`, `env FOO=1 curl …`.
+    // Without this, a denied command hides behind a keyword segment head.
     for (;;) {
+      const kw = argv[0] ?? '';
+      if (SHELL_KEYWORDS.has(kw)) {
+        argv = argv.slice(1);
+        continue;
+      }
+      if (kw === 'case') {
+        // `case $x in label) cmd …` — drop through the first case label.
+        const label = argv.findIndex((w) => /\)$/.test(w) && !w.includes('('));
+        if (label < 0) return ALLOW; // no command in this segment
+        argv = argv.slice(label + 1);
+        continue;
+      }
+      // A bare case label heading a segment (`b) curl …` after `;;`).
+      if (/^\S+\)$/.test(kw) && !kw.includes('(')) {
+        argv = argv.slice(1);
+        continue;
+      }
       const head = basename(argv[0] ?? '');
       if (head === 'env') {
         if (
@@ -358,6 +469,10 @@ class Checker {
       const sub = args.find((a) => !a.startsWith('-'));
       if (sub && PKG_DENY.has(sub)) return deny('publish', `${name} ${sub} is not allowed`);
     }
+    if (this.ctx.denyPackageInstalls) {
+      const verdict = this.daemonExecVerdict(name, args);
+      if (verdict) return verdict;
+    }
     if (SHELLS.has(name)) {
       const ci = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
       const inner = ci >= 0 ? args[ci + 1] : undefined;
@@ -411,6 +526,72 @@ class Checker {
       }
     }
     return ALLOW;
+  }
+
+  /**
+   * Daemon-mode denies for commands that fetch or execute unvetted code:
+   * package-manager installs/execs (lifecycle scripts, fetch-and-run) and
+   * the generic execution wrappers `xargs`, `find -exec/-delete`, and
+   * `awk` programs that shell out. Returns a denial or undefined.
+   */
+  private daemonExecVerdict(name: string, args: string[]): PolicyVerdict | undefined {
+    const installDeny = (what: string): PolicyVerdict =>
+      deny(
+        'pkg-install',
+        `${what} is not allowed in an unattended daemon task (installs fetch and run unvetted code); ` +
+          'use the dependencies already in the worktree',
+      );
+    if (name === 'npx' || name === 'bunx' || name === 'corepack') {
+      return installDeny(name);
+    }
+    const deniedSubs = PKG_INSTALL_DENY[name];
+    if (deniedSubs) {
+      const sub = pkgSubcommand(args);
+      // Bare `yarn` is an install; bare `bun` is a REPL (stdin EOF ends it).
+      if (sub === undefined && name === 'yarn') return installDeny('yarn (install)');
+      if (sub !== undefined && deniedSubs.has(sub)) return installDeny(`${name} ${sub}`);
+    }
+    if (/^pip(\d+(\.\d+)?)?$/.test(name)) {
+      const sub = pkgSubcommand(args);
+      if (sub === 'install' || sub === 'download') return installDeny(`${name} ${sub}`);
+    }
+    if (/^python(\d+(\.\d+)?)?$/.test(name)) {
+      const m = args.indexOf('-m');
+      const mod = m >= 0 ? args[m + 1] : undefined;
+      if (mod !== undefined && /^pip(\d+(\.\d+)?)?$/.test(mod)) {
+        const sub = pkgSubcommand(args.slice(m + 2));
+        if (sub === 'install' || sub === 'download')
+          return installDeny(`python -m pip ${sub}`);
+      }
+      if (mod === 'ensurepip') return installDeny('python -m ensurepip');
+    }
+    if (name === 'xargs') {
+      return deny(
+        'exec-wrapper',
+        'xargs is not allowed in an unattended daemon task (it executes its input as commands)',
+      );
+    }
+    if (name === 'find') {
+      const bad = args.find((a) =>
+        ['-exec', '-execdir', '-ok', '-okdir', '-delete'].includes(a),
+      );
+      if (bad) {
+        return deny(
+          'exec-wrapper',
+          `find ${bad} is not allowed in an unattended daemon task (it executes or deletes per match)`,
+        );
+      }
+    }
+    if (name === 'awk' || name === 'gawk' || name === 'mawk' || name === 'nawk') {
+      const program = args.join(' ');
+      if (/system\s*\(/.test(program) || /\|\s*["']/.test(program)) {
+        return deny(
+          'exec-wrapper',
+          'awk programs that shell out (system()/pipe-to-command) are not allowed in an unattended daemon task',
+        );
+      }
+    }
+    return undefined;
   }
 }
 

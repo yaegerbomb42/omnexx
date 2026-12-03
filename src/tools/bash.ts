@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { z } from 'zod';
 import { pickHighPort } from '../browser/dev-server.js';
 import { parseDuration } from '../config/duration.js';
@@ -272,8 +272,16 @@ export const bashTool: Tool<typeof schema> = {
       }
     }
 
+    // An attached sandbox session wins over the host executor: attaching one
+    // is how a run (the daemon always does) opts into sandboxed execution,
+    // and the always-present `ctx.exec` must not shadow it. The interactive
+    // path sets no session unless a sandbox runtime is configured, so host
+    // execution there is unchanged. A configured-but-unavailable runtime
+    // throws out of `execute` (fail closed) and propagates — never a silent
+    // downgrade to the host.
+    const logPath = join(ctx.store.logsDir, `${id}.log`);
     let executor = ctx.exec;
-    if (!executor && ctx.sandbox) {
+    if (ctx.sandbox) {
       const sandbox = ctx.sandbox;
       executor = async (cmd, opts) => {
         const start = Date.now();
@@ -282,14 +290,28 @@ export const bashTool: Tool<typeof schema> = {
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          allowNetwork: ctx.policy.allowNetwork,
+          ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+          ...(opts.onExit ? { onExit: opts.onExit } : {}),
         });
-        const output = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const raw = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const output = opts.redact ? opts.redact(raw) : raw;
+        // Mirror runShell: the full (redacted) output lands in the command
+        // log so read_log works the same on the sandbox path.
+        if (opts.logPath) {
+          await mkdir(dirname(opts.logPath), { recursive: true }).catch(() => undefined);
+          await writeFile(opts.logPath, output, { mode: 0o600 }).catch(() => undefined);
+        }
         return {
           exitCode: res.exitCode,
           output,
           durationMs: res.durationMs || Date.now() - start,
           timedOut: res.timedOut,
+          ...(res.aborted ? { aborted: true } : {}),
           cwd: opts.cwd,
+          ...(res.pgid !== undefined ? { pgid: res.pgid } : {}),
         };
       };
     }
@@ -299,11 +321,13 @@ export const bashTool: Tool<typeof schema> = {
       cwd: ctx.jail.root,
       env: execEnv,
       timeoutMs,
-      logPath: join(ctx.store.logsDir, `${id}.log`),
+      logPath,
       redact: (s) => ctx.redactor.text(s),
       session: sessionName,
       ...(input.reset_session ? { resetSession: true } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
+      ...(ctx.onChildSpawn ? { onSpawn: ctx.onChildSpawn } : {}),
+      ...(ctx.onChildExit ? { onExit: ctx.onChildExit } : {}),
     });
 
     const peeked = devServer && r.timedOut;

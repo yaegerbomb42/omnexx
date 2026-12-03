@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { pidAlive } from '../../../src/core/lock.js';
-import { defaultSessionPool, runDisposableShell, ShellSession } from '../../../src/core/exec.js';
+import { defaultSessionPool, runArgv, runDisposableShell, ShellSession } from '../../../src/core/exec.js';
 
 const env = { PATH: '/usr/bin:/bin', HOME: tmpdir() };
 
@@ -236,6 +236,124 @@ describe('ShellSession descendant reap on timeout', () => {
       const gc = Number(/GC=(\d+)/.exec(r.output)?.[1]);
       expect(gc).toBeGreaterThan(0);
       expect(await waitForDead(gc)).toBe(true);
+    } finally {
+      s.dispose();
+    }
+  });
+});
+
+describe('spawn tracking (onSpawn/onExit/pgid)', () => {
+  it('runDisposableShell reports spawn + exit and returns the pgid', async () => {
+    const events: string[] = [];
+    const r = await runDisposableShell('echo hi', {
+      cwd: tmpdir(),
+      env,
+      timeoutMs: 5_000,
+      onSpawn: (info) => events.push(`spawn:${info.pid}:${info.pgid}`),
+      onExit: (info) => events.push(`exit:${info.pid}:${info.pgid}`),
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.pgid).toBeGreaterThan(0);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toBe(`spawn:${r.pgid}:${r.pgid}`);
+    expect(events[1]).toBe(`exit:${r.pgid}:${r.pgid}`);
+  });
+
+  it('watchdog-style group kill via the onSpawn pgid terminates a hung disposable shell', async () => {
+    if (process.platform === 'win32') return;
+    let pgid = 0;
+    const p = runDisposableShell('sleep 30', {
+      cwd: tmpdir(),
+      env,
+      timeoutMs: 60_000,
+      onSpawn: (info) => {
+        pgid = info.pgid;
+      },
+    });
+    const deadline = Date.now() + 5_000;
+    while (pgid === 0 && Date.now() < deadline) {
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    expect(pgid).toBeGreaterThan(0);
+    process.kill(-pgid, 'SIGKILL');
+    const r = await p;
+    expect(r.exitCode).not.toBe(0);
+    expect(await waitForDead(pgid)).toBe(true);
+  });
+
+  it('ShellSession reports the shell pgid per command and clears it on exit', async () => {
+    if (process.platform === 'win32') return;
+    const s = new ShellSession('spawn-track', tmpdir(), env);
+    try {
+      const spawns: { pid: number; pgid: number }[] = [];
+      const exits: { pid: number; pgid: number }[] = [];
+      const r1 = await s.exec('echo one', {
+        cwd: tmpdir(),
+        env,
+        timeoutMs: 5_000,
+        onSpawn: (info) => spawns.push(info),
+        onExit: (info) => exits.push(info),
+      });
+      expect(r1.exitCode).toBe(0);
+      expect(spawns).toHaveLength(1);
+      expect(exits).toHaveLength(1);
+      expect(spawns[0]?.pgid).toBe(spawns[0]?.pid);
+      expect(r1.pgid).toBe(spawns[0]?.pgid);
+      // Second command reuses the same shell process group.
+      const r2 = await s.exec('echo two', {
+        cwd: tmpdir(),
+        env,
+        timeoutMs: 5_000,
+        onSpawn: (info) => spawns.push(info),
+        onExit: (info) => exits.push(info),
+      });
+      expect(r2.pgid).toBe(r1.pgid);
+      expect(spawns).toHaveLength(2);
+      expect(exits).toHaveLength(2);
+    } finally {
+      s.dispose();
+    }
+  });
+
+  it('runArgv reports spawn + exit and returns the pgid', async () => {
+    const events: string[] = [];
+    const stamp = `${String(process.pid)}-${String(Date.now())}`;
+    const r = await runArgv(['echo', 'argv-hi'], {
+      cwd: tmpdir(),
+      env,
+      timeoutMs: 5_000,
+      redact: (s) => s,
+      stdoutPath: `${tmpdir()}/omnexx-argv-out-${stamp}.log`,
+      stderrPath: `${tmpdir()}/omnexx-argv-err-${stamp}.log`,
+      onSpawn: (info) => events.push(`spawn:${info.pgid}`),
+      onExit: (info) => events.push(`exit:${info.pgid}`),
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain('argv-hi');
+    expect(r.pgid).toBeGreaterThan(0);
+    expect(events).toEqual([`spawn:${r.pgid}`, `exit:${r.pgid}`]);
+  });
+
+  it('pre-aborted ShellSession command never runs', async () => {
+    if (process.platform === 'win32') return;
+    const s = new ShellSession('pre-abort', tmpdir(), env);
+    try {
+      const marker = `${tmpdir()}/omnexx-session-aborted-${String(process.pid)}-${String(Date.now())}`;
+      const ac = new AbortController();
+      ac.abort();
+      const r = await s.exec(`touch '${marker}'`, {
+        cwd: tmpdir(),
+        env,
+        signal: ac.signal,
+        timeoutMs: 5_000,
+      });
+      expect(r.exitCode).toBe(124);
+      await new Promise((res) => setTimeout(res, 150));
+      expect(existsSync(marker)).toBe(false);
+      // The session stays usable afterwards.
+      const r2 = await s.exec('echo alive', { cwd: tmpdir(), env, timeoutMs: 5_000 });
+      expect(r2.exitCode).toBe(0);
+      expect(r2.output).toContain('alive');
     } finally {
       s.dispose();
     }

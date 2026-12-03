@@ -28,7 +28,6 @@ import { resolveAutonomousPaths } from '../../src/autonomous/state.js';
 import { AutonomousStateStore } from '../../src/autonomous/state-store.js';
 import { buildDaemonCollaborators } from '../../src/cli/commands/daemon.js';
 import { defaultConfig } from '../../src/config/load.js';
-import { JsonFileBudgetLedger } from '../../src/core/budgetGovernor.js';
 import { git } from '../../src/git/git.js';
 import {
   type CompletionRequest,
@@ -233,9 +232,13 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
       const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
       const daemon = new AutonomousDaemon({
         repoRoot: repo,
+        paths: { home: join(repo, '.omnexx', 'registry-home'), configHome: join(repo, '.omnexx', 'registry-config') },
         store,
         logger: silent,
         ...collaborators,
+        // Production wiring maps the collaborators' governor onto the
+        // daemon's budgetGovernor option (recordShip/freeze/thaw live there).
+        budgetGovernor: collaborators.governor,
         maxTurnsPerTask: 25,
         idleSleepBaseMs: 1,
         idleSleepMaxMs: 1,
@@ -275,12 +278,15 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
 
       // Budget: all 5 model calls were recorded into the ledger (1 planner +
       // 4 executor turns), so the gate's caps can actually see the spend.
-      const ledger = new JsonFileBudgetLedger(join(repo, '.omnexx', 'budget_ledger.json'));
-      const entries = ledger.entries();
-      expect(entries).toHaveLength(5);
-      expect(entries.reduce((sum, e) => sum + e.tokens, 0)).toBe(7500);
-      expect(entries.every((e) => e.taskId === task.taskId)).toBe(true);
-      expect(entries.reduce((sum, e) => sum + e.usd, 0)).toBeGreaterThan(0);
+      // Spend lives in the store's SQLite budget_entries (the JSON ledger is
+      // a one-boot migration source only); the ship adds one shipped marker.
+      const entries = store.listBudgetEntries();
+      const spend = entries.filter((e) => !e.shipped);
+      expect(spend).toHaveLength(5);
+      expect(entries.some((e) => e.shipped && e.taskId === task.taskId)).toBe(true);
+      expect(spend.reduce((sum, e) => sum + e.tokens, 0)).toBe(7500);
+      expect(spend.every((e) => e.taskId === task.taskId)).toBe(true);
+      expect(spend.reduce((sum, e) => sum + e.usd, 0)).toBeGreaterThan(0);
     },
   );
 });

@@ -33,6 +33,13 @@ import {
   createTaskExecutor,
   isPureInsertion,
 } from '../../src/autonomous/executor.js';
+import { SandboxRuntimeUnavailableError } from '../../src/sandbox/session.js';
+import type {
+  ISandboxRuntime,
+  SandboxRunOptions,
+  SandboxRunResult,
+} from '../../src/sandbox/runtime/types.js';
+import { checkDaemonCommand } from '../../src/autonomous/tool-guard.js';
 
 const ADDER_BEFORE = 'export const add = (a: number, b: number): number => a - b;\n';
 const ADDER_AFTER = 'export const add = (a: number, b: number): number => a + b;\n';
@@ -796,5 +803,255 @@ describe('AgentTaskExecutor', () => {
       expect(isPureInsertion('it(', 'it.skip(')).toBe(false);
       expect(isPureInsertion("it('x', () => {", "it.only('x', () => {")).toBe(false);
     });
+  });
+});
+
+describe('AgentTaskExecutor sandbox wiring (daemon-v2)', () => {
+  let repo: string;
+  let omnexxHome: string;
+  let prevOmnexxHome: string | undefined;
+  let task: QueuedTask;
+  let plan: TaskExecutionPlan;
+  const signal = new AbortController().signal;
+  const onToolCall = (): void => undefined;
+
+  interface FakeRuntime extends ISandboxRuntime {
+    runs: SandboxRunOptions[];
+    cleanups: number;
+  }
+
+  const makeRuntime = (
+    opts: { available?: boolean; runError?: Error; stdout?: string } = {},
+  ): FakeRuntime => {
+    const runs: SandboxRunOptions[] = [];
+    const runtime: FakeRuntime = {
+      kind: 'container',
+      runs,
+      cleanups: 0,
+      isAvailable: () => Promise.resolve(opts.available ?? true),
+      run: (runOpts: SandboxRunOptions): Promise<SandboxRunResult> => {
+        runs.push(runOpts);
+        if (opts.runError) return Promise.reject(opts.runError);
+        // Real runtimes report the spawned group live.
+        runOpts.onSpawn?.({ pid: 424242, pgid: 424242 });
+        runOpts.onExit?.({ pid: 424242, pgid: 424242 });
+        return Promise.resolve({
+          exitCode: 0,
+          stdout: opts.stdout ?? 'RUNTIME-MARKER',
+          stderr: '',
+          timedOut: false,
+          durationMs: 1,
+          pgid: 424242,
+        });
+      },
+      cleanup: () => {
+        runtime.cleanups++;
+        return Promise.resolve();
+      },
+    };
+    return runtime;
+  };
+
+  const buildExecutor = (
+    replies: (CompletionResponse | Error)[],
+    opts: {
+      config?: ReturnType<typeof defaultConfig>;
+      runtime?: FakeRuntime;
+      factoryArgs?: { worktree: string; tmpDir: string }[];
+    } = {},
+  ): { executor: AgentTaskExecutor; provider: ScriptedProvider } => {
+    const provider = new ScriptedProvider(replies);
+    const config = opts.config ?? defaultConfig({});
+    const executor = new AgentTaskExecutor({
+      repoRoot: repo,
+      provider,
+      models: resolveChain(config.models.worker, config),
+      config,
+      logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+      ...(opts.runtime
+        ? {
+            sandboxRuntimeFactory: (args: { worktree: string; tmpDir: string }) => {
+              opts.factoryArgs?.push(args);
+              return opts.runtime;
+            },
+          }
+        : {}),
+    });
+    return { executor, provider };
+  };
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'omnexx-executor-sbx-'));
+    omnexxHome = await mkdtemp(join(tmpdir(), 'omnexx-home-'));
+    prevOmnexxHome = process.env.OMNEXX_HOME;
+    process.env.OMNEXX_HOME = omnexxHome;
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src/adder.ts'), ADDER_BEFORE, 'utf8');
+    execFileSync('git', ['-C', repo, 'add', '-A']);
+    execFileSync('git', ['-C', repo, 'commit', '-qm', 'init']);
+    task = {
+      taskId: 'task-sbx',
+      fingerprint: 'fp-sbx',
+      sourceCollector: 'test_runner',
+      priorityScore: 0.9,
+      status: 'IMPLEMENTING',
+      targetFiles: ['src/adder.ts'],
+      findingPayload: 'add() subtracts instead of adding',
+      plan: null,
+      worktreePath: repo,
+      baseCommitSha: null,
+      attemptCount: 0,
+      tokensSpent: 0,
+      turnsSpent: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+    plan = {
+      filesToTouch: ['src/adder.ts'],
+      verificationCommand: 'true',
+      subSteps: ['Fix add()'],
+      summary: 'Fix the add() implementation',
+    };
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+    await rm(omnexxHome, { recursive: true, force: true });
+    if (prevOmnexxHome === undefined) delete process.env.OMNEXX_HOME;
+    else process.env.OMNEXX_HOME = prevOmnexxHome;
+  });
+
+  it('routes daemon bash through the sandbox runtime', async () => {
+    const runtime = makeRuntime();
+    const { executor, provider } = buildExecutor(
+      [
+        toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hello' } }]),
+        textReply('done'),
+      ],
+      { runtime },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(runtime.runs).toHaveLength(1);
+    expect(runtime.runs[0]?.command).toContain('echo hello');
+    expect(runtime.runs[0]?.allowNetwork).toBe(false);
+    expect(result.childPgid).toBe(424242);
+    // The next turn's request carries the tool result: the model sees the
+    // runtime's output, proving execution went through the runtime.
+    await executor.executeTurn(task, plan, 2, signal, onToolCall);
+    expect(JSON.stringify(provider.requests[1])).toContain('RUNTIME-MARKER');
+  });
+
+  it('fails the task closed when the configured runtime is unavailable', async () => {
+    const runtime = makeRuntime({ available: false });
+    const { executor, provider } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'touch host-ran.txt' } }])],
+      { runtime },
+    );
+    await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+      SandboxRuntimeUnavailableError,
+    );
+    expect(runtime.runs).toHaveLength(0);
+    expect(provider.requests).toHaveLength(0); // failed before any model spend
+    await expect(readFile(join(repo, 'host-ran.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('fails closed when the runtime dies mid-task (no host downgrade)', async () => {
+    const runtime = makeRuntime({
+      runError: new SandboxRuntimeUnavailableError('container'),
+    });
+    const { executor } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'touch host-ran.txt' } }])],
+      { runtime },
+    );
+    await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+      SandboxRuntimeUnavailableError,
+    );
+    await expect(readFile(join(repo, 'host-ran.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('daemon bash does not inherit interactive allow_network', async () => {
+    const runtime = makeRuntime();
+    const config = defaultConfig({ policy: { allow_network: true } });
+    const { executor } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'curl https://example.com' } }])],
+      { runtime, config },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toMatch(/denied|refused/);
+    expect(runtime.runs).toHaveLength(0);
+  });
+
+  it('allow_network_in_bash=true lets daemon bash reach the network', async () => {
+    const runtime = makeRuntime();
+    const config = defaultConfig({
+      autonomous: { safety: { allow_network_in_bash: true } },
+    });
+    const { executor } = buildExecutor(
+      [
+        toolReply([{ id: 'c1', name: 'bash', input: { command: 'curl https://example.com' } }]),
+        textReply('done'),
+      ],
+      { runtime, config },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(runtime.runs).toHaveLength(1);
+    expect(runtime.runs[0]?.command).toContain('curl');
+    expect(runtime.runs[0]?.allowNetwork).toBe(true);
+  });
+
+  it('disposeTaskContext disposes the sandbox session and removes the task tmp dir', async () => {
+    const runtime = makeRuntime();
+    const factoryArgs: { worktree: string; tmpDir: string }[] = [];
+    const { executor } = buildExecutor(
+      [
+        toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hi' } }]),
+        textReply('done'),
+      ],
+      { runtime, factoryArgs },
+    );
+    await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(factoryArgs).toHaveLength(1);
+    const tmpDir = factoryArgs[0]?.tmpDir ?? '';
+    expect(tmpDir).not.toBe('');
+    await executor.disposeTaskContext(task.taskId);
+    expect(runtime.cleanups).toBeGreaterThan(0);
+    await expect(readFile(join(tmpDir, 'probe'), 'utf8')).rejects.toThrow();
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(tmpDir)).toBe(false);
+  });
+
+  it('reports live child spawn/exit through turn hooks (host path)', async () => {
+    const { executor } = buildExecutor([
+      toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo tracked' } }]),
+      textReply('done'),
+    ]);
+    const events: string[] = [];
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall, undefined, {
+      onChildSpawn: (info) => events.push(`spawn:${info.pgid}`),
+      onChildExit: (info) => events.push(`exit:${info.pgid}`),
+    });
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatch(/^spawn:\d+$/);
+    expect(events[1]).toBe(events[0]?.replace('spawn', 'exit'));
+    expect(result.childPgid).toBe(Number(events[0]?.slice('spawn:'.length)));
+  });
+
+  it('daemon firewall honors allowNetwork for fetches but not installs', () => {
+    const base = {
+      root: repo,
+      home: repo,
+      extraDeny: [] as string[],
+      scratch: [] as string[],
+      denyPackageInstalls: true,
+    };
+    expect(checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: false }).allowed).toBe(false);
+    expect(checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: true }).allowed).toBe(true);
+    expect(checkDaemonCommand('npm install', { ...base, allowNetwork: true }).allowed).toBe(false);
   });
 });

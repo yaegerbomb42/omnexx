@@ -42,6 +42,10 @@ class FakeBackend implements PtyBackend {
     this.written.push(data);
   }
 
+  endInput(): void {
+    this.written.push('\x04');
+  }
+
   resize(cols: number, rows: number): void {
     this.resizes.push({ cols, rows });
   }
@@ -379,5 +383,35 @@ describe('PtyBridge shell strings and environment', () => {
       delete process.env.OMNEXX_TEST_API_KEY;
       delete process.env.OMNEXX_TEST_PLAIN;
     }
+  });
+});
+
+describe('PtyBridge stdin EOF and spawn tracking', () => {
+  it('endInput delivers EOF so cat terminates with its input', async () => {
+    const bridge = spawnPty({ command: 'cat' });
+    let out = '';
+    bridge.onData((chunk) => {
+      out += chunk;
+    });
+    bridge.write('eof-check\n');
+    bridge.endInput();
+    const r = await bridge.waitForExit(5_000);
+    expect(r.exitCode).toBe(0);
+    expect(out).toContain('eof-check');
+    await bridge.dispose();
+  });
+
+  it('onSpawn fires with the backend pid at start', async () => {
+    const spawns: { pid: number; pgid: number }[] = [];
+    const bridge = new PtyBridge({
+      command: 'true',
+      onSpawn: (info) => spawns.push(info),
+    });
+    bridge.start();
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.pid).toBeGreaterThan(0);
+    expect(spawns[0]?.pgid).toBe(spawns[0]?.pid);
+    await bridge.waitForExit(5_000);
+    await bridge.dispose();
   });
 });

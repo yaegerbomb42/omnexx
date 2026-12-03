@@ -354,6 +354,88 @@ describe('WatchdogMonitor', () => {
     watchdog.stop();
   });
 
+
+  it('clearChildProcessGroup only clears a matching registration', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(1111, 'task-1');
+    // A stale exit for a different (older) group must not clear the live one.
+    watchdog.clearChildProcessGroup(9999);
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([1111]);
+    watchdog.stop();
+  });
+
+  it('a cleared (exited) pgid is never signaled by a later stall', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(2222, 'task-1');
+    watchdog.clearChildProcessGroup(2222); // command exited normally
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([]);
+    watchdog.stop();
+  });
+
+  it('the stall latch resets even when onStall throws', async () => {
+    let calls = 0;
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: () => undefined,
+      onStall: () => {
+        calls++;
+        if (calls === 1) throw new Error('onStall exploded');
+      },
+    });
+    watchdog.noteProgress('task-1');
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('onStall exploded');
+    // Latch + progress clock were reset: a second stall can still fire.
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(calls).toBe(2);
+    watchdog.stop();
+  });
+
+  it('the killed pgid is not re-signaled on a subsequent stall', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(3333, 'task-1');
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([3333]);
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([3333]); // not killed twice: registration cleared
+    watchdog.stop();
+  });
+
   it('start/stop are safe to call repeatedly', () => {
     const watchdog = new WatchdogMonitor({
       intervalMs: 60_000,

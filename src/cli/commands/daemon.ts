@@ -28,6 +28,10 @@ import { ALL_COLLECTORS, DiscoveryOrchestrator } from '../../autonomous/discover
 import { runEvolutionGate } from '../../autonomous/evolution-gate.js';
 import { createTaskExecutor } from '../../autonomous/executor.js';
 import { createArchitectPlanner } from '../../autonomous/planner.js';
+import type { AgentTaskExecutorOptions } from '../../autonomous/executor.js';
+import { resolvePaths } from '../../core/paths.js';
+import { ContainerRuntime } from '../../sandbox/runtime/container-runtime.js';
+import { VmRuntime } from '../../sandbox/runtime/vm-runtime.js';
 import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
 import { ShippingController } from '../../autonomous/shipping.js';
 import type { AutonomousStateStore } from '../../autonomous/state-store.js';
@@ -183,6 +187,7 @@ export type ExecutorFactory = (opts: {
   onUsage?: DaemonUsageRecorder;
   budget?: DaemonBudgetEnforcer;
   turnTimeoutMs?: number;
+  sandboxRuntimeFactory?: AgentTaskExecutorOptions['sandboxRuntimeFactory'];
 }) => TaskExecutor | Promise<TaskExecutor>;
 
 export interface DaemonCollaborators {
@@ -232,6 +237,32 @@ function createEvolutionGate(repoRoot: string): EvolutionGate {
 }
 
 /**
+ * Per-task sandbox runtime from [autonomous.safety] sandbox_runtime:
+ * "host" → no runtime (the session's process-group-isolated PTY path);
+ * "vm" → colima/lima microVM; "container" → hardened docker container
+ * (network forced off unless allow_network_in_bash). A configured runtime
+ * that is unavailable fails tasks closed in the executor.
+ */
+function buildSandboxRuntimeFactory(
+  config: OmnexxConfig,
+): NonNullable<AgentTaskExecutorOptions['sandboxRuntimeFactory']> {
+  const kind = config.autonomous.safety.sandbox_runtime;
+  const allowNetwork = config.autonomous.safety.allow_network_in_bash;
+  return ({ worktree, tmpDir }) => {
+    if (kind === 'vm') return new VmRuntime();
+    if (kind === 'container') {
+      return new ContainerRuntime({
+        worktree,
+        tmpDir,
+        docker: config.docker,
+        allowNetwork,
+      });
+    }
+    return undefined;
+  };
+}
+
+/**
  * Construct every collaborator `AutonomousDaemon` accepts, from config and an
  * already-resolved provider.
  */
@@ -274,6 +305,7 @@ export async function buildDaemonCollaborators(
     ...(logger ? { logger } : {}),
     budget: enforcer,
     turnTimeoutMs,
+    sandboxRuntimeFactory: buildSandboxRuntimeFactory(config),
   });
 
   const enabledCollectors = new Set(config.autonomous.discovery.collectors_enabled);
@@ -402,6 +434,7 @@ export async function daemonStart(
   const daemon = new AutonomousDaemon({
     repoRoot: io.cwd,
     store,
+    paths: resolvePaths(io.env),
     controlPath: paths.controlPath,
     discovery: collaborators.discovery,
     triage: collaborators.triage,

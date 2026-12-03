@@ -947,6 +947,7 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
       pid: 4242,
       exitCode: null,
       write: () => undefined,
+      endInput: () => undefined,
       resize: () => undefined,
       onData: () => () => undefined,
       onExit: (cb) => {
@@ -989,6 +990,7 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
       pid: 4243,
       exitCode: null,
       write: () => undefined,
+      endInput: () => undefined,
       resize: () => undefined,
       onData: () => () => undefined,
       onExit: (cb) => {
