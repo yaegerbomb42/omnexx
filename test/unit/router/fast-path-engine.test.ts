@@ -44,9 +44,11 @@ describe('executeFastPath: file reconnaissance', () => {
 
     const result = await executeFastPath({ action: 'list_directory', root, depth: 2 });
 
-    expect(result.content).toContain('src/');
-    expect(result.content).toContain('src/a.ts');
-    expect(result.content).not.toContain('node_modules');
+    expect(result.content).toContain('src/ (1 files)');
+    expect(result.content).toContain('a.ts 1L');
+    expect(result.content).toContain('node_modules/ (1 files, 20B) collapsed');
+    expect(result.content).not.toContain('index.js');
+    expect(result.content).not.toContain('pkg/');
   });
 
   it('returns an error envelope for a path outside the root', async () => {
