@@ -140,6 +140,16 @@ export const MAX_OUTLINE_FILES = 20;
 export const MAX_DIR_FILES = 80;
 /** Top symbols per file in a directory outline. Matches the codebase map's own cap. */
 export const MAX_DIR_SYMBOLS = 8;
+/**
+ * Chars a directory outline returns, header included. The count caps alone let fat entries
+ * (long paths, long map purposes) reach ~38k chars; entries pack top-level-first under this
+ * budget and the remainder is counted in the header, recoverable by outlining a subdirectory.
+ */
+export const MAX_DIR_CHARS = 12_000;
+/** Stored-map purpose text kept per entry; the map's prose is orientation, not content. */
+const MAX_PURPOSE_CHARS = 100;
+/** Candidate paths a directory walk collects before packing; beyond this the slice truncates. */
+const MAX_DIR_CANDIDATES = 2_000;
 const MAX_FILE_BYTES = 1_000_000;
 const WALK_MAX_DEPTH = 8;
 
@@ -190,17 +200,38 @@ function underDir(file: string, dir: string): boolean {
 function formatEntry(e: SliceEntry): string {
   const symbols = e.symbols.slice(0, MAX_DIR_SYMBOLS);
   const sym = symbols.length ? `: ${symbols.join(', ')}` : '';
-  const purpose = e.purpose ? ` — ${e.purpose}` : '';
+  const purpose = e.purpose
+    ? ` — ${e.purpose.length > MAX_PURPOSE_CHARS ? `${e.purpose.slice(0, MAX_PURPOSE_CHARS)}…` : e.purpose}`
+    : '';
   return `${e.path} (${e.lines})${purpose}${sym}`;
+}
+
+/** Top-level entries first (fewest path segments), then by path: the map's shape before detail. */
+function byDepthThenPath(a: string, b: string): number {
+  const depth = a.split('/').length - b.split('/').length;
+  return depth !== 0 ? depth : a < b ? -1 : a > b ? 1 : 0;
 }
 
 function renderDirSlice(dir: string, entries: readonly SliceEntry[], truncated: boolean): string {
   const label = dir || '.';
   if (!entries.length) return `(no files under ${label})`;
-  const head = truncated
-    ? `${label} (${entries.length} files shown; outline a subdirectory for the rest)`
-    : `${label} (${entries.length} files)`;
-  return [head, ...entries.map(formatEntry)].join('\n');
+  const sorted = [...entries].sort((a, b) => byDepthThenPath(a.path, b.path));
+  // Reserve the header (label + fixed text) so the whole result stays within MAX_DIR_CHARS.
+  const budget = MAX_DIR_CHARS - (label.length + 64);
+  const shown: SliceEntry[] = [];
+  let used = 0;
+  for (const e of sorted) {
+    if (shown.length >= MAX_DIR_FILES) break;
+    const cost = formatEntry(e).length + 1;
+    if (shown.length && used + cost > budget) break;
+    shown.push(e);
+    used += cost;
+  }
+  const cut = truncated || shown.length < entries.length;
+  const head = cut
+    ? `${label} (${shown.length} files shown; outline a subdirectory for the rest)`
+    : `${label} (${shown.length} files)`;
+  return [head, ...shown.map(formatEntry)].join('\n');
 }
 
 /** The stored codebase map, or undefined when this run has not built one. Never rebuilds it. */
@@ -238,47 +269,41 @@ async function entryFromFile(abs: string, rel: string): Promise<SliceEntry | und
 
 /**
  * One directory only, when no codebase map is stored (chat, or a run before the map exists).
- * Stops after `MAX_DIR_FILES` files so a huge tree cannot fill the tool result.
+ * Collects candidate paths (bounded), orders them top-level-first, and reads only the first
+ * `MAX_DIR_FILES` — the char budget in `renderDirSlice` may show fewer still.
  */
 async function diskSlice(
   root: string,
   absDir: string,
 ): Promise<{ entries: SliceEntry[]; truncated: boolean }> {
   const found: string[] = [];
-  let truncated = false;
-  const visit = async (dir: string, depth: number): Promise<void> => {
-    if (found.length >= MAX_DIR_FILES) {
-      truncated = true;
-      return;
-    }
-    if (depth > WALK_MAX_DEPTH) {
-      truncated = true;
-      return;
-    }
+  // False when the walk stopped early (candidate cap or depth): the slice is a prefix.
+  const visit = async (dir: string, depth: number): Promise<boolean> => {
+    if (found.length >= MAX_DIR_CANDIDATES) return false;
+    if (depth > WALK_MAX_DEPTH) return false;
     const listed = await readdir(dir, { withFileTypes: true }).catch(() => []);
     listed.sort((a, b) => (a.name < b.name ? -1 : 1));
+    let complete = true;
     for (const e of listed) {
-      if (found.length >= MAX_DIR_FILES) {
-        truncated = true;
-        return;
-      }
+      if (found.length >= MAX_DIR_CANDIDATES) return false;
       if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
       const abs = join(dir, e.name);
       const rel = relative(root, abs).split(sep).join('/');
       if (rel.startsWith('..') || isSecretPath(rel)) continue;
-      if (e.isDirectory()) await visit(abs, depth + 1);
-      else if (e.isFile()) found.push(abs);
+      if (e.isDirectory()) {
+        if (!(await visit(abs, depth + 1))) complete = false;
+      } else if (e.isFile()) found.push(rel);
     }
+    return complete;
   };
-  await visit(absDir, 1);
+  const complete = await visit(absDir, 1);
+  found.sort(byDepthThenPath);
   const entries: SliceEntry[] = [];
-  for (const abs of found) {
-    const rel = relative(root, abs).split(sep).join('/');
-    const entry = await entryFromFile(abs, rel);
+  for (const rel of found.slice(0, MAX_DIR_FILES)) {
+    const entry = await entryFromFile(join(root, rel), rel);
     if (entry) entries.push(entry);
   }
-  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { entries, truncated };
+  return { entries, truncated: !complete || found.length > MAX_DIR_FILES };
 }
 
 async function outlineDirectory(
@@ -288,11 +313,8 @@ async function outlineDirectory(
 ): Promise<ToolOutput> {
   const stored = await storedEntries(ctx);
   if (stored) {
-    const entries = stored
-      .filter((e) => underDir(e.path, dirRel))
-      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const shown = entries.slice(0, MAX_DIR_FILES);
-    return ok(renderDirSlice(dirRel, shown, entries.length > shown.length));
+    const entries = stored.filter((e) => underDir(e.path, dirRel));
+    return ok(renderDirSlice(dirRel, entries, false));
   }
   const disk = await diskSlice(ctx.jail.root, abs);
   return ok(renderDirSlice(dirRel, disk.entries, disk.truncated));
