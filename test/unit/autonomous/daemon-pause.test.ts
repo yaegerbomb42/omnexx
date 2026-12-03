@@ -25,13 +25,17 @@ import { readDaemonControlAck } from '../../../src/autonomous/pause-control.js';
 import { writeDaemonControl } from '../../../src/autonomous/state.js';
 import { AutonomousStateStore, type QueuedTask } from '../../../src/autonomous/state-store.js';
 import type { ShippingController } from '../../../src/autonomous/shipping.js';
-import type { VerificationPipeline } from '../../../src/autonomous/verification-pipeline.js';
+import {
+  fingerprintWorktreeDiff,
+  VerificationPipeline,
+} from '../../../src/autonomous/verification-pipeline.js';
 import {
   DaemonBudgetGovernor,
   daemonContextPath,
   MemoryBudgetLedger,
   type FrozenContext,
 } from '../../../src/core/budgetGovernor.js';
+import { WorktreeManager } from '../../../src/autonomous/worktree-manager.js';
 import { git } from '../../../src/git/git.js';
 import { tempRepo } from '../../support/tmp.js';
 
@@ -44,11 +48,31 @@ const PLAN = {
   summary: 'change a.txt',
 };
 
-const doneTurn: TurnResult = { done: true, isReadOnly: true, mutatedFiles: [], toolCalls: [] };
+// A done turn that actually changes a.txt: the ship path quarantines an
+// empty diff, so a read-only "done" can never ship.
+const mutatingDone = async (task: QueuedTask): Promise<TurnResult> => {
+  await writeFile(join(task.worktreePath as string, 'a.txt'), 'two\n', 'utf8');
+  return { done: true, isReadOnly: false, mutatedFiles: ['a.txt'], toolCalls: [] };
+};
 
 const passVerifier = {
-  verify: () =>
-    Promise.resolve({ outcome: 'PASS', diagnostics: [], stages: [], bloatNeedsHumanReview: false }),
+  // PASS with the real diff fingerprint: the daemon's verify→ship TOCTOU
+  // check fails closed on a PASS without one.
+  collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+  verify: async (_task: unknown, worktree: string) => {
+    const diff = await new VerificationPipeline().collectDiff(worktree);
+    return {
+      outcome: 'PASS',
+      diagnostics: [],
+      stages: [],
+      bloatNeedsHumanReview: false,
+      netLoc: 0,
+      repairRound: 0,
+      failedTestIds: [],
+      verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+      verifiedFiles: diff.files,
+    };
+  },
 } as unknown as VerificationPipeline;
 
 function mergedShipper(counter: { calls: number }): ShippingController {
@@ -113,6 +137,7 @@ async function rig(
     controlPath,
     planner: parts.planner ?? { plan: () => Promise.resolve(PLAN) },
     executor: parts.executor,
+    worktrees: new WorktreeManager({ repoRoot: repo }),
     ...(parts.verifier ? { verifier: parts.verifier } : {}),
     ...(parts.shipper ? { shipper: parts.shipper } : {}),
     budget: createDaemonBudgetGate(governor, {
@@ -140,7 +165,7 @@ describe('turn-boundary operator pause', () => {
     const executor: TaskExecutor = {
       executeTurn: (_task, _plan, _turn, signal) => {
         turns++;
-        if (turns > 1) return Promise.resolve(doneTurn);
+        if (turns > 1) return mutatingDone(_task);
         entered = true;
         // Block until the pause signal aborts the turn.
         return new Promise<TurnResult>((_resolve, reject) => {
@@ -207,7 +232,7 @@ describe('turn-boundary operator pause', () => {
         });
       },
     };
-    const executor: TaskExecutor = { executeTurn: () => Promise.resolve(doneTurn) };
+    const executor: TaskExecutor = { executeTurn: (task) => mutatingDone(task) };
     const ship = { calls: 0 };
     const r = await rig({
       planner,
@@ -237,18 +262,32 @@ describe('turn-boundary operator pause', () => {
     let entered = false;
     let release: (() => void) | undefined;
     let verifyCalls = 0;
-    const pass = { outcome: 'PASS', diagnostics: [], stages: [], bloatNeedsHumanReview: false };
+    const pass = async (worktree: string) => {
+      const diff = await new VerificationPipeline().collectDiff(worktree);
+      return {
+        outcome: 'PASS',
+        diagnostics: [],
+        stages: [],
+        bloatNeedsHumanReview: false,
+        netLoc: 0,
+        repairRound: 0,
+        failedTestIds: [],
+        verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+        verifiedFiles: diff.files,
+      };
+    };
     const verifier = {
-      verify: () => {
+      collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+      verify: (_task: unknown, worktree: string) => {
         verifyCalls++;
-        if (verifyCalls > 1) return Promise.resolve(pass);
+        if (verifyCalls > 1) return pass(worktree);
         entered = true;
         return new Promise((resolve) => {
-          release = () => resolve(pass);
+          release = () => resolve(pass(worktree));
         });
       },
     } as unknown as VerificationPipeline;
-    const executor: TaskExecutor = { executeTurn: () => Promise.resolve(doneTurn) };
+    const executor: TaskExecutor = { executeTurn: (task) => mutatingDone(task) };
     const ship = { calls: 0 };
     const r = await rig({ executor, verifier, shipper: mergedShipper(ship) });
 
@@ -283,11 +322,14 @@ describe('watchdog progress', () => {
         return Promise.resolve(PLAN);
       },
     };
-    const executor: TaskExecutor = { executeTurn: () => Promise.resolve(doneTurn) };
+    const executor: TaskExecutor = { executeTurn: (task) => mutatingDone(task) };
     const ship = { calls: 0 };
     const r = await rig(
       { planner, executor, verifier: passVerifier, shipper: mergedShipper(ship) },
-      { watchdogStallMs: 300, watchdogIntervalMs: 25 },
+      // 2s stall budget: the hung planner trips it regardless, and the
+      // second task's real git work (worktree checkpoints, commit) stays
+      // comfortably inside it even under parallel test load.
+      { watchdogStallMs: 2_000, watchdogIntervalMs: 25 },
       { fileBackedStore: true },
     );
     const second = r.store.enqueueTask({

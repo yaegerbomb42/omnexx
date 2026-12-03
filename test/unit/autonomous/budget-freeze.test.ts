@@ -30,13 +30,17 @@ import {
 } from '../../../src/autonomous/budget-gate.js';
 import { AutonomousStateStore, type QueuedTask } from '../../../src/autonomous/state-store.js';
 import type { ShippingController } from '../../../src/autonomous/shipping.js';
-import type { VerificationPipeline } from '../../../src/autonomous/verification-pipeline.js';
+import {
+  fingerprintWorktreeDiff,
+  VerificationPipeline,
+} from '../../../src/autonomous/verification-pipeline.js';
 import {
   DaemonBudgetGovernor,
   daemonContextPath,
   MemoryBudgetLedger,
   type FrozenContext,
 } from '../../../src/core/budgetGovernor.js';
+import { WorktreeManager } from '../../../src/autonomous/worktree-manager.js';
 import { git } from '../../../src/git/git.js';
 import { FakeClock } from '../../support/clock.js';
 import { tempRepo } from '../../support/tmp.js';
@@ -99,6 +103,7 @@ async function rig(
     clock: new FakeClock(),
     planner,
     executor,
+    worktrees: new WorktreeManager({ repoRoot: repo }),
     budget: gate,
     budgetGovernor: governor,
     logger: silent,
@@ -239,22 +244,35 @@ describe('budget refusal → PAUSED_BUDGET freeze', () => {
 describe('ship resets unproductive spend', () => {
   it('recordShip fires on a merged ship outcome', async () => {
     const executor: TaskExecutor = {
-      executeTurn: () =>
-        Promise.resolve({
+      // Mutating done turn: the ship path quarantines an empty diff.
+      executeTurn: async (task) => {
+        await writeFile(join(task.worktreePath as string, 'a.txt'), 'two\n', 'utf8');
+        return {
           done: true,
-          isReadOnly: true,
-          mutatedFiles: [],
+          isReadOnly: false,
+          mutatedFiles: ['a.txt'],
           toolCalls: [],
-        } satisfies TurnResult),
+        } satisfies TurnResult;
+      },
     };
     const verifier = {
-      verify: () =>
-        Promise.resolve({
+      // PASS with the real diff fingerprint: the daemon's verify→ship
+      // TOCTOU check fails closed on a PASS without one.
+      collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+      verify: async (_task: unknown, worktree: string) => {
+        const diff = await new VerificationPipeline().collectDiff(worktree);
+        return {
           outcome: 'PASS',
           diagnostics: [],
           stages: [],
           bloatNeedsHumanReview: false,
-        }),
+          netLoc: 0,
+          repairRound: 0,
+          failedTestIds: [],
+          verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+          verifiedFiles: diff.files,
+        };
+      },
     } as unknown as VerificationPipeline;
     const shipper = {
       ship: () =>
@@ -284,22 +302,35 @@ describe('corrupt budget ledger', () => {
 
   it('a ship still lands when recordShip throws on a corrupt ledger', async () => {
     const executor: TaskExecutor = {
-      executeTurn: () =>
-        Promise.resolve({
+      // Mutating done turn: the ship path quarantines an empty diff.
+      executeTurn: async (task) => {
+        await writeFile(join(task.worktreePath as string, 'a.txt'), 'two\n', 'utf8');
+        return {
           done: true,
-          isReadOnly: true,
-          mutatedFiles: [],
+          isReadOnly: false,
+          mutatedFiles: ['a.txt'],
           toolCalls: [],
-        } satisfies TurnResult),
+        } satisfies TurnResult;
+      },
     };
     const verifier = {
-      verify: () =>
-        Promise.resolve({
+      // PASS with the real diff fingerprint: the daemon's verify→ship
+      // TOCTOU check fails closed on a PASS without one.
+      collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+      verify: async (_task: unknown, worktree: string) => {
+        const diff = await new VerificationPipeline().collectDiff(worktree);
+        return {
           outcome: 'PASS',
           diagnostics: [],
           stages: [],
           bloatNeedsHumanReview: false,
-        }),
+          netLoc: 0,
+          repairRound: 0,
+          failedTestIds: [],
+          verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+          verifiedFiles: diff.files,
+        };
+      },
     } as unknown as VerificationPipeline;
     const shipper = {
       ship: () =>
@@ -319,6 +350,7 @@ describe('corrupt budget ledger', () => {
       executor,
       verifier,
       shipper,
+      worktrees: new WorktreeManager({ repoRoot: r.repo }),
       budget: createDaemonBudgetGate(corruptGovernor, {
         hourTokens: 1_000_000,
         hourUsd: 3,
@@ -426,20 +458,21 @@ describe('circuit-breaker config forwarding', () => {
   it('treeCycleWindowSize bounds the tree-hash cycle window', async () => {
     // A→B→C→A: the repeat of A is 3 mutations back. With the configured
     // window of 2 it has already aged out (no trip); the default window
-    // of 6 would trip tree_cycle on turn 4.
-    const hashes = ['A', 'B', 'C', 'A'];
+    // of 6 would trip tree_cycle on turn 4. The executor writes real
+    // contents so the daemon's own tree hashing sees the cycle.
+    const contents = ['A', 'B', 'C', 'A', 'D'];
     let calls = 0;
     const executor: TaskExecutor = {
-      executeTurn: () => {
+      executeTurn: async (task) => {
         calls++;
-        const treeHash = hashes[calls - 1];
-        return Promise.resolve({
-          done: treeHash === undefined,
+        const content = contents[calls - 1] as string;
+        await writeFile(join(task.worktreePath as string, 'a.txt'), `${content}\n`, 'utf8');
+        return {
+          done: calls === contents.length,
           isReadOnly: false,
           mutatedFiles: ['a.txt'],
           toolCalls: [],
-          ...(treeHash !== undefined ? { treeHash } : {}),
-        } satisfies TurnResult);
+        } satisfies TurnResult;
       },
     };
     const r = await rig(executor, { treeCycleWindowSize: 2, maxTurnsPerTask: 25 });
