@@ -230,12 +230,17 @@ describe('post-edit diagnostics', () => {
     await writeFile(abs, "export const n: number = 'x';\n");
     const cold = await afterEdit(ctx, abs, before, { diagTimeoutMs: 60_000 });
     expect(cold).toMatch(/⚠ line 1: TS2322 Type 'string' is not assignable to type 'number'/);
-    // Warm: the default 1.5s budget is enough now, through the real edit tool.
+    // Warm: the default 1.5s budget is enough now, through the real edit tool. The edit fixes
+    // line 1 but introduces a new error on line 2, so the pre-write guard rejects it before
+    // disk: the diagnostic is reported in the result and the file keeps its previous content.
     const r = await strReplaceTool.run(
       { path: 'src/a.ts', old_str: "'x'", new_str: '2;\nexport const s: string = 3' },
       ctx,
     );
-    expect(r.content).toMatch(/^edited src\/a\.ts \(1 replacement\)\n⚠ line 2: TS2322/);
+    expect(r.isError).toBe(true);
+    expect(r.content).toMatch(/rejected before writing/);
+    expect(r.content).toMatch(/line 2: TS2322/);
+    expect(await readFile(abs, 'utf8')).toBe("export const n: number = 'x';\n");
   }, 90_000);
 
   it('reports a new Python syntax error when python3 exists', async () => {

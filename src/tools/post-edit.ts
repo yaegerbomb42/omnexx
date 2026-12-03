@@ -472,6 +472,96 @@ export async function diagnoseInMemory(
 }
 
 /**
+ * Module-resolution diagnostics: legitimate mid-refactor states (the referenced module lands in a
+ * later edit), so they warn after the write via preflight instead of blocking it.
+ */
+const NON_BLOCKING_DIAG_CODES: ReadonlySet<string> = new Set(['TS2307', 'TS7016', 'TS2792']);
+
+/** Fix directions for the diagnostics an edit most often introduces; anything else gets the generic line. */
+const DIAG_FIX_HINTS: Readonly<Record<string, string>> = {
+  TS2304: 'the name is not defined here — check spelling, or add the missing import/declaration',
+  TS2552: 'the name is not defined here — check spelling, or add the missing import/declaration',
+  TS2322: 'the assigned value does not match the declared type — align one side',
+  TS2345: 'an argument does not match the parameter type — check the call against the signature',
+  TS2554: 'wrong number of arguments — check the callee signature',
+  TS2339: 'the property does not exist on that type — check the name or the type shape',
+  TS7006: 'implicit any — annotate the parameter type',
+  TS18048: 'possibly undefined — guard or narrow before use',
+  TS2532: 'possibly undefined — guard or narrow before use',
+  TS2367: 'the comparison can never hold — check the operand types',
+  TS2353: 'object literal has an unknown property — remove it or extend the type',
+  TS2741: 'a required property is missing — add it',
+  TS2739: 'required properties are missing — add them',
+  TS1005: 'syntax shape is off at this point — check brackets/commas around it',
+};
+
+const MAX_GUARD_DIAGS = 5;
+
+export interface PreWriteGuard {
+  /** Net-new diagnostics in the edited file itself: the patch must not reach disk. */
+  blocking: Diag[];
+  /** Net-new diagnostics that do not block (reverse importers, module resolution); preflight surfaces them after the write, as before. */
+  warnings: Diag[];
+}
+
+/**
+ * Pre-write diagnostic guard: compare the candidate text against the current file in memory and
+ * split net-new diagnostics into blocking (in the edited file) and warnings. Reverse-importer
+ * breakage never blocks — renaming an export is a legitimate first step whose call sites are
+ * fixed by later edits. Fails open (nothing blocking) whenever the checker cannot run or times
+ * out, preserving the previous write-then-warn behavior.
+ */
+export async function guardPreWriteDiagnostics(
+  ctx: ToolContext,
+  abs: string,
+  before: string,
+  after: string,
+  timeoutMs = DIAG_TIMEOUT_MS,
+): Promise<PreWriteGuard> {
+  const diags = await diagnoseInMemory(ctx, abs, before, after, timeoutMs);
+  const blocking = diags.filter(
+    (d) => d.file === undefined && !NON_BLOCKING_DIAG_CODES.has(d.code),
+  );
+  const warnings = diags.filter((d) => !blocking.includes(d));
+  return { blocking, warnings };
+}
+
+/** One blocking diagnostic as `line L: TSxxxx message — fix direction`. */
+function guardDiagRow(d: Diag): string {
+  const hint = DIAG_FIX_HINTS[d.code] ?? 'adjust the edit at this line';
+  const row = `line ${String(d.line)}: ${d.code} ${d.message} — ${hint}`;
+  return row.length > MAX_DIAG_CHARS ? `${row.slice(0, MAX_DIAG_CHARS - 1)}…` : row;
+}
+
+/** Blocking diagnostics with fix directions, capped (no snippet: tournaments aggregate several). */
+export function renderBlockingDiags(blocking: readonly Diag[]): string {
+  const rows = blocking.slice(0, MAX_GUARD_DIAGS).map(guardDiagRow);
+  const more =
+    blocking.length > MAX_GUARD_DIAGS
+      ? `\n(+${String(blocking.length - MAX_GUARD_DIAGS)} more)`
+      : '';
+  return `${rows.join('\n')}${more}`;
+}
+
+/**
+ * The rejection a tool returns instead of writing: what broke, where, and how to fix it, with the
+ * offending lines shown — the model can repair the edit in the same turn, no re-read or verify
+ * round-trip needed.
+ */
+export function renderGuardRejection(
+  path: string,
+  blocking: readonly Diag[],
+  after: string,
+): string {
+  const first = blocking[0];
+  const snippet = first ? renderAnchoredSnippet(after, first.line, 7) : '';
+  return (
+    `edit rejected before writing: it introduces ${String(blocking.length)} new type error${blocking.length > 1 ? 's' : ''} in ${path}. ` +
+    `The file on disk is unchanged. Fix the edit and re-issue it:\n${renderBlockingDiags(blocking)}\n\n${snippet}`
+  );
+}
+
+/**
  * After a successful write: format the file with the project's formatter (if configured and
  * fast) and check it. Returns text to append to the edit result: "" when there is nothing to say.
  * Never throws; a missing formatter or checker just means no note.
