@@ -157,7 +157,16 @@ function validateLedgerEntry(raw: unknown): LedgerEntry | null {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
   if (typeof taskId !== 'string') return null;
   if (typeof shipped !== 'boolean') return null;
-  return { at, usd, tokens, taskId, shipped };
+  const circuitReset = e['circuitReset'];
+  if (circuitReset !== undefined && typeof circuitReset !== 'boolean') return null;
+  return {
+    at,
+    usd,
+    tokens,
+    taskId,
+    shipped,
+    ...(circuitReset !== undefined ? { circuitReset } : {}),
+  };
 }
 
 /** In-memory ledger (tests, or a daemon that persists elsewhere). */
@@ -435,7 +444,14 @@ export class DaemonBudgetGovernor {
    * circuit open boots with it still open, instead of resuming spend.
    */
   isCircuitOpen(): boolean {
-    const spend = this.unproductiveSpend();
+    let spend: number;
+    try {
+      spend = this.unproductiveSpend();
+    } catch (err) {
+      // A corrupt ledger is an open circuit: refuse spend until inspected.
+      if (err instanceof BudgetLedgerCorruptError) return true;
+      throw err;
+    }
     return spend > 0 && spend >= this.caps.unproductiveUsd;
   }
 
@@ -484,7 +500,6 @@ export class DaemonBudgetGovernor {
       return this.reserveChecked(taskId, estimate);
     } catch (err) {
       if (err instanceof BudgetLedgerCorruptError) {
-        this.circuitOpen = true;
         this.emit({
           type: 'CIRCUIT_BREAKER_TRIP',
           taskId,
@@ -505,6 +520,9 @@ export class DaemonBudgetGovernor {
     taskId: string,
     estimate: { tokens: number; usd: number },
   ): UsageDecision {
+    // Surface ledger corruption to reserve()'s fail-closed handler before
+    // isCircuitOpen() folds it into a plain open-circuit refusal.
+    this.ledger.entries();
     const now = this.now();
     if (this.isCircuitOpen()) {
       return {

@@ -1148,6 +1148,13 @@ export class AutonomousDaemon {
     if (!done) {
       // Daemon stopping: don't quarantine, just hand back to the shutdown path.
       if (this.abortController.signal.aborted) return false;
+      // The breaker tripped outside evaluateTurn (the wall-clock lease timer
+      // can fire before/between turns): quarantine with the real trip
+      // reason, not a generic turn-ceiling misclassification.
+      if (breaker.trip) {
+        await this.quarantineTask(task, breaker.trip.reason, breaker.trip);
+        return false;
+      }
       // Loop exhausted without done and without a trip (e.g. executor stopped
       // returning): treat as a turn-ceiling trip.
       await this.quarantineTask(task, 'turn_ceiling');

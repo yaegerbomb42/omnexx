@@ -382,7 +382,7 @@ describe('circuit-breaker config forwarding', () => {
     r.store.close();
   });
 
-  it('maxWallClockPerTaskSec bounds the task lease', async () => {
+  it('maxIdenticalToolErrors trips on the configured identical-error streak', async () => {
     let calls = 0;
     const executor: TaskExecutor = {
       executeTurn: () => {
@@ -392,7 +392,58 @@ describe('circuit-breaker config forwarding', () => {
           isReadOnly: false,
           mutatedFiles: [],
           toolCalls: [],
+          error: { message: 'boom', toolName: 'bash', inputSummary: 'make' },
         } satisfies TurnResult);
+      },
+    };
+    const r = await rig(executor, { maxIdenticalToolErrors: 2, maxTurnsPerTask: 25 });
+    await r.daemon.runCycle();
+    expect(calls).toBe(2);
+    expect(r.store.getTombstone('fp-budget')?.failureReason).toMatch(/identical_tool_errors/);
+    r.store.close();
+  });
+
+  it('treeCycleWindowSize bounds the tree-hash cycle window', async () => {
+    // A→B→C→A: the repeat of A is 3 mutations back. With the configured
+    // window of 2 it has already aged out (no trip); the default window
+    // of 6 would trip tree_cycle on turn 4.
+    const hashes = ['A', 'B', 'C', 'A'];
+    let calls = 0;
+    const executor: TaskExecutor = {
+      executeTurn: () => {
+        calls++;
+        const treeHash = hashes[calls - 1];
+        return Promise.resolve({
+          done: treeHash === undefined,
+          isReadOnly: false,
+          mutatedFiles: ['a.txt'],
+          toolCalls: [],
+          ...(treeHash !== undefined ? { treeHash } : {}),
+        } satisfies TurnResult);
+      },
+    };
+    const r = await rig(executor, { treeCycleWindowSize: 2, maxTurnsPerTask: 25 });
+    await r.daemon.runCycle();
+    expect(calls).toBe(5);
+    expect(r.store.getTombstone('fp-budget')?.failureReason ?? '').not.toMatch(/tree_cycle/);
+    r.store.close();
+  });
+
+  it('maxWallClockPerTaskSec bounds the task lease', async () => {
+    let calls = 0;
+    const executor: TaskExecutor = {
+      executeTurn: async () => {
+        calls++;
+        // Real elapsed time: the wall-clock lease compares against
+        // Date.now, so an instant turn can land inside the same
+        // millisecond as beginTask and legitimately not trip yet.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return {
+          done: false,
+          isReadOnly: false,
+          mutatedFiles: [],
+          toolCalls: [],
+        } satisfies TurnResult;
       },
     };
     const r = await rig(executor, { maxWallClockPerTaskSec: 0, maxTurnsPerTask: 25 });

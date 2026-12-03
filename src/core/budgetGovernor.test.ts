@@ -326,6 +326,27 @@ describe('DaemonBudgetGovernor reserve/settle', () => {
     expect(restartedAgain.isCircuitOpen()).toBe(false);
   });
 
+  it('circuit-reset marker survives a JSON ledger round-trip', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omnexx-ledger-'));
+    const path = join(dir, 'budget_ledger.json');
+    const first = new DaemonBudgetGovernor({
+      ledger: new JsonFileBudgetLedger(path),
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    first.settle('task-1', { tokens: 10, usd: 2 });
+    first.resetCircuitBreaker();
+    // A fresh governor over the same file (daemon restart) must still see
+    // the reset: the marker has to survive validateLedgerEntry on read.
+    const restarted = new DaemonBudgetGovernor({
+      ledger: new JsonFileBudgetLedger(path),
+      priceCard: {},
+      caps: { unproductiveUsd: 1 },
+    });
+    expect(restarted.unproductiveSpend()).toBe(0);
+    expect(restarted.isCircuitOpen()).toBe(false);
+  });
+
   it('recordUsage still reserves and settles in one step', () => {
     const ledger = new MemoryBudgetLedger();
     const governor = new DaemonBudgetGovernor({
