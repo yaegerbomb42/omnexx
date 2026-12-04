@@ -491,17 +491,17 @@ export class WatchdogMonitor {
   async tick(nowMs: number, realNowMs: number = performance.now()): Promise<boolean> {
     const elapsedMs =
       this.lastTickRealMs === undefined ? 0 : Math.max(0, realNowMs - this.lastTickRealMs);
-    // Credit loop-blocked time. A tick arriving at least two intervals
-    // late means a whole tick was missed: the loop could not run timers
-    // for a full interval (CPU starvation under load starves heartbeats
-    // alongside ticks; crediting only the excess then accumulates one
-    // interval of silence per late tick and false-stalls a healthy task
-    // — observed on CI). A missed tick credits the full gap. Ticks that
-    // are merely late (under two intervals) credit only the excess, so
-    // responsive time still accrues and a hung turn stalls on schedule:
-    // a yield would have let the tick fire on time.
-    const blockedMs =
-      elapsedMs >= 2 * this.intervalMs ? elapsedMs : Math.max(0, elapsedMs - this.intervalMs);
+    // Credit loop-blocked time. Silence accrues only across on-time
+    // ticks: an on-time tick proves the loop was responsive for that
+    // interval, so a hung turn (loop responsive, awaiting a provider)
+    // stalls on schedule. Any late tick proves timers were starved for
+    // part of the gap — under CPU load, ticks and heartbeats slip
+    // together in sub-stallMs gaps, and crediting only the excess
+    // accumulated silence into a false stall during VERIFY on CI. A late
+    // tick therefore credits its full gap; which sub-periods were
+    // responsive is unknowable, and a yield would have let the tick (and
+    // the heartbeat) fire on time.
+    const blockedMs = elapsedMs > this.intervalMs ? elapsedMs : 0;
     if (blockedMs > 0) {
       this.lastProgressMs = Math.min(nowMs, this.lastProgressMs + blockedMs);
     }

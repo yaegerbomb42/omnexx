@@ -550,21 +550,25 @@ describe('WatchdogMonitor', () => {
       watchdog.stop();
     });
 
-    it('merely-late ticks still accrue responsive time and stall', async () => {
+    it('late ticks credit their full gap (starvation is not silence)', async () => {
       const stalls: { stalledForMs: number }[] = [];
       const watchdog = makeWatchdog(stalls);
       const real = { now: 0 };
       watchdog.noteProgress('task-1');
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
-      // Each tick arrives 50ms late (150ms wall per 100ms interval, under
-      // the two-interval missed-tick threshold): the 50ms excess credits,
-      // 100ms of responsive silence accrues per tick, so the 3rd stalls
-      // (100 prime + 3×100 = 400). A yield would have let ticks fire on
-      // time; merely-late ticks prove the loop was responsive.
-      for (let i = 0; i < 2; i++) {
+      // Each tick arrives 50ms late (150ms wall per 100ms interval): the
+      // loop was starved for part of every gap, so no silence accrues —
+      // only on-time ticks prove responsiveness. (Excess-only crediting
+      // false-stalled a healthy task during VERIFY under CI load.)
+      for (let i = 0; i < 6; i++) {
         expect(await tickAfter(watchdog, real, 150)).toBe(false);
       }
-      expect(await tickAfter(watchdog, real, 150)).toBe(true);
+      expect(stalls).toEqual([]);
+      // On-time ticks resume accruing: 100 remained from the prime, so
+      // three more on-time ticks complete the 400ms budget.
+      expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
       watchdog.stop();
     });
 

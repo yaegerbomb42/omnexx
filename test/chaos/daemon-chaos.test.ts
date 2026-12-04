@@ -479,13 +479,7 @@ it('a checkpoint that blocks the event loop does not false-stall a healthy task'
   await daemon.runCycle();
   await stopDaemon(rig, daemon);
 
-  // TEMP CI DIAG (remove after diagnosis): surface why the task did not finish.
-  const diag = JSON.stringify({
-    tombstone: rig.store.getTombstone('good-task'),
-    status: rig.store.getTask('good-task')?.status,
-    task: rig.store.getTask('good-task'),
-  });
-  expect(rig.store.getDoneEntry('good-task'), `CI-DIAG ${diag}`).not.toBeNull();
+  expect(rig.store.getDoneEntry('good-task')).not.toBeNull();
   expect(rig.store.getTombstone('good-task')).toBeNull();
   expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
 });
