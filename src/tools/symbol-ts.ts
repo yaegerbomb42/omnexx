@@ -1,5 +1,5 @@
 import type { SymbolQuery, SymbolResult } from './symbol-types.js';
-import { MAX_CALL_SITES, MAX_REFS, MAX_TYPES, REF_CHARS } from './symbol-types.js';
+import { MAX_CALL_SITES, MAX_REFS, MAX_TYPES, MAX_UNRESOLVED, REF_CHARS } from './symbol-types.js';
 import { askTsWorker, LS_PRELUDE } from './ts-worker.js';
 
 /**
@@ -11,6 +11,7 @@ import { askTsWorker, LS_PRELUDE } from './ts-worker.js';
 const WORKER_SOURCE = `${LS_PRELUDE}
 const MAX_REFS = ${String(MAX_REFS)};
 const MAX_CALL_SITES = ${String(MAX_CALL_SITES)};
+const MAX_UNRESOLVED = ${String(MAX_UNRESOLVED)};
 const MAX_TYPES = ${String(MAX_TYPES)};
 const REF_CHARS = ${String(REF_CHARS)};
 // Callee bodies travel capped; the renderer cuts further and notes the true end line.
@@ -122,9 +123,6 @@ function enclosing(n) {
 }
 function callers(sf, decl) {
   const out = new Map();
-  const sites = [];
-  const defStart = decl.getStart(sf);
-  const defEnd = decl.getEnd();
   for (const group of ls.findReferences(sf.fileName, nameOf(decl).getStart(sf)) || []) {
     for (const r of group.references) {
       if (r.isDefinition || !local(r.fileName)) continue;
@@ -134,35 +132,97 @@ function callers(sf, decl) {
       const enc = enclosing(n);
       const hit = ref(rsf, enc ? enc.getStart(rsf) : r.textSpan.start);
       out.set(hit.file + ':' + hit.line, hit);
-      // A call site: the reference itself, outside the definition (no recursion noise).
-      if (rsf === sf && r.textSpan.start >= defStart && r.textSpan.start < defEnd) continue;
-      const l = lineOf(rsf, r.textSpan.start);
-      const lines = rsf.text.split('\\n');
-      const from = Math.max(0, l - SITE_CONTEXT);
-      const to = Math.min(lines.length - 1, l + SITE_CONTEXT);
-      sites.push({ line: l + 1, context: { file: rel(rsf.fileName), start: from + 1, end: to + 1, lines: lines.slice(from, to + 1) } });
     }
   }
-  sites.sort((a, b) => (a.context.file < b.context.file ? -1 : a.context.file > b.context.file ? 1 : a.line - b.line));
-  return { refs: [...out.values()], sites: sites.slice(0, MAX_CALL_SITES), siteTotal: sites.length };
+  return [...out.values()];
 }
 function callees(sf, decl, fn) {
-  const out = new Map();
+  const refs = new Map();
+  const bodies = new Map();
+  const unresolved = new Map();
+  const noteUnresolved = (name, reason, pos) => {
+    const key = name + ':' + reason;
+    if (!unresolved.has(key)) {
+      unresolved.set(key, { name, reason, file: rel(sf.fileName), line: lineOf(sf, pos) + 1, site: false });
+    }
+  };
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
       const e = n.expression;
-      const target = ts.isPropertyAccessExpression(e) ? e.name : e;
-      for (const d of defsAt(sf.fileName, target.getStart(sf))) {
+      const isProp = ts.isPropertyAccessExpression(e);
+      const target = isProp ? e.name : e;
+      const name = target.getText(sf);
+      const defs = defsAt(sf.fileName, target.getStart(sf));
+      let resolved = false;
+      let sawLocal = false;
+      for (const d of defs) {
         const hit = defBlock(d);
-        if (!hit || hit.dd === decl) continue;
+        if (!hit) continue;
+        if (hit.dd === decl) {
+          if (d.kind === 'parameter' || d.kind === 'local var' || d.kind === 'local function') sawLocal = true;
+          continue;
+        }
+        resolved = true;
         const r = ref(hit.dsf, hit.dd.getStart(hit.dsf));
-        out.set(r.file + ':' + r.line, { ref: r, block: cappedBlock(hit.dsf, hit.dd) });
+        const key = r.file + ':' + r.line;
+        if (!refs.has(key)) {
+          refs.set(key, r);
+          bodies.set(key, block(hit.dsf, hit.dd));
+        }
+      }
+      if (!resolved) {
+        if (sawLocal) {
+          const namesake = find(name, undefined).some((it) => {
+            const isf = program().getSourceFile(it.fileName);
+            const idecl = isf && declAt(isf, it.textSpan.start);
+            return idecl && idecl !== decl;
+          });
+          if (namesake) noteUnresolved(name, 'bound to a local; target unknown', target.getStart(sf));
+        } else if (!isProp) {
+          noteUnresolved(name, 'no definition in repo', target.getStart(sf));
+        } else if (find(name, undefined).length) {
+          noteUnresolved(name, 'method call; receiver type unknown', target.getStart(sf));
+        }
       }
     }
     ts.forEachChild(n, visit);
   };
   ts.forEachChild(fn.body || fn, visit);
-  return [...out.values()];
+  return { refs: [...refs.values()], bodies: [...bodies.values()], unresolved: [...unresolved.values()] };
+}
+function isDirectCall(n) {
+  let node = n;
+  if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) node = node.parent;
+  const p = node.parent;
+  if (!p) return false;
+  if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === node) return true;
+  if (ts.isTaggedTemplateExpression(p) && p.tag === node) return true;
+  return false;
+}
+function callSites(sf, decl) {
+  const out = [];
+  const defStart = decl.getStart(sf);
+  const defEnd = decl.getEnd();
+  for (const group of ls.findReferences(sf.fileName, nameOf(decl).getStart(sf)) || []) {
+    for (const r of group.references) {
+      if (r.isDefinition || !local(r.fileName)) continue;
+      // No recursion noise: references inside the definition itself are not call sites.
+      if (r.fileName === sf.fileName && r.textSpan.start >= defStart && r.textSpan.start < defEnd) continue;
+      const rsf = program().getSourceFile(r.fileName);
+      const n = rsf && nodeAt(rsf, r.textSpan.start);
+      if (!n || isImportish(n) || !isDirectCall(n)) continue;
+      const line = lineOf(rsf, r.textSpan.start) + 1;
+      const all = rsf.text.split('\\n');
+      const from = Math.max(1, line - 2);
+      const to = Math.min(all.length, line + 2);
+      out.push({
+        line,
+        context: { file: rel(r.fileName), start: from, end: to, lines: all.slice(from - 1, to) },
+      });
+    }
+  }
+  out.sort((a, b) => (a.context.file < b.context.file ? -1 : a.context.file > b.context.file ? 1 : a.line - b.line));
+  return { sites: out.slice(0, MAX_CALL_SITES), total: out.length };
 }
 function readSymbol(symbol, path, depth) {
   const decls = [];
@@ -177,15 +237,17 @@ function readSymbol(symbol, path, depth) {
   }
   const { sf, decl } = decls[0];
   const fn = fnOf(decl);
-  const up = depth ? callers(sf, decl) : { refs: [], sites: [], siteTotal: 0 };
-  const down = depth ? callees(sf, decl, fn) : [];
+  const up = depth ? callers(sf, decl) : [];
+  const down = depth ? callees(sf, decl, fn) : { refs: [], bodies: [], unresolved: [] };
+  const sites = depth === 2 ? callSites(sf, decl) : { sites: [], total: 0 };
   return {
     kind: 'found', engine: 'typescript', def: block(sf, decl), types: types(sf, decl, fn),
-    callers: up.refs.slice(0, MAX_REFS), callees: down.slice(0, MAX_REFS).map((h) => h.ref),
-    callerTotal: up.refs.length, calleeTotal: down.length,
-    calleeBodies: depth === 2 ? down.slice(0, MAX_REFS).map((h) => h.block) : [],
-    callSites: depth === 2 ? up.sites : [],
-    callSiteTotal: depth === 2 ? up.siteTotal : 0,
+    callers: up.slice(0, MAX_REFS), callees: down.refs.slice(0, MAX_REFS),
+    callerTotal: up.length, calleeTotal: down.refs.length,
+    calleeBodies: depth === 2 ? down.bodies.slice(0, MAX_REFS) : [],
+    callSites: sites.sites, callSiteTotal: sites.total,
+    unresolved: depth === 2 ? down.unresolved.slice(0, MAX_UNRESOLVED) : [],
+    unresolvedTotal: depth === 2 ? down.unresolved.length : 0,
   };
 }
 parentPort.on('message', ({ id, symbol, path, depth }) => {

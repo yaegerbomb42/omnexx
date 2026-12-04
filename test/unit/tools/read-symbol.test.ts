@@ -230,6 +230,8 @@ describe('read_symbol output cap', () => {
         calleeBodies: [],
         callSites: [],
         callSiteTotal: 0,
+        unresolved: [],
+        unresolvedTotal: 0,
       },
       1,
     );
@@ -389,6 +391,8 @@ describe('read_symbol packed slice (depth 2)', () => {
         context: block(`src/s${String(i)}.ts`, 3, `SITE${String(i)}`, 5),
       })),
       callSiteTotal: 13,
+      unresolved: [],
+      unresolvedTotal: 0,
     };
     const out = renderSlice(found);
     expect(out.length).toBeLessThanOrEqual(MAX_CHARS);
@@ -471,6 +475,8 @@ describe('read_symbol batch (symbols)', () => {
         calleeBodies: [],
         callSites: [],
         callSiteTotal: 0,
+        unresolved: [],
+        unresolvedTotal: 0,
       };
       return { q: { symbol: name, depth: 0 as const }, r };
     });
