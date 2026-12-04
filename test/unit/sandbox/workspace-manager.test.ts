@@ -103,3 +103,103 @@ describe('Step 8.4: shadow workspace provisioner', () => {
     await expect(shadow.cleanup()).resolves.toBeUndefined();
   });
 });
+
+describe('container hardening (daemon-v2)', () => {
+  it('emits cap-drop, no-new-privileges, pids-limit, read-only rootfs + tmpfs', () => {
+    const args = buildContainerRunArgs(baseConfig(), 'node:22');
+    const joined = args.join(' ');
+    expect(joined).toContain('--cap-drop=ALL');
+    expect(joined).toContain('--security-opt=no-new-privileges');
+    expect(joined).toContain('--pids-limit=512');
+    expect(args).toContain('--read-only');
+    expect(joined).toContain('--tmpfs /tmp:rw,noexec,nosuid,size=256m');
+  });
+
+  it('airgaps by default when airgap is omitted', () => {
+    const cfg = baseConfig();
+    delete (cfg as { airgap?: boolean }).airgap;
+    expect(buildContainerRunArgs(cfg, 'node:22').join(' ')).toContain('--network=none');
+  });
+
+  it('adds --user when configured and honors pidsLimit', () => {
+    const args = buildContainerRunArgs(baseConfig({ user: '1000:1000', pidsLimit: 64 }), 'node:22');
+    expect(args.join(' ')).toContain('--user 1000:1000');
+    expect(args.join(' ')).toContain('--pids-limit=64');
+  });
+
+  it('readOnlyRootfs:false drops --read-only and the tmpfs', () => {
+    const args = buildContainerRunArgs(baseConfig({ readOnlyRootfs: false }), 'node:22');
+    expect(args).not.toContain('--read-only');
+    expect(args.join(' ')).not.toContain('--tmpfs');
+  });
+
+  it('rejects relative or separator-bearing mount paths', () => {
+    expect(() =>
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: 'relative/path', target: '/w' }] }),
+        'node:22',
+      ),
+    ).toThrow(/absolute/);
+    expect(() =>
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a:b', target: '/w' }] }),
+        'node:22',
+      ),
+    ).toThrow(/must not contain/);
+    expect(() =>
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a', target: '/w,x' }] }),
+        'node:22',
+      ),
+    ).toThrow(/must not contain/);
+    expect(() =>
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a', target: 'relative' }] }),
+        'node:22',
+      ),
+    ).toThrow(/absolute/);
+  });
+});
+
+describe('shadow workspace exclusions + failure cleanup (daemon-v2)', () => {
+  it('excludes node_modules, .git, and secret files from the shadow copy', async () => {
+    const source = await tempDir();
+    await mkdir(join(source, 'src'), { recursive: true });
+    await mkdir(join(source, 'node_modules', 'pkg'), { recursive: true });
+    await mkdir(join(source, '.git'), { recursive: true });
+    await writeFile(join(source, 'src', 'a.ts'), 'export const a = 1;\n');
+    await writeFile(join(source, 'node_modules', 'pkg', 'index.js'), 'x');
+    await writeFile(join(source, '.git', 'config'), '[core]\n');
+    await writeFile(join(source, '.env'), 'SECRET=1\n');
+    await writeFile(join(source, '.env.local'), 'SECRET=2\n');
+
+    const shadow = await provisionShadowWorkspace(source);
+    try {
+      expect(existsSync(join(shadow.path, 'src', 'a.ts'))).toBe(true);
+      expect(existsSync(join(shadow.path, 'node_modules'))).toBe(false);
+      expect(existsSync(join(shadow.path, '.git'))).toBe(false);
+      expect(existsSync(join(shadow.path, '.env'))).toBe(false);
+      expect(existsSync(join(shadow.path, '.env.local'))).toBe(false);
+    } finally {
+      await shadow.cleanup();
+    }
+  });
+
+  it('removes the temp dir when the copy fails', async () => {
+    if (process.getuid?.() === 0) return; // root ignores mode bits
+    const { readdir, chmod } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const source = await tempDir();
+    await mkdir(join(source, 'locked'), { recursive: true });
+    await writeFile(join(source, 'locked', 'secret.txt'), 'x');
+    await chmod(join(source, 'locked'), 0o000);
+    const before = (await readdir(tmpdir())).filter((d) => d.startsWith('omnexx-shadow-'));
+    try {
+      await expect(provisionShadowWorkspace(source)).rejects.toThrow();
+      const after = (await readdir(tmpdir())).filter((d) => d.startsWith('omnexx-shadow-'));
+      expect(after).toEqual(before);
+    } finally {
+      await chmod(join(source, 'locked'), 0o755).catch(() => undefined);
+    }
+  });
+});

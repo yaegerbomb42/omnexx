@@ -62,7 +62,7 @@ import {
   type DaemonBudgetEnforcer,
   type DaemonUsageRecorder,
 } from './budget-gate.js';
-import { DEFAULT_TURN_TIMEOUT_MS, turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
+import { turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
 import { shouldFailover } from '../providers/router.js';
 import {
   type CompletionResponse,
@@ -185,8 +185,8 @@ export interface AgentTaskExecutorOptions {
    * call's signal aborts after this long — the request is actually
    * cancelled, its estimated cost settled, and the turn fails with a
    * {@link TurnTimeoutError} (no failover on a hung route). Defaults to
-   * unset (no timeout); `createTaskExecutor` defaults it to
-   * {@link DEFAULT_TURN_TIMEOUT_MS}.
+   * unset (no timeout); `createTaskExecutor` defaults it from
+   * `[autonomous.circuit_breakers] turn_timeout_sec`.
    */
   turnTimeoutMs?: number;
   /**
@@ -233,6 +233,8 @@ interface TaskAgentContext {
   sandbox: SandboxSession;
   /** Per-task scratch dir (policy scratch + container tmp mount); removed on dispose. */
   tmpDir: string;
+  /** Last child pgid spawned this turn (TurnResult record; live tracking is via hooks). */
+  lastChildPgid?: number | undefined;
 }
 
 const summarizeInput = (input: unknown): string => {
@@ -667,13 +669,16 @@ export class AgentTaskExecutor implements TaskExecutor {
     // Live child tracking: bash reports each spawn/exit as it happens, so the
     // daemon's watchdog holds the CURRENT child's pgid (never a stale one
     // from a finished turn) and can group-kill a hung command mid-flight.
+    ctx.lastChildPgid = undefined;
+    // Mirror the pgid in a local: the spawn callback mutates it from a
+    // closure, which TS control-flow cannot track on the ctx property.
     let lastChildPgid: number | undefined;
     ctx.toolCtx.onChildSpawn = (info) => {
       lastChildPgid = info.pgid;
+      ctx.lastChildPgid = info.pgid;
       hooks?.onChildSpawn?.(info);
     };
-    if (hooks?.onChildExit) ctx.toolCtx.onChildExit = hooks.onChildExit;
-    else delete ctx.toolCtx.onChildExit;
+    ctx.toolCtx.onChildExit = hooks?.onChildExit;
 
     const before = await porcelainStatus(worktree);
     const finish = async (partial: Omit<TurnResult, 'mutatedFiles'>): Promise<TurnResult> => {
@@ -830,7 +835,7 @@ export class AgentTaskExecutor implements TaskExecutor {
     // a real RunStore under $OMNEXX_HOME/runs, like every other run — never
     // inside the worktree, or the tools' own log files would show up as
     // task mutations.
-    const store = new RunStore(resolvePaths(), `daemon-${task.taskId}`);
+    const store = new RunStore(resolvePaths(), `r_daemon-${task.taskId}`);
     await store.init();
     const redactor = Redactor.fromEnv(process.env);
     const events = new EventLog(store.eventsPath, store.runId, redactor, this.clock);
@@ -1282,11 +1287,10 @@ export function createTaskExecutor(opts: {
   return new AgentTaskExecutor({
     ...opts,
     models: resolveChain(opts.config.models.worker, opts.config),
-    // Default the per-call timeout so a hung provider call is always
-    // bounded in production wiring; an explicit 0 disables it. The wiring
-    // layer passes `[autonomous.circuit_breakers] turn_timeout_sec * 1000`
-    // once that config field lands.
-    turnTimeoutMs: opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+    // Default the per-call timeout from config so a hung provider call is
+    // always bounded in production wiring; an explicit 0 disables it.
+    turnTimeoutMs:
+      opts.turnTimeoutMs ?? opts.config.autonomous.circuit_breakers.turn_timeout_sec * 1000,
   });
 }
 
@@ -1327,10 +1331,10 @@ export function createTaskExecutor(opts: {
 //   one turn of it.
 //
 // Known gaps (not hidden):
-// - Bash sessions are process-global (`main` / `test` in src/tools/bash.ts),
-//   so two daemon tasks in one process share a shell session's cwd/env.
-//   Same property as the normal run path; isolating it needs a change to
-//   the bash tool, not this driver.
+// - Daemon bash runs through the per-task SandboxSession as one-shot
+//   commands: shell state (cwd, exports) does not persist across bash calls
+//   the way the interactive named sessions preserve it. Each call starts at
+//   the worktree root; the model is told to run self-contained commands.
 // - The bash redirect/`tee` target check is best-effort parsing; a command
 //   that writes a file through an exotic construct (e.g. `python -c` with an
 //   open() call) is caught only by the command policy / jail, not by plan

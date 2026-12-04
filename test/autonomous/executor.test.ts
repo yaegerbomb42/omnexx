@@ -24,12 +24,26 @@ import {
 import type { QueuedTask } from '../../src/autonomous/state-store.js';
 import type { TaskExecutionPlan, ToolCallRecord } from '../../src/autonomous/daemon.js';
 import type { DaemonUsageReport } from '../../src/autonomous/budget-gate.js';
+import { BudgetRefusalError, createBudgetEnforcer } from '../../src/autonomous/budget-gate.js';
+import {
+  DaemonBudgetGovernor,
+  DEFAULT_DAEMON_CAPS,
+  MemoryBudgetLedger,
+} from '../../src/core/budgetGovernor.js';
+import type { ResolvedModel } from '../../src/providers/pricing.js';
 import {
   AgentTaskExecutor,
   authorizedTestFiles,
   createTaskExecutor,
   isPureInsertion,
 } from '../../src/autonomous/executor.js';
+import { SandboxRuntimeUnavailableError } from '../../src/sandbox/session.js';
+import type {
+  ISandboxRuntime,
+  SandboxRunOptions,
+  SandboxRunResult,
+} from '../../src/sandbox/runtime/types.js';
+import { checkDaemonCommand } from '../../src/autonomous/tool-guard.js';
 
 const ADDER_BEFORE = 'export const add = (a: number, b: number): number => a - b;\n';
 const ADDER_AFTER = 'export const add = (a: number, b: number): number => a + b;\n';
@@ -91,6 +105,39 @@ const toolReply = (calls: { id: string; name: string; input: unknown }[]): Compl
   stopReason: 'tool_use',
   usage: emptyUsage(),
   model: 'scripted',
+});
+
+/**
+ * A provider whose `hang-model` calls never resolve until the request
+ * signal aborts (a wedged upstream); other models answer immediately.
+ * Records whether the abort actually reached the in-flight request.
+ */
+class HangingProvider implements Provider {
+  readonly name = 'hanging';
+  readonly requests: CompletionRequest[] = [];
+  abortedInFlight = false;
+
+  complete(req: CompletionRequest): Promise<CompletionResponse> {
+    this.requests.push(req);
+    if (!req.model.startsWith('hang-model')) return Promise.resolve(textReply('done'));
+    return new Promise<CompletionResponse>((_resolve, reject) => {
+      req.signal?.addEventListener(
+        'abort',
+        () => {
+          this.abortedInFlight = true;
+          reject(new Error('request aborted'));
+        },
+        { once: true },
+      );
+    });
+  }
+}
+
+const pricedModel = (id: string, provider = 'mock'): ResolvedModel => ({
+  provider,
+  alias: id,
+  id,
+  price: { id, input: 1, output: 2, cache_write_5m: 1, cache_write_1h: 1, cache_read: 0.1 },
 });
 
 describe('AgentTaskExecutor', () => {
@@ -393,6 +440,157 @@ describe('AgentTaskExecutor', () => {
     expect(result.done).toBe(true);
   });
 
+  describe('turn timeout and budget enforcement', () => {
+    const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
+
+    it('aborts the provider request when the turn timeout fires', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('hang-model')],
+        config,
+        logger: silent,
+        turnTimeoutMs: 30,
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(provider.abortedInFlight).toBe(true);
+      expect(result.done).toBe(false);
+      expect(result.error?.message).toMatch(/timed out after 30ms/);
+    });
+
+    it('does not fail over or double-spend after a timeout', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('hang-model'), pricedModel('good-model')],
+        config,
+        logger: silent,
+        turnTimeoutMs: 30,
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(result.error?.message).toMatch(/timed out/);
+      // The second model was never called: no failover on a hung route.
+      expect(provider.requests).toHaveLength(1);
+      // Exactly one settlement: the abandoned attempt's estimate.
+      const entries = ledger.entries();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.tokens).toBeGreaterThan(0);
+      expect(entries[0]?.usd).toBeGreaterThan(0);
+    });
+
+    it('per-task hard cap blocks the call before the provider runs', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({
+        ledger,
+        priceCard: {},
+        caps: { taskHardTokens: 10 },
+      });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(
+          governor,
+          { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 },
+          ledger,
+        ),
+      });
+      await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+        BudgetRefusalError,
+      );
+      expect(provider.requests).toHaveLength(0);
+      expect(ledger.entries()).toHaveLength(0);
+    });
+
+    it('settles actuals and seeds preflight from the ledger', async () => {
+      const provider = new ScriptedProvider([
+        {
+          content: [{ type: 'text', text: 'done' }],
+          stopReason: 'end_turn',
+          usage: { ...emptyUsage(), uncached: 100, output: 50 },
+          model: 'good-model',
+        },
+      ]);
+      const config = defaultConfig({});
+      const ledger = new MemoryBudgetLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
+      });
+      const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(result.done).toBe(true);
+      const entries = ledger.entries();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.tokens).toBe(150);
+      expect(entries[0]?.taskId).toBe('task-1');
+    });
+
+    it('a corrupt ledger surfaces as a budget refusal, not a turn failure', async () => {
+      // The hardened ledger fails closed: record() throws
+      // BudgetLedgerCorruptError. Settling a successful call must convert
+      // that into a BudgetRefusalError (→ PAUSED_BUDGET freeze), never a
+      // read-stall turn error on the tombstone path.
+      class CorruptLedger extends MemoryBudgetLedger {
+        override record(): never {
+          const err = new Error('budget ledger is corrupt');
+          err.name = 'BudgetLedgerCorruptError';
+          throw err;
+        }
+      }
+      const provider = new ScriptedProvider([textReply('done')]);
+      const config = defaultConfig({});
+      const ledger = new CorruptLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
+      executor = new AgentTaskExecutor({
+        repoRoot: repo,
+        provider,
+        models: [pricedModel('good-model')],
+        config,
+        logger: silent,
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
+      });
+      await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toMatchObject({
+        name: 'BudgetRefusalError',
+        code: 'BUDGET_LEDGER_CORRUPT',
+      });
+    });
+
+    it('createTaskExecutor forwards turn_timeout_sec from config', async () => {
+      const provider = new HangingProvider();
+      const config = defaultConfig({
+        autonomous: { circuit_breakers: { turn_timeout_sec: 1 } },
+      });
+      // Route the worker chain at the hanging model (free-priced ref so
+      // resolveChain accepts it without a pricing table entry).
+      config.models.worker = ['anthropic:hang-model:free'];
+      const exec = createTaskExecutor({
+        provider,
+        config,
+        repoRoot: repo,
+        logger: silent,
+      });
+      const result = await exec.executeTurn(task, plan, 1, signal, onToolCall);
+      expect(provider.abortedInFlight).toBe(true);
+      expect(result.error?.message).toMatch(/timed out after 1000ms/);
+    });
+  });
+
   describe('test-file guard', () => {
     const testPlan = (
       subSteps: string[],
@@ -614,5 +812,256 @@ describe('AgentTaskExecutor', () => {
       expect(isPureInsertion('it(', 'it.skip(')).toBe(false);
       expect(isPureInsertion("it('x', () => {", "it.only('x', () => {")).toBe(false);
     });
+  });
+});
+
+describe('AgentTaskExecutor sandbox wiring (daemon-v2)', () => {
+  let repo: string;
+  let omnexxHome: string;
+  let prevOmnexxHome: string | undefined;
+  let task: QueuedTask;
+  let plan: TaskExecutionPlan;
+  const signal = new AbortController().signal;
+  const onToolCall = (): void => undefined;
+
+  interface FakeRuntime extends ISandboxRuntime {
+    runs: SandboxRunOptions[];
+    cleanups: number;
+  }
+
+  const makeRuntime = (
+    opts: { available?: boolean; runError?: Error; stdout?: string } = {},
+  ): FakeRuntime => {
+    const runs: SandboxRunOptions[] = [];
+    const runtime: FakeRuntime = {
+      kind: 'container',
+      runs,
+      cleanups: 0,
+      isAvailable: () => Promise.resolve(opts.available ?? true),
+      run: (runOpts: SandboxRunOptions): Promise<SandboxRunResult> => {
+        runs.push(runOpts);
+        if (opts.runError) return Promise.reject(opts.runError);
+        // Real runtimes report the spawned group live.
+        runOpts.onSpawn?.({ pid: 424242, pgid: 424242 });
+        runOpts.onExit?.({ pid: 424242, pgid: 424242 });
+        return Promise.resolve({
+          exitCode: 0,
+          stdout: opts.stdout ?? 'RUNTIME-MARKER',
+          stderr: '',
+          timedOut: false,
+          durationMs: 1,
+          pgid: 424242,
+        });
+      },
+      cleanup: () => {
+        runtime.cleanups++;
+        return Promise.resolve();
+      },
+    };
+    return runtime;
+  };
+
+  const buildExecutor = (
+    replies: (CompletionResponse | Error)[],
+    opts: {
+      config?: ReturnType<typeof defaultConfig>;
+      runtime?: FakeRuntime;
+      factoryArgs?: { worktree: string; tmpDir: string }[];
+    } = {},
+  ): { executor: AgentTaskExecutor; provider: ScriptedProvider } => {
+    const provider = new ScriptedProvider(replies);
+    const config = opts.config ?? defaultConfig({});
+    const executor = new AgentTaskExecutor({
+      repoRoot: repo,
+      provider,
+      models: resolveChain(config.models.worker, config),
+      config,
+      logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+      ...(opts.runtime
+        ? {
+            sandboxRuntimeFactory: (args: { worktree: string; tmpDir: string }) => {
+              opts.factoryArgs?.push(args);
+              return opts.runtime;
+            },
+          }
+        : {}),
+    });
+    return { executor, provider };
+  };
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'omnexx-executor-sbx-'));
+    omnexxHome = await mkdtemp(join(tmpdir(), 'omnexx-home-'));
+    prevOmnexxHome = process.env.OMNEXX_HOME;
+    process.env.OMNEXX_HOME = omnexxHome;
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Test']);
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src/adder.ts'), ADDER_BEFORE, 'utf8');
+    execFileSync('git', ['-C', repo, 'add', '-A']);
+    execFileSync('git', ['-C', repo, 'commit', '-qm', 'init']);
+    task = {
+      taskId: 'task-sbx',
+      fingerprint: 'fp-sbx',
+      sourceCollector: 'test_runner',
+      priorityScore: 0.9,
+      status: 'IMPLEMENTING',
+      targetFiles: ['src/adder.ts'],
+      findingPayload: 'add() subtracts instead of adding',
+      plan: null,
+      worktreePath: repo,
+      baseCommitSha: null,
+      attemptCount: 0,
+      tokensSpent: 0,
+      turnsSpent: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+    plan = {
+      filesToTouch: ['src/adder.ts'],
+      verificationCommand: 'true',
+      subSteps: ['Fix add()'],
+      summary: 'Fix the add() implementation',
+    };
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+    await rm(omnexxHome, { recursive: true, force: true });
+    if (prevOmnexxHome === undefined) delete process.env.OMNEXX_HOME;
+    else process.env.OMNEXX_HOME = prevOmnexxHome;
+  });
+
+  it('routes daemon bash through the sandbox runtime', async () => {
+    const runtime = makeRuntime();
+    const { executor, provider } = buildExecutor(
+      [
+        toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hello' } }]),
+        textReply('done'),
+      ],
+      { runtime },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(runtime.runs).toHaveLength(1);
+    expect(runtime.runs[0]?.command).toContain('echo hello');
+    expect(runtime.runs[0]?.allowNetwork).toBe(false);
+    expect(result.childPgid).toBe(424242);
+    // The next turn's request carries the tool result: the model sees the
+    // runtime's output, proving execution went through the runtime.
+    await executor.executeTurn(task, plan, 2, signal, onToolCall);
+    expect(JSON.stringify(provider.requests[1])).toContain('RUNTIME-MARKER');
+  });
+
+  it('fails the task closed when the configured runtime is unavailable', async () => {
+    const runtime = makeRuntime({ available: false });
+    const { executor, provider } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'touch host-ran.txt' } }])],
+      { runtime },
+    );
+    await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+      SandboxRuntimeUnavailableError,
+    );
+    expect(runtime.runs).toHaveLength(0);
+    expect(provider.requests).toHaveLength(0); // failed before any model spend
+    await expect(readFile(join(repo, 'host-ran.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('fails closed when the runtime dies mid-task (no host downgrade)', async () => {
+    const runtime = makeRuntime({
+      runError: new SandboxRuntimeUnavailableError('container'),
+    });
+    const { executor } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'touch host-ran.txt' } }])],
+      { runtime },
+    );
+    await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
+      SandboxRuntimeUnavailableError,
+    );
+    await expect(readFile(join(repo, 'host-ran.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('daemon bash does not inherit interactive allow_network', async () => {
+    const runtime = makeRuntime();
+    const config = defaultConfig({ policy: { allow_network: true } });
+    const { executor } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'curl https://example.com' } }])],
+      { runtime, config },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toMatch(/denied|refused/);
+    expect(runtime.runs).toHaveLength(0);
+  });
+
+  it('allow_network_in_bash=true lets daemon bash reach the network', async () => {
+    const runtime = makeRuntime();
+    const config = defaultConfig({
+      autonomous: { safety: { allow_network_in_bash: true } },
+    });
+    const { executor } = buildExecutor(
+      [
+        toolReply([{ id: 'c1', name: 'bash', input: { command: 'curl https://example.com' } }]),
+        textReply('done'),
+      ],
+      { runtime, config },
+    );
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(runtime.runs).toHaveLength(1);
+    expect(runtime.runs[0]?.command).toContain('curl');
+    expect(runtime.runs[0]?.allowNetwork).toBe(true);
+  });
+
+  it('disposeTaskContext disposes the sandbox session and removes the task tmp dir', async () => {
+    const runtime = makeRuntime();
+    const factoryArgs: { worktree: string; tmpDir: string }[] = [];
+    const { executor } = buildExecutor(
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hi' } }]), textReply('done')],
+      { runtime, factoryArgs },
+    );
+    await executor.executeTurn(task, plan, 1, signal, onToolCall);
+    expect(factoryArgs).toHaveLength(1);
+    const tmpDir = factoryArgs[0]?.tmpDir ?? '';
+    expect(tmpDir).not.toBe('');
+    await executor.disposeTaskContext(task.taskId);
+    expect(runtime.cleanups).toBeGreaterThan(0);
+    await expect(readFile(join(tmpDir, 'probe'), 'utf8')).rejects.toThrow();
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(tmpDir)).toBe(false);
+  });
+
+  it('reports live child spawn/exit through turn hooks (host path)', async () => {
+    const { executor } = buildExecutor([
+      toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo tracked' } }]),
+      textReply('done'),
+    ]);
+    const events: string[] = [];
+    const result = await executor.executeTurn(task, plan, 1, signal, onToolCall, undefined, {
+      onChildSpawn: (info) => events.push(`spawn:${info.pgid}`),
+      onChildExit: (info) => events.push(`exit:${info.pgid}`),
+    });
+    expect(result.toolCalls[0]?.errorContent).toBeUndefined();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatch(/^spawn:\d+$/);
+    expect(events[1]).toBe(events[0]?.replace('spawn', 'exit'));
+    expect(result.childPgid).toBe(Number(events[0]?.slice('spawn:'.length)));
+  });
+
+  it('daemon firewall honors allowNetwork for fetches but not installs', () => {
+    const base = {
+      root: repo,
+      home: repo,
+      extraDeny: [] as string[],
+      scratch: [] as string[],
+      denyPackageInstalls: true,
+    };
+    expect(
+      checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: false }).allowed,
+    ).toBe(false);
+    expect(
+      checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: true }).allowed,
+    ).toBe(true);
+    expect(checkDaemonCommand('npm install', { ...base, allowNetwork: true }).allowed).toBe(false);
   });
 });

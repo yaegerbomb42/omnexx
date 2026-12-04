@@ -14,7 +14,16 @@
  * burn windows).
  */
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AutonomousConfig } from '../config/sections/autonomous.js';
@@ -256,6 +265,7 @@ export async function readLastActivity(paths: AutonomousPaths): Promise<LastActi
   }
 }
 
+/** Burn + unproductive spend read from the unified budget ledger. */
 export interface BudgetBurn {
   tokens1h: number;
   cost1hUsd: number;
@@ -269,10 +279,10 @@ export interface BudgetBurn {
 
 /**
  * Token/cost burn from the budget ledger's per-entry rows (`budget_entries`)
- * — the same rows the budget gate enforces, so `daemon status` can never
- * disagree with the gate. Falls back to the legacy window aggregates for
- * pre-unification databases that have no entries table yet. An unreadable
- * ledger reports `ledgerError` instead of silently reading as $0.
+ * — the same rows the budget gate enforces, summed over rolling 1h/24h
+ * windows. Falls back to the legacy `budget_ledger` window aggregates only
+ * for a DB that predates the entries table (the daemon creates it on boot).
+ * An unreadable DB reports `ledgerError` instead of silently showing $0.
  */
 export async function readBurn(paths: AutonomousPaths, nowMs: number): Promise<BudgetBurn> {
   const empty: BudgetBurn = {
@@ -409,9 +419,10 @@ export function readDaemonLock(lockPath: string): DaemonLock | null {
 export type DaemonControlAction = 'pause' | 'resume' | 'stop';
 
 /**
- * Tell a running daemon what to do. The daemon has no control-file polling yet, so
- * pause/resume/stop also act on the process directly (SIGSTOP/SIGCONT/SIGTERM);
- * the file is the durable record for the polling the daemon worker adds later.
+ * Tell a running daemon what to do. The daemon polls the control file per
+ * turn and at phase boundaries: `pause` parks the current task at a turn
+ * boundary (checkpoint + ack, see pause-control.ts), `resume` unparks it,
+ * `stop` aborts the loop. Signals are only a verified-lock escalation.
  */
 export function writeDaemonControl(
   controlPath: string,
@@ -433,13 +444,37 @@ export function writeDaemonControl(
   );
 }
 
-/** Last `lines` lines of the daemon log, or null when the daemon has never logged. */
+/**
+ * Last `lines` lines of the daemon log, or null when the daemon has never
+ * logged. Seeks from the end of the file and reads only a trailing window
+ * (grown until it holds enough lines) — a multi-megabyte log is never read
+ * whole just to show its tail.
+ */
 export function readLogTail(logPath: string, lines: number): string[] | null {
   if (!existsSync(logPath)) return null;
-  const text = readFileSync(logPath, 'utf8');
-  const all = text.split('\n');
-  if (all.length > 0 && all[all.length - 1] === '') all.pop();
-  return all.slice(-Math.max(1, lines));
+  const wanted = Math.max(1, lines);
+  const fd = openSync(logPath, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0) return [];
+    let windowBytes = Math.min(size, Math.max(64 * 1024, wanted * 512));
+    for (;;) {
+      const start = size - windowBytes;
+      const buf = Buffer.alloc(windowBytes);
+      readSync(fd, buf, 0, windowBytes, start);
+      const text = buf.toString('utf8');
+      const all = text.split('\n');
+      if (all.length > 0 && all[all.length - 1] === '') all.pop();
+      // A window that starts mid-file may begin mid-line: drop the partial.
+      const complete = start > 0 ? all.slice(1) : all;
+      if (complete.length >= wanted || start === 0) {
+        return complete.slice(-wanted);
+      }
+      windowBytes = Math.min(size, windowBytes * 4);
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function readReviewQueue(reviewQueuePath: string): ReviewQueueEntry[] {

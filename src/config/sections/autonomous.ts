@@ -77,10 +77,12 @@ const circuitBreakersSchema = z.strictObject({
   max_read_only_streak: z.number().int().positive().default(6),
   /** Seconds with no tool call or output before the watchdog kills the task. */
   watchdog_stall_timeout_sec: z.number().int().positive().default(300),
+  /** Seconds a single model call may run before it is aborted (turn timeout). */
+  turn_timeout_sec: z.number().int().positive().default(300),
   /** First tombstone on a task signature: no retry for this long. */
-  tombstone_strike1_cooldown_hours: z.number().int().positive().default(24),
+  tombstone_strike1_cooldown_hours: z.number().int().positive().default(1),
   /** Second tombstone on the same signature: no retry for this long. */
-  tombstone_strike2_cooldown_hours: z.number().int().positive().default(168),
+  tombstone_strike2_cooldown_hours: z.number().int().positive().default(6),
 });
 
 const autonomousBudgetSchema = z.strictObject({
@@ -124,6 +126,14 @@ const safetySchema = z.strictObject({
   max_net_loc_per_task: z.number().int().positive().default(150),
   /** Bash inside a daemon task may not reach the network. */
   allow_network_in_bash: z.boolean().default(false),
+  /**
+   * Sandbox runtime for daemon bash: "host" runs through the session's
+   * process-group-isolated PTY path; "vm" (colima/lima) and "container"
+   * (docker, [docker] config) add hypervisor/container isolation. A
+   * configured runtime that is unavailable fails tasks closed — daemon
+   * bash never silently downgrades to the host.
+   */
+  sandbox_runtime: z.enum(['host', 'vm', 'container']).default('host'),
   /** Paths a daemon task may never touch (see AUTONOMOUS_IMMUTABLE_PATHS). */
   immutable_paths: z.array(z.string()).default([...AUTONOMOUS_IMMUTABLE_PATHS]),
 });

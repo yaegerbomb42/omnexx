@@ -105,6 +105,9 @@ describe('daemon budget gate', () => {
       shipped: false,
     };
     ledger.record(entry);
+    // A later SHIP marker resets the unproductive-spend clock, so the daily
+    // cap (not the derived circuit breaker) is the binding reason here.
+    ledger.record({ at: now - 3_600_000, usd: 0, tokens: 0, taskId: 't1', shipped: true });
     const governor = new DaemonBudgetGovernor({ ledger, priceCard: {}, caps: DEFAULT_DAEMON_CAPS });
     const gate = createDaemonBudgetGate(governor, {
       hourTokens: 1_000_000,
@@ -116,6 +119,27 @@ describe('daemon budget gate', () => {
     const result = await gate.check(now);
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/daily spend cap reached/);
+  });
+
+  it('derives the open circuit from the ledger (restart-safe)', async () => {
+    const ledger = new MemoryBudgetLedger();
+    const now = Date.now();
+    // $3 spent with zero SHIPs crosses the $2.50 unproductive cap. A fresh
+    // governor (daemon restart) must see the circuit open from the ledger
+    // alone — previously the in-memory flag reset and spend resumed.
+    ledger.record({ at: now, usd: 3, tokens: 10, taskId: 't1', shipped: false });
+    const governor = new DaemonBudgetGovernor({ ledger, priceCard: {}, caps: DEFAULT_DAEMON_CAPS });
+    expect(governor.isCircuitOpen()).toBe(true);
+    const gate = createDaemonBudgetGate(governor, {
+      hourTokens: 1_000_000,
+      hourUsd: 3,
+      dayTokens: 10_000_000,
+      dayUsd: 25,
+      unproductiveUsd: 2.5,
+    });
+    const result = await gate.check(now);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toMatch(/circuit breaker open/);
   });
 
   it('reports not-ok with a reason when the hourly token cap is reached', async () => {
@@ -247,8 +271,10 @@ describe('buildDaemonCollaborators', () => {
   it('records planner usage into the budget ledger, so the gate can trip', async () => {
     const repo = await tempRepo();
     const config = defaultConfig({ autonomous: { enabled: true } });
-    // Tiny hourly token cap: one planner call must trip it.
-    config.autonomous.budget.max_tokens_per_hour = 1;
+    // Hourly token cap above one planner call's worst-case estimate
+    // (prompt + 4096 output cap) but below its settled actuals: the first
+    // call is reserved, settles over the cap, and the gate trips.
+    config.autonomous.budget.max_tokens_per_hour = 5000;
     const paths = resolveAutonomousPaths(repo, config.autonomous);
     const store = new AutonomousStateStore({ repoRoot: repo, dbPath: paths.dbPath });
     await store.open();
@@ -269,7 +295,7 @@ describe('buildDaemonCollaborators', () => {
             },
           ],
           stopReason: 'end_turn',
-          usage: { uncached: 1000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 500 },
+          usage: { uncached: 10000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5000 },
           model: 'scripted',
         }),
     };
@@ -301,14 +327,36 @@ describe('buildDaemonCollaborators', () => {
         updatedAtMs: 0,
       });
       expect(plan.summary).toBe('Fix the adder');
-      // The planner's priced call landed in the ledger (1 entry, 1500 tokens).
+      // The planner's priced call landed in the ledger (1 entry, 15000 tokens).
       expect(ledger.entries()).toHaveLength(1);
-      expect(ledger.entries()[0]?.tokens).toBe(1500);
+      expect(ledger.entries()[0]?.tokens).toBe(15000);
       expect(ledger.entries()[0]?.taskId).toBe('task-ledger');
-      // ...and the gate now sees it: the 1-token hourly cap is exceeded.
+      // ...and the gate now sees it: the 5000-token hourly cap is exceeded.
       const check = await collaborators.budget.check(Date.now());
       expect(check.ok).toBe(false);
       expect(check.reason).toContain('hourly token cap');
+      // Enforcement binds the call path too: the next planner call is
+      // refused up front instead of spending past the cap.
+      await expect(
+        collaborators.planner.plan({
+          taskId: 'task-ledger-2',
+          fingerprint: 'fp-ledger-2',
+          sourceCollector: 'test_runner',
+          priorityScore: 0.9,
+          status: 'QUEUED',
+          targetFiles: ['src/adder.ts'],
+          findingPayload: { test: 'test/adder.test.ts', error: 'expected 3, got 4' },
+          plan: null,
+          worktreePath: null,
+          baseCommitSha: null,
+          attemptCount: 0,
+          tokensSpent: 0,
+          turnsSpent: 0,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+        }),
+      ).rejects.toThrow(/budget refused/);
+      expect(ledger.entries()).toHaveLength(1);
     } finally {
       store.close();
     }
@@ -325,6 +373,10 @@ describe('daemon control-file polling', () => {
     const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
     const daemon = new AutonomousDaemon({
       repoRoot: repo,
+      paths: {
+        home: join(repo, '.omnexx', 'registry-home'),
+        configHome: join(repo, '.omnexx', 'registry-config'),
+      },
       store,
       controlPath: paths.controlPath,
       idleSleepBaseMs: 100,

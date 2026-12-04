@@ -1,4 +1,5 @@
 import { execa } from 'execa';
+import { killGroup } from '../core/exec.js';
 import { git } from '../git/git.js';
 
 export interface SentinelCheck {
@@ -42,25 +43,48 @@ export async function firstBad(
   return hi;
 }
 
-/** Run the full-check command in `cwd` through the shell. */
+/**
+ * Run the full-check command in `cwd` through the shell. The shell leads its
+ * own process group; on timeout the whole group is killed (SIGTERM, then
+ * SIGKILL after a grace period) so check-command children cannot leak.
+ */
 export async function runCheck(
   cwd: string,
   command: string,
   timeoutMs: number,
 ): Promise<SentinelCheck> {
-  const r = await execa(command, {
+  const child = execa(command, {
     cwd,
     shell: true,
     reject: false,
-    timeout: timeoutMs,
+    detached: true,
     all: true,
     stdin: 'ignore',
   });
+  let timedOut = false;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          if (child.pid === undefined) return;
+          const pid = child.pid;
+          graceTimer = setTimeout(() => {
+            killGroup(pid, 'SIGKILL');
+          }, 5_000);
+          graceTimer.unref();
+          killGroup(pid, 'SIGTERM');
+        }, timeoutMs)
+      : undefined;
+  const r = await child;
+  if (timer) clearTimeout(timer);
+  if (graceTimer) clearTimeout(graceTimer);
+  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
   const out = r.all.split('\n').slice(-20).join('\n');
   return {
-    pass: r.exitCode === 0 && !r.timedOut,
+    pass: r.exitCode === 0 && !timedOut,
     exitCode: r.exitCode ?? -1,
-    timedOut: r.timedOut,
+    timedOut,
     tail: out,
   };
 }

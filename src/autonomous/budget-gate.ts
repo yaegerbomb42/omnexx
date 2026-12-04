@@ -94,14 +94,30 @@ function evaluateBudgetGate(
   caps: BudgetGateCaps,
   nowMs: number,
 ): { ok: boolean; reason?: string } {
-  // Fail closed by PROPAGATION: a corrupt ledger throws out of the governor
-  // reads, and the daemon's runCycle catches gate throws and parks in
-  // budget_pause. Returning not-ok here instead would disguise corruption
-  // as a window cap that auto-resumes; a throw cannot be mistaken for one.
-  // Reason precedence: corruption (throws, most specific) → unproductive
-  // circuit (needs a human) → window caps (auto-resume).
-  const usage = governor.windowUsage(nowMs);
-  const unproductive = governor.unproductiveSpend();
+  // Fail closed: a corrupt ledger (or any governor read failure) reads as
+  // not-ok with a corruption-specific reason, never as zero spend and
+  // never disguised as a window cap — the ledger keeps throwing until a
+  // human repairs it, so the daemon stays parked instead of spending
+  // blind or auto-resuming. Reason precedence: corruption (most
+  // specific) → unproductive circuit (needs a human) → window caps
+  // (auto-resume).
+  let usage: ReturnType<BudgetGateSource['windowUsage']>;
+  let unproductive: number;
+  try {
+    usage = governor.windowUsage(nowMs);
+    unproductive = governor.unproductiveSpend();
+  } catch (err) {
+    if (isBudgetLedgerCorruptError(err)) {
+      return {
+        ok: false,
+        reason: `budget ledger corrupt — fail-closed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return {
+      ok: false,
+      reason: `budget gate read failed — fail-closed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (unproductive > 0 && unproductive >= caps.unproductiveUsd) {
     return {
       ok: false,
@@ -370,6 +386,10 @@ export function createBudgetEnforcer(
         throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
       }
       try {
+        // Surface ledger corruption before recording: not every ledger's
+        // record() reads first, and settling into a corrupt ledger would
+        // silently extend a history spend accounting can no longer trust.
+        ledger.entries();
         ledger.record(entry);
       } catch (err) {
         if (isBudgetLedgerCorruptError(err)) throw corruptRefusal();

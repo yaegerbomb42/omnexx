@@ -27,7 +27,7 @@ import {
 } from '../providers/types.js';
 import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from './budget-gate.js';
 import { BudgetRefusalError, usageTokenTotals } from './budget-gate.js';
-import { DEFAULT_TURN_TIMEOUT_MS, turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
+import { turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
 import { boundPlan, type ArchitectPlanner, type TaskExecutionPlan } from './daemon.js';
 import type { QueuedTask } from './state-store.js';
 import { isTestFilePath } from './ast-analysis.js';
@@ -96,17 +96,15 @@ export interface LlmArchitectPlannerOptions {
   onUsage?: DaemonUsageRecorder;
   /**
    * Reserve→settle budget enforcement. When set it supersedes `onUsage`:
-   * each attempt reserves its worst-case estimate against the autonomous
-   * caps before running (a denial throws `BudgetRefusalError` so the
-   * daemon freezes the task instead of retrying it) and settles actuals
-   * after — including the estimate for a timed-out attempt the provider
-   * may still bill.
+   * each attempt reserves its worst-case estimate (a denial throws
+   * `BudgetRefusalError` immediately — no retry) and settles actuals after.
    */
   budget?: DaemonBudgetEnforcer;
   /**
-   * Per-attempt provider-call timeout (ms): the request is cancelled via
-   * AbortSignal after this long. Unset/0 disables; `createArchitectPlanner`
-   * defaults it to {@link DEFAULT_TURN_TIMEOUT_MS}.
+   * Per-attempt timeout (ms): the call's signal aborts after this long so a
+   * hung planner call is cancelled and its estimate settled. Unset/0: no
+   * timeout. `createArchitectPlanner` defaults it from
+   * `[autonomous.circuit_breakers] turn_timeout_sec`.
    */
   timeoutMs?: number;
 }
@@ -134,9 +132,7 @@ export function createArchitectPlanner(opts: CreateArchitectPlannerOptions): Llm
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.onUsage ? { onUsage: opts.onUsage } : {}),
     ...(opts.budget ? { budget: opts.budget } : {}),
-    // The wiring layer passes `[autonomous.circuit_breakers]
-    // turn_timeout_sec * 1000` once that config field lands.
-    timeoutMs: opts.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? opts.config.autonomous.circuit_breakers.turn_timeout_sec * 1000,
   });
 }
 

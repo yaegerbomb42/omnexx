@@ -265,6 +265,7 @@ it('adds', () => {
     const stage = await pipeline.runStage3(repo, {
       files: ['test/adder.test.ts'],
       status: new Map([['test/adder.test.ts', 'M']]),
+      renames: new Map(),
       diff: '',
       linesAdded: 1,
       linesDeleted: 1,
@@ -288,6 +289,7 @@ it('adds', () => {
     const stage = await pipeline.runStage3(repo, {
       files: ['test/adder.test.ts'],
       status: new Map([['test/adder.test.ts', 'M']]),
+      renames: new Map(),
       diff: '',
       linesAdded: 3,
       linesDeleted: 0,

@@ -28,6 +28,19 @@ export interface ExecOptions {
   resetSession?: boolean;
   /** Force a disposable one-shot subshell instead of a persistent session. */
   oneShot?: boolean;
+  /**
+   * Called synchronously at spawn with the child's pid and process-group id
+   * (every exec path spawns detached, so pgid === pid). The daemon's
+   * watchdog registers the pgid here so a hung command can be group-killed
+   * mid-flight; registration after the command returns could never do that.
+   */
+  onSpawn?: (info: { pid: number; pgid: number }) => void;
+  /**
+   * Called when the command has finished (before the result resolves), with
+   * the same pid/pgid `onSpawn` reported. Consumers must drop the pgid here:
+   * a dead child's pgid is recyclable and must never be signaled later.
+   */
+  onExit?: (info: { pid: number; pgid: number }) => void;
 }
 
 export interface ExecResult {
@@ -38,6 +51,8 @@ export interface ExecResult {
   durationMs: number;
   cwd?: string;
   session?: string;
+  /** Process-group id the command ran in (record only; live tracking is via onSpawn/onExit). */
+  pgid?: number;
 }
 
 /** Runs one shell command and waits for it: on the host, or inside the run's sandbox. */
@@ -59,6 +74,8 @@ export interface ArgvResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  /** Process-group id the program ran in (detached spawn, so pgid === pid). */
+  pgid?: number;
 }
 
 /**
@@ -76,6 +93,9 @@ export async function runArgv(
     redact: (s: string) => string;
     stdoutPath: string;
     stderrPath: string;
+    /** Live child tracking, mirroring ExecOptions: spawn/exit with the group id. */
+    onSpawn?: (info: { pid: number; pgid: number }) => void;
+    onExit?: (info: { pid: number; pgid: number }) => void;
   },
 ): Promise<ArgvResult> {
   const [file, ...args] = argv;
@@ -90,6 +110,8 @@ export async function runArgv(
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.stdin !== undefined ? { input: opts.stdin } : { stdin: 'ignore' }),
   });
+  // Detached spawn: the child leads its own process group, so pgid === pid.
+  if (child.pid !== undefined) opts.onSpawn?.({ pid: child.pid, pgid: child.pid });
   let timedOut = false;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   const timer = setTimeout(() => {
@@ -105,7 +127,10 @@ export async function runArgv(
   const r = await child;
   clearTimeout(timer);
   if (graceTimer) clearTimeout(graceTimer);
-  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
+  if (child.pid !== undefined) {
+    killGroup(child.pid, 'SIGKILL');
+    opts.onExit?.({ pid: child.pid, pgid: child.pid });
+  }
   const stdout = opts.redact(typeof r.stdout === 'string' ? r.stdout : '');
   const stderr = opts.redact(typeof r.stderr === 'string' ? r.stderr : '');
   await writeFile(opts.stdoutPath, stdout, { mode: 0o600 });
@@ -116,11 +141,11 @@ export async function runArgv(
     stdout,
     stderr,
     durationMs: Date.now() - started,
+    ...(child.pid !== undefined ? { pgid: child.pid } : {}),
   };
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const KILL_GRACE_MS = 180;
 const STATE_DIR = join(tmpdir(), 'omnexx-sessions');
 
 /** Fast pre-flight syntax check using `bash -n` so unmatched quotes never wedge a persistent session in PS2. */
@@ -141,13 +166,201 @@ function checkBashSyntax(command: string, stdin?: string): Promise<string | null
   });
 }
 
-/** Kill all direct and indirect child processes of `parentPid` without killing `parentPid` itself. */
-function killChildTree(parentPid: number, sig: 'TERM' | 'KILL'): Promise<void> {
+/** Grace for TERM'd descendants to exit before survivors get SIGKILL. */
+const REAP_TERM_GRACE_MS = 150;
+/** Bounded wait for SIGKILL'd descendants to actually die. */
+const REAP_KILL_WAIT_MS = 1_000;
+/**
+ * After an interrupt, if the shell still has not settled (wedged shell, or a
+ * descendant escaped enumeration), kill the whole session process group.
+ */
+const REAP_ESCALATION_MS = 3_000;
+
+const sleepMs = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
+
+/** Signal one pid, tolerating "already gone" and "not ours to signal". */
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  if (pid <= 1 || pid === process.pid) return;
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // ESRCH (gone) or EPERM (not ours): nothing more to do for this pid.
+  }
+}
+
+/** Whether `pid` is a live, non-zombie process. Zombies answer kill(pid, 0) but hold nothing. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // Field 3 (state) follows the parenthesised comm, which may contain spaces.
+    const state = stat.slice(stat.lastIndexOf(')') + 2).charAt(0);
+    if (state === 'Z') return false;
+  } catch {
+    // No /proc (macOS) or the process vanished mid-check.
+  }
+  return true;
+}
+
+/**
+ * Every descendant of `rootPid` (children, grandchildren, …), enumerated from
+ * one `ps` snapshot. `pkill -P` reaches only direct children, which is how
+ * TERM-ignoring grandchildren used to leak. Resolves [] when `ps` fails; the
+ * process-group escalation is the backstop then.
+ */
+function listDescendants(rootPid: number): Promise<number[]> {
   return new Promise((resolve) => {
-    execFile('pkill', [`-${sig}`, '-P', String(parentPid)], { timeout: 300 }, () => {
-      resolve();
+    // Absolute path: PATH-relative lookup would let a writable PATH entry
+    // shadow ps (Sonar S4036). /bin/ps exists on Linux and macOS; on
+    // failure the process-group escalation remains the backstop.
+    execFile('/bin/ps', ['-eo', 'pid=,ppid='], { timeout: 2_000 }, (err, stdout) => {
+      if (err) {
+        resolve([]);
+        return;
+      }
+      const childrenByParent = new Map<number, number[]>();
+      for (const line of stdout.split('\n')) {
+        const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        const ppid = Number(match[2]);
+        const siblings = childrenByParent.get(ppid);
+        if (siblings) siblings.push(pid);
+        else childrenByParent.set(ppid, [pid]);
+      }
+      const out: number[] = [];
+      const seen = new Set<number>([rootPid]);
+      const queue = [rootPid];
+      while (queue.length > 0) {
+        const current = queue.pop() as number;
+        for (const kid of childrenByParent.get(current) ?? []) {
+          if (seen.has(kid)) continue;
+          seen.add(kid);
+          out.push(kid);
+          queue.push(kid);
+        }
+      }
+      resolve(out);
     });
   });
+}
+
+/** Poll until every pid is dead or the bound lapses (zombies count as dead). */
+async function waitAllDead(pids: readonly number[], boundMs: number): Promise<void> {
+  const deadline = Date.now() + boundMs;
+  while (Date.now() < deadline) {
+    if (pids.every((pid) => !isAlive(pid))) return;
+    await sleepMs(25);
+  }
+}
+
+/**
+ * Reap the full descendant tree of the session shell after a timeout/abort:
+ * snapshot the tree, SIGTERM it, then SIGKILL every survivor (including
+ * anything the dying tree spawned during the grace). The snapshot is taken
+ * BEFORE signaling, while ppid chains are still intact — after a parent
+ * dies its children reparent and become unfindable by enumeration.
+ *
+ * Callers must await this to completion before resolving the command: the
+ * session queue cannot start the next command until then, so the fresh
+ * enumeration during the grace still belongs to the interrupted command and
+ * can never hit a later one. Cancelling this reap at settle time is exactly
+ * what used to leak TERM-ignoring grandchildren.
+ */
+async function reapDescendants(shellPid: number): Promise<void> {
+  const targets = new Set(await listDescendants(shellPid));
+  for (const pid of targets) signalPid(pid, 'SIGTERM');
+  await sleepMs(REAP_TERM_GRACE_MS);
+  for (const pid of await listDescendants(shellPid)) targets.add(pid);
+  const survivors = [...targets].filter((pid) => isAlive(pid));
+  for (const pid of survivors) signalPid(pid, 'SIGKILL');
+  await waitAllDead(survivors, REAP_KILL_WAIT_MS);
+  // Final sweep: anything spawned by a survivor in its last moments.
+  const stragglers = (await listDescendants(shellPid)).filter((pid) => isAlive(pid));
+  for (const pid of stragglers) signalPid(pid, 'SIGKILL');
+  await waitAllDead(stragglers, REAP_KILL_WAIT_MS);
+}
+
+/** Retained head of one command's output; the tail window below holds the rest. */
+const OUTPUT_HEAD_CHARS = 1_000_000;
+/** Rolling tail retained after the head fills: head + tail = the 8 MB budget. */
+const OUTPUT_TAIL_CHARS = 7_000_000;
+/**
+ * Sliding window scanned for the completion sentinel. The sentinel line is
+ * `\n__OMNEXX_DONE_<32 hex>:<code>:<pwd>\n` — bounded well under this — so
+ * scanning only the window keeps per-chunk work O(chunk) instead of
+ * re-scanning an ever-growing buffer (the old O(n²) sentinel search).
+ */
+const SENTINEL_SCAN_CHARS = 16_384;
+
+/**
+ * Bounded accumulator for one command's output: keeps the first
+ * {@link OUTPUT_HEAD_CHARS} and the last {@link OUTPUT_TAIL_CHARS}
+ * characters, dropping (and counting) the middle, so a spewing command
+ * (`yes`) cannot grow memory without bound. Sentinel detection runs over a
+ * small sliding tail window, never the whole buffer.
+ */
+class OutputWindow {
+  private head = '';
+  private tail = '';
+  private scan = '';
+  private totalChars = 0;
+
+  push(chunk: string): void {
+    this.totalChars += chunk.length;
+    this.scan = (this.scan + chunk).slice(-SENTINEL_SCAN_CHARS);
+    if (this.head.length < OUTPUT_HEAD_CHARS) {
+      const room = OUTPUT_HEAD_CHARS - this.head.length;
+      this.head += chunk.slice(0, room);
+      const rest = chunk.slice(room);
+      if (rest !== '') this.tail = (this.tail + rest).slice(-OUTPUT_TAIL_CHARS);
+    } else {
+      this.tail = (this.tail + chunk).slice(-OUTPUT_TAIL_CHARS);
+    }
+  }
+
+  /**
+   * Find the completion sentinel in the sliding scan window. On a match,
+   * returns the exit code, the shell's new cwd, and the output before the
+   * sentinel (head + truncation marker + tail, reconstructed by absolute
+   * character offset).
+   */
+  findSentinel(
+    sentinelRegex: RegExp,
+  ): { exitCode: number; pwd: string | undefined; output: string } | null {
+    const match = sentinelRegex.exec(this.scan);
+    if (!match) return null;
+    const sentinelAbs = this.totalChars - this.scan.length + match.index;
+    return {
+      exitCode: Number(match[1] ?? 1),
+      pwd: match[2]?.trim(),
+      output: this.reconstruct(sentinelAbs),
+    };
+  }
+
+  /** The full retained output (head + marker + tail). */
+  fullOutput(): string {
+    return this.reconstruct(this.totalChars);
+  }
+
+  /** Retained output up to absolute character offset `endAbs`. */
+  private reconstruct(endAbs: number): string {
+    const headLen = this.head.length;
+    if (endAbs <= headLen) return this.head.slice(0, endAbs);
+    const tailStart = this.totalChars - this.tail.length;
+    const dropped = tailStart - headLen;
+    const tailPart = this.tail.slice(0, Math.max(0, endAbs - tailStart));
+    if (dropped <= 0) return this.head + tailPart;
+    return `${this.head}\n[omnexx: ${dropped} characters of output truncated]\n${tailPart}`;
+  }
 }
 
 /**
@@ -247,6 +460,13 @@ export class ShellSession {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    // Permanent no-op error listeners: a write racing the shell's death
+    // raises EPIPE asynchronously, and an 'error' event with no listener
+    // crashes the host process. The per-command handlers still fire.
+    proc.stdin.on('error', () => undefined);
+    proc.stdout.on('error', () => undefined);
+    proc.stderr.on('error', () => undefined);
+
     // Redirect session-level stderr to stdout so all subsequent output shares a single FIFO buffer.
     const bootstrapLines: string[] = ['exec 2>&1'];
     if (existsSync(this.envStatePath)) {
@@ -264,7 +484,11 @@ export class ShellSession {
         // fallback to spawnCwd
       }
     }
-    proc.stdin.write(`${bootstrapLines.join('\n')}\n`);
+    try {
+      proc.stdin.write(`${bootstrapLines.join('\n')}\n`);
+    } catch {
+      // The shell died at spawn; the exit handler below resets the session.
+    }
     proc.on('exit', () => {
       if (this.proc === proc) this.proc = null;
       if (proc.pid !== undefined) unregisterChild(proc.pid);
@@ -311,6 +535,13 @@ export class ShellSession {
     }
 
     const proc = this.ensureProcess(opts.env);
+    // Live child tracking: the command runs in the session shell's process
+    // group (the shell is detached, so pgid === shell pid; killing the group
+    // kills shell + command, and the session respawns the shell next turn).
+    // Reported per command — spawn at start, exit at finalize — so a
+    // watchdog registration never outlives the command it tracks.
+    const shellPid = proc.pid;
+    if (shellPid !== undefined) opts.onSpawn?.({ pid: shellPid, pgid: shellPid });
     const nonce = randomUUID().replace(/-/g, '');
     const sentinelPrefix = `__OMNEXX_DONE_${nonce}__`;
     const eofToken = `__OMNEXX_EOF_${nonce}__`;
@@ -332,18 +563,17 @@ export class ShellSession {
     ].join('\n');
 
     return new Promise<ExecResult>((resolve) => {
-      let rawBuffer = '';
+      const output = new OutputWindow();
       let timedOut = false;
       let settled = false;
-      let killEscalationTimer: ReturnType<typeof setTimeout> | undefined;
-      let reapTimer: ReturnType<typeof setTimeout> | undefined;
+      let reapPromise: Promise<void> | null = null;
+      let escalationTimer: ReturnType<typeof setTimeout> | undefined;
 
       const sentinelRegex = new RegExp(`(?:^|\\n)${sentinelPrefix}:(\\d+):([^\\r\\n]*)\\r?\\n?`);
 
       const cleanup = () => {
         clearTimeout(timeoutTimer);
-        if (killEscalationTimer) clearTimeout(killEscalationTimer);
-        if (reapTimer) clearTimeout(reapTimer);
+        if (escalationTimer) clearTimeout(escalationTimer);
         proc.stdout.off('data', onData);
         proc.stderr.off('data', onData);
         proc.off('exit', onExit);
@@ -354,6 +584,12 @@ export class ShellSession {
       const finalize = async (exitCode: number, finalOutput: string, newCwd?: string) => {
         if (settled) return;
         settled = true;
+        // A reap triggered by timeout/abort runs to completion BEFORE this
+        // command resolves. Settling first and cancelling the reap timers
+        // is what leaked TERM-ignoring grandchildren; awaiting it here is
+        // safe because the session queue cannot start the next command
+        // until this promise resolves, so the reap can never signal it.
+        if (reapPromise) await reapPromise;
         cleanup();
         if (newCwd?.startsWith('/')) {
           this.lastCwd = newCwd;
@@ -367,6 +603,7 @@ export class ShellSession {
         if (opts.logPath) {
           await writeLogSafe(opts.logPath, cleaned);
         }
+        if (shellPid !== undefined) opts.onExit?.({ pid: shellPid, pgid: shellPid });
         resolve({
           output: cleaned,
           exitCode,
@@ -375,47 +612,54 @@ export class ShellSession {
           durationMs: performance.now() - startMs,
           cwd: this.lastCwd,
           session: this.name,
+          ...(shellPid !== undefined ? { pgid: shellPid } : {}),
         });
       };
 
       const onData = (chunk: Buffer) => {
-        rawBuffer += chunk.toString('utf8');
-        const match = sentinelRegex.exec(rawBuffer);
-        if (match) {
-          const exitCode = Number(match[1] ?? 1);
-          const pwd = match[2]?.trim();
-          const beforeSentinel = rawBuffer.slice(0, match.index);
-          void finalize(exitCode, beforeSentinel, pwd);
+        output.push(chunk.toString('utf8'));
+        const found = output.findSentinel(sentinelRegex);
+        if (found) {
+          void finalize(found.exitCode, found.output, found.pwd);
         }
       };
 
       const onExit = (code: number | null) => {
         this.proc = null;
-        const stripped = rawBuffer.replace(sentinelRegex, '');
-        void finalize(code ?? (timedOut ? 124 : 1), stripped);
+        const found = output.findSentinel(sentinelRegex);
+        void finalize(
+          code ?? (timedOut ? 124 : 1),
+          found?.output ?? output.fullOutput(),
+          found?.pwd,
+        );
       };
 
       let aborted = false;
+      let interrupted = false;
       const interruptCommand = (kind: 'timeout' | 'abort') => {
         if (kind === 'abort') aborted = true;
         else timedOut = true;
+        if (interrupted) return; // timeout and abort funnel here; reap once
+        interrupted = true;
         if (!proc.pid) {
-          void finalize(124, rawBuffer);
+          void finalize(124, output.fullOutput());
           return;
         }
-        // Stage 1: Reap child processes of the shell so the shell itself survives and emits its sentinel.
-        void killChildTree(proc.pid, 'TERM');
-        reapTimer = setTimeout(() => {
-          if (!settled && proc.pid) void killChildTree(proc.pid, 'KILL');
-        }, 80);
-
-        // Stage 2: If the shell itself is wedged after KILL_GRACE_MS, kill the process group and respawn next turn.
-        killEscalationTimer = setTimeout(() => {
+        // Reap the command's whole descendant tree (TERM, then KILL the
+        // survivors) while leaving the session shell itself alive to emit
+        // its sentinel. finalize() awaits this reap, so a quick sentinel
+        // can no longer cancel the KILL stage and leak grandchildren.
+        reapPromise = reapDescendants(proc.pid);
+        // Backstop: if the shell itself is wedged and never settles (a
+        // descendant escaped enumeration, e.g. by setsid), kill the whole
+        // session process group and respawn the shell next turn.
+        escalationTimer = setTimeout(() => {
           if (!settled) {
             this.killProcessGroup();
-            void finalize(124, rawBuffer);
+            void finalize(124, output.fullOutput());
           }
-        }, KILL_GRACE_MS);
+        }, REAP_ESCALATION_MS);
+        escalationTimer.unref();
       };
 
       const onAbort = () => {
@@ -423,7 +667,7 @@ export class ShellSession {
       };
 
       const onStdinError = () => {
-        void finalize(1, rawBuffer);
+        void finalize(1, output.fullOutput());
       };
 
       const timeoutTimer = setTimeout(() => {
@@ -434,13 +678,19 @@ export class ShellSession {
       proc.once('exit', onExit);
       proc.stdin.once('error', onStdinError);
       if (opts.signal) {
-        if (opts.signal.aborted) interruptCommand('abort');
-        else opts.signal.addEventListener('abort', onAbort, { once: true });
+        if (opts.signal.aborted) {
+          // Pre-aborted: never write the payload — the command must not run
+          // at all (writing first and reaping second races the shell).
+          aborted = true;
+          void finalize(124, output.fullOutput());
+          return;
+        }
+        opts.signal.addEventListener('abort', onAbort, { once: true });
       }
       try {
         proc.stdin.write(payload);
       } catch {
-        void finalize(1, rawBuffer);
+        void finalize(1, output.fullOutput());
       }
     });
   }
@@ -499,6 +749,19 @@ async function writeLogSafe(logPath: string, content: string): Promise<void> {
 /** Disposable one-shot execution for isolated commands or when `opts.oneShot` is set. */
 export async function runDisposableShell(command: string, opts: ExecOptions): Promise<ExecResult> {
   const started = Date.now();
+  // A signal aborted before the command starts must not run it at all:
+  // spawning first and SIGTERMing second races the shell, which can execute
+  // the command before the signal lands.
+  if (opts.signal?.aborted) {
+    return {
+      exitCode: 124,
+      timedOut: false,
+      aborted: true,
+      output: '',
+      durationMs: Date.now() - started,
+      cwd: opts.cwd,
+    };
+  }
   const child = execa(command, {
     shell: '/bin/sh',
     cwd: opts.cwd,
@@ -511,6 +774,8 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.stdin !== undefined ? { input: opts.stdin } : { stdin: 'ignore' }),
   });
+  // Detached spawn: the child leads its own process group, so pgid === pid.
+  if (child.pid !== undefined) opts.onSpawn?.({ pid: child.pid, pgid: child.pid });
   let timedOut = false;
   let aborted = false;
   const grace = opts.killGraceMs ?? 5_000;
@@ -542,7 +807,10 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
   clearTimeout(timer);
   if (graceTimer) clearTimeout(graceTimer);
   opts.signal?.removeEventListener('abort', onAbort);
-  if (child.pid !== undefined) killGroup(child.pid, 'SIGKILL');
+  if (child.pid !== undefined) {
+    killGroup(child.pid, 'SIGKILL');
+    opts.onExit?.({ pid: child.pid, pgid: child.pid });
+  }
   const raw = typeof result.all === 'string' ? result.all : '';
   const output = opts.redact ? opts.redact(raw) : raw;
   if (opts.logPath) await writeFile(opts.logPath, output, { mode: 0o600 });
@@ -553,6 +821,7 @@ export async function runDisposableShell(command: string, opts: ExecOptions): Pr
     output,
     durationMs: Date.now() - started,
     cwd: opts.cwd,
+    ...(child.pid !== undefined ? { pgid: child.pid } : {}),
   };
 }
 

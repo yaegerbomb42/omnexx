@@ -37,7 +37,7 @@ import { writeDaemonControl } from '../../src/autonomous/state.js';
 import { AutonomousStateStore } from '../../src/autonomous/state-store.js';
 import { VerificationPipeline } from '../../src/autonomous/verification-pipeline.js';
 import { WorktreeManager } from '../../src/autonomous/worktree-manager.js';
-import { JsonFileBudgetLedger } from '../../src/core/budgetGovernor.js';
+import { BudgetLedgerCorruptError, JsonFileBudgetLedger } from '../../src/core/budgetGovernor.js';
 import { pidAlive } from '../../src/core/lock.js';
 import { SandboxSession } from '../../src/sandbox/session.js';
 import { checkCommand } from '../../src/security/command-policy.js';
@@ -456,8 +456,68 @@ const GENEROUS_CAPS = {
   max_unproductive_spend_usd: 10_000,
 };
 
+it('a checkpoint that blocks the event loop does not false-stall a healthy task', async () => {
+  class BlockingWorktrees extends WorktreeManager {
+    override async checkpointTree(
+      taskId: string,
+      message?: string,
+    ): Promise<{ commitSha: string; treeHash: string }> {
+      const until = Date.now() + 1200;
+      while (Date.now() < until) {
+        // Synchronous CPU work: no timer (watchdog, heartbeat) can fire.
+      }
+      return super.checkpointTree(taskId, message);
+    }
+  }
+  const rig = await makeRig();
+  rig.enqueue('good-task');
+  const daemon = rig.makeDaemon({
+    watchdogStallMs: 400,
+    worktrees: new BlockingWorktrees({ repoRoot: rig.repo }),
+  });
+  await daemon.boot();
+  await daemon.runCycle();
+  await stopDaemon(rig, daemon);
+
+  expect(rig.store.getDoneEntry('good-task')).not.toBeNull();
+  expect(rig.store.getTombstone('good-task')).toBeNull();
+  expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+});
+
+it('slow checkpoint and diff re-collection do not false-stall a healthy task', async () => {
+  class SlowWorktrees extends WorktreeManager {
+    override async checkpointTree(
+      taskId: string,
+      message?: string,
+    ): Promise<{ commitSha: string; treeHash: string }> {
+      await sleep(1200);
+      return super.checkpointTree(taskId, message);
+    }
+  }
+  class SlowVerifier extends VerificationPipeline {
+    override async collectDiff(worktreePath: string) {
+      await sleep(1200);
+      return super.collectDiff(worktreePath);
+    }
+  }
+  const rig = await makeRig();
+  rig.enqueue('good-task');
+  const daemon = rig.makeDaemon({
+    watchdogStallMs: 400,
+    worktrees: new SlowWorktrees({ repoRoot: rig.repo }),
+    verifier: new SlowVerifier({ runCommand: greenCommands }),
+  });
+  await daemon.boot();
+  await daemon.runCycle();
+  await stopDaemon(rig, daemon);
+
+  expect(rig.store.getDoneEntry('good-task')).not.toBeNull();
+  expect(rig.store.getTombstone('good-task')).toBeNull();
+  expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+});
+
 describe('chaos: corrupt budget ledger fails closed', { timeout: 180_000 }, () => {
-  it('gate refuses, recording throws, corrupt bytes are not overwritten, restart stays closed', async () => {
+  it('gate refuses, recording throws, history is quarantined, restart stays closed', async () => {
     const dir = await tempDir('omnexx-ledger-');
     const ledgerPath = join(dir, 'budget_ledger.json');
     const { gate, ledger } = buildDaemonBudgetGate({
@@ -476,28 +536,26 @@ describe('chaos: corrupt budget ledger fails closed', { timeout: 180_000 }, () =
     expect(entries.reduce((s, e) => s + e.tokens, 0)).toBe(400);
 
     // Corrupt the ledger mid-run (torn write / truncation).
-    const corruptBytes = '[{"at":1,"usd":0.01';
-    await writeFile(ledgerPath, corruptBytes, 'utf8');
+    await writeFile(ledgerPath, '[{"at":1,"usd":0.01', 'utf8');
 
-    // The gate refuses work (fail-closed throw) instead of reading $0.
-    // (check() throws synchronously on main: evaluateBudgetGate is called
-    // inside Promise.resolve, so the throw escapes before a promise exists.)
-    expect(() => gate.check(Date.now())).toThrow(/Fail-closed/);
-    // Recording refuses instead of zeroing history.
+    // The gate fails closed; recording refuses instead of zeroing history.
+    expect((await gate.check(Date.now())).ok).toBe(false);
     expect(() => record({ taskId: 't1', inputTokens: 1, outputTokens: 1, usd: 0.01 })).toThrow(
-      /Fail-closed/,
+      BudgetLedgerCorruptError,
     );
-    expect(() => ledger.entries()).toThrow(/Fail-closed/);
-    // The refused record did not overwrite the corrupt file: the bytes a
-    // human needs to inspect/repair are still exactly what was on disk.
-    expect(await readFile(ledgerPath, 'utf8')).toBe(corruptBytes);
+    // JSON-store specifics: the corrupt file was quarantined, not overwritten.
+    const names = await readdir(dir);
+    expect(names.some((n) => n.startsWith('budget_ledger.json.corrupt-'))).toBe(true);
 
     // Restart: a fresh ledger instance over the same path stays fail-closed
-    // until a human repairs the file.
+    // (the .corrupt marker) until a human inspects and removes it.
     const restarted = new JsonFileBudgetLedger(ledgerPath);
-    expect(() => restarted.entries()).toThrow(/Fail-closed/);
+    expect(() => restarted.entries()).toThrow(BudgetLedgerCorruptError);
 
-    // Human recovery: restore valid history; the ledger reads again.
+    // Human recovery: restore the quarantined history, remove the marker.
+    const quarantined = names.find((n) => n.startsWith('budget_ledger.json.corrupt-'))!;
+    const history = await readFile(join(dir, quarantined), 'utf8');
+    expect(history).toContain('"usd":0.01'); // pre-corruption bytes preserved
     await writeFile(
       ledgerPath,
       JSON.stringify([
@@ -506,6 +564,7 @@ describe('chaos: corrupt budget ledger fails closed', { timeout: 180_000 }, () =
       ]),
       'utf8',
     );
+    await rm(`${ledgerPath}.corrupt`, { force: true });
     expect(restarted.entries()).toHaveLength(2);
   });
 
@@ -601,7 +660,11 @@ describe('chaos: Stage 3 restoration', { timeout: 180_000 }, () => {
     };
     const pipeline = new VerificationPipeline({ runCommand: throwing });
     const diff = await pipeline.collectDiff(repo);
-    await expect(pipeline.runStage3(repo, diff)).rejects.toThrow('runner exploded');
+    // The proof fails closed as a FAIL result (never a pass, never a
+    // crash that skips restoration): the runner error is the diagnostic.
+    const result = await pipeline.runStage3(repo, diff);
+    expect(result.status).toBe('fail');
+    expect(result.diagnostics.join(' ')).toContain('runner exploded');
 
     const after = await readFile(join(repo, 'src', 'a.ts'), 'utf8');
     expect(after).toBe(implementation);
@@ -649,7 +712,7 @@ describe('chaos: Stage 3 restoration', { timeout: 180_000 }, () => {
 // ---------------------------------------------------------------------------
 
 describe('chaos: crash recovery', { timeout: 240_000 }, () => {
-  it('crash after branch push, before the outcome write: work lands exactly once, no duplicate PR', async () => {
+  it('crash after branch push, before the outcome write: boot marks done branch-only, no duplicate PR', async () => {
     const rig = await makeRig();
     const taskId = rig.enqueue('crash-ship-task');
     rig.store.popNextTask();
@@ -668,20 +731,18 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
       worktreePath: info.path,
       baseCommitSha: baseSha,
     });
-    await sleep(10); // lease ages past the zero threshold below
+    const tipBefore = await rig.targetTip();
 
-    const daemon = rig.makeDaemon({ staleLeaseMs: 0 });
+    const daemon = rig.makeDaemon();
     await daemon.boot();
-    await daemon.runCycle();
     await stopDaemon(rig, daemon);
 
-    // Recovered: the task completed, the target advanced exactly once
-    // (baseline + one ship), and no PR was ever created.
-    expect(rig.store.getDoneEntry('crash-ship-task')).not.toBeNull();
-    expect(rig.store.getTombstone('crash-ship-task')).toBeNull();
-    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
-    const log = (await git(rig.bare, ['log', '--oneline', TARGET])).stdout.trim().split('\n');
-    expect(log).toHaveLength(2);
+    const done = rig.store.getDoneEntry('crash-ship-task');
+    expect(done).not.toBeNull();
+    expect(done?.deliveryMode).toBe('auto:branch-only');
+    expect(rig.store.getTask(taskId)).toBeNull();
+    // No second ship attempt: target untouched, gh never asked to create.
+    expect(await rig.targetTip()).toBe(tipBefore);
     expect(rig.ghCalls.filter((c) => c[1] === 'create')).toHaveLength(0);
     expect(existsSync(info.path)).toBe(false);
   });

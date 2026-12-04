@@ -203,6 +203,13 @@ export function checkDaemonCommand(command: string, ctx: PolicyContext): DaemonC
   if (!base.allowed) return { allowed: false, rule: base.rule, reason: base.reason };
   for (const { pattern, rule, reason } of DAEMON_DENY) {
     if (!pattern.test(command)) continue;
+    if (rule === 'network-fetch' && ctx.allowNetwork) {
+      // The operator enabled [autonomous.safety] allow_network_in_bash: the
+      // command policy already allowed the fetch under that knob, so the
+      // daemon firewall must not re-deny it. (Package installs stay denied
+      // by the policy's daemon mode regardless — they execute code.)
+      continue;
+    }
     if (rule === 'path-traversal') {
       // Only a traversal that actually escapes the worktree is a violation:
       // resolve every `..`-bearing token against the root and check containment.

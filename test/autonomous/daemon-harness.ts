@@ -58,6 +58,7 @@ import {
 import { TriageEngine } from '../../src/autonomous/triage.js';
 import { assertPathAllowed } from '../../src/autonomous/tool-guard.js';
 import {
+  fingerprintWorktreeDiff,
   VerificationPipeline,
   type VerificationResult,
   type VerificationTask,
@@ -413,6 +414,8 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [diagnostic],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      verifiedDiffFingerprint: '',
+      verifiedFiles: [],
       failedTestIds: [],
     });
     if (scenario === 'flaky-test') {
@@ -427,6 +430,9 @@ class MockVerifier extends VerificationPipeline {
       if (scenario !== undefined) this.outcomes.failed.add(scenario);
       return fail(`verification failed: ${result.stderr.trim().slice(0, 200)}`);
     }
+    // Fingerprint the real diff so the daemon's verify→ship TOCTOU check sees
+    // the same values the production pipeline would produce.
+    const diff = await this.collectDiff(worktreePath);
     return {
       outcome: 'PASS',
       repairRound: 0,
@@ -434,6 +440,8 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+      verifiedFiles: diff.files,
       failedTestIds: [],
     };
   }
@@ -623,6 +631,12 @@ export interface DaemonHarnessOptions {
   provider?: ScriptedMockLLMProvider;
   /** Crash injection: return true to hang forever at that phase for that task. */
   hang?: HangPredicate;
+  /** Replace the scripted MockTaskExecutor (process-control tests). */
+  executorOverride?: TaskExecutor;
+  watchdogStallMs?: number;
+  watchdogIntervalMs?: number;
+  stallSettleMs?: number;
+  shutdownGraceMs?: number;
   /** What the mock shipper pretends happened (default: a normal merge). */
   shipMode?: ShipMode;
   logger?: DaemonLogger;
@@ -643,6 +657,8 @@ export interface DaemonHarness {
   repoRoot: string;
   outcomes: HarnessOutcomes;
   logs: string[];
+  /** Registry home (runs/daemon-<taskId>) the daemon binds per task. */
+  registryHome: string;
 }
 
 /**
@@ -700,12 +716,19 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
   const daemon = new AutonomousDaemon({
     repoRoot: opts.repoRoot,
     daemonDir,
+    // Isolate the per-task process registry (runs/daemon-<taskId>) under
+    // the daemon dir so tests never touch the real ~/.omnexx (and the
+    // registry files stay inside the already-ignored .omnexx tree).
+    paths: {
+      home: join(daemonDir, 'registry-home'),
+      configHome: join(daemonDir, 'registry-config'),
+    },
     store,
     clock,
     discovery: new MockDiscovery(opts.repoRoot, opts.scenarios ?? SCENARIO_IDS, outcomes),
     triage: new TriageEngine(store, { repoRoot: opts.repoRoot, now: () => clock.now() }),
     planner: new MockPlanner(outcomes, opts.hang),
-    executor,
+    executor: opts.executorOverride ?? executor,
     verifier,
     shipper,
     worktrees: realWorktrees,
@@ -715,7 +738,12 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
     idleSleepBaseMs: opts.idleSleepBaseMs ?? 1000,
     idleSleepMaxMs: opts.idleSleepMaxMs ?? 1000,
     headPollMs: opts.headPollMs ?? 3_600_000,
-    watchdogStallMs: 300_000,
+    watchdogStallMs: opts.watchdogStallMs ?? 300_000,
+    ...(opts.watchdogIntervalMs !== undefined
+      ? { watchdogIntervalMs: opts.watchdogIntervalMs }
+      : {}),
+    ...(opts.stallSettleMs !== undefined ? { stallSettleMs: opts.stallSettleMs } : {}),
+    ...(opts.shutdownGraceMs !== undefined ? { shutdownGraceMs: opts.shutdownGraceMs } : {}),
   });
 
   return {
@@ -732,5 +760,6 @@ export function createDaemonHarness(opts: DaemonHarnessOptions): DaemonHarness {
     repoRoot: opts.repoRoot,
     outcomes,
     logs,
+    registryHome: join(daemonDir, 'registry-home'),
   };
 }

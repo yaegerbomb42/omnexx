@@ -138,6 +138,31 @@ describe('TaskCircuitBreaker — identical tool errors', () => {
     expect(breaker.currentTurn).toBe(0);
     expect(breaker.evaluateTurn(failing()).trip).toBeUndefined();
   });
+
+  it('beginTask recreates the AbortController so the breaker is reusable', () => {
+    const failing = (): TurnOutcome => ({
+      isReadOnly: false,
+      toolName: 'bash',
+      errorContent: IDENTICAL_STDERR,
+    });
+    const firstSignal = breaker.signal;
+    breaker.evaluateTurn(failing());
+    breaker.evaluateTurn(failing());
+    breaker.evaluateTurn(failing());
+    expect(breaker.isTripped).toBe(true);
+    expect(firstSignal.aborted).toBe(true);
+    breaker.beginTask();
+    // A fresh, un-aborted signal: the next task's work is not cancelled by
+    // the previous task's trip.
+    expect(breaker.signal).not.toBe(firstSignal);
+    expect(breaker.signal.aborted).toBe(false);
+    expect(breaker.evaluateTurn(okTurn()).trip).toBeUndefined();
+    // And an explicit abort does not poison the task after that either.
+    breaker.abort('watchdog stall');
+    expect(breaker.signal.aborted).toBe(true);
+    breaker.beginTask();
+    expect(breaker.signal.aborted).toBe(false);
+  });
 });
 
 describe('TaskCircuitBreaker — tree cycles, stalls, ceilings, leases', () => {
@@ -329,6 +354,87 @@ describe('WatchdogMonitor', () => {
     watchdog.stop();
   });
 
+  it('clearChildProcessGroup only clears a matching registration', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(1111, 'task-1');
+    // A stale exit for a different (older) group must not clear the live one.
+    watchdog.clearChildProcessGroup(9999);
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([1111]);
+    watchdog.stop();
+  });
+
+  it('a cleared (exited) pgid is never signaled by a later stall', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(2222, 'task-1');
+    watchdog.clearChildProcessGroup(2222); // command exited normally
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([]);
+    watchdog.stop();
+  });
+
+  it('the stall latch resets even when onStall throws', async () => {
+    let calls = 0;
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: () => undefined,
+      onStall: () => {
+        calls++;
+        if (calls === 1) throw new Error('onStall exploded');
+      },
+    });
+    watchdog.noteProgress('task-1');
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('onStall exploded');
+    // Latch + progress clock were reset: a second stall can still fire.
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(calls).toBe(2);
+    watchdog.stop();
+  });
+
+  it('the killed pgid is not re-signaled on a subsequent stall', async () => {
+    const killed: number[] = [];
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      killProcessGroup: (pgid) => {
+        killed.push(pgid);
+      },
+      onStall: () => undefined,
+    });
+    watchdog.noteProgress('task-1');
+    watchdog.registerChildProcessGroup(3333, 'task-1');
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([3333]);
+    clock.advance(60_000);
+    expect(await watchdog.checkStall(clock.now())).toBe(true);
+    expect(killed).toEqual([3333]); // not killed twice: registration cleared
+    watchdog.stop();
+  });
+
   it('start/stop are safe to call repeatedly', () => {
     const watchdog = new WatchdogMonitor({
       intervalMs: 60_000,
@@ -340,5 +446,186 @@ describe('WatchdogMonitor', () => {
     watchdog.start();
     watchdog.stop();
     watchdog.stop();
+  });
+
+  it('a throwing onStall still resets the stall latch', async () => {
+    let stalls = 0;
+    const watchdog = new WatchdogMonitor({
+      stallMs: 60_000,
+      now: () => clock.now(),
+      onStall: () => {
+        stalls++;
+        throw new Error('quarantine exploded');
+      },
+    });
+    watchdog.noteProgress('task-1');
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('quarantine exploded');
+    expect(stalls).toBe(1);
+    // The latch reset: after another stallMs of silence the watchdog fires
+    // again instead of staying wedged on `stalling = true` forever.
+    clock.advance(60_000);
+    await expect(watchdog.checkStall(clock.now())).rejects.toThrow('quarantine exploded');
+    expect(stalls).toBe(2);
+    watchdog.stop();
+  });
+
+  // Responsive-time accounting (the timer path, driven via tick()): stall
+  // time accrues only while the event loop can run timers. A tick that
+  // fires late in real time proves the loop was blocked — progress
+  // heartbeats were starved alongside the tick, so the blocked excess is
+  // not evidence of a hung turn. Lateness is measured on a real monotonic
+  // clock (tick's second argument), never on the injected clock: tests
+  // that jump a FakeClock must still see stalls. Regression for the
+  // daemon-v2 stall race: synchronous work in a turn (or a loaded loop)
+  // must not false-stall a healthy task, while a genuinely hung turn
+  // (loop responsive, no progress) still does.
+  describe('tick() responsive-time accounting', () => {
+    const makeWatchdog = (stalls: { stalledForMs: number }[]): WatchdogMonitor =>
+      new WatchdogMonitor({
+        intervalMs: 100,
+        stallMs: 400,
+        now: () => clock.now(),
+        onStall: (info) => {
+          stalls.push(info);
+        },
+      });
+
+    // Advance both clocks together (production: the injected clock is
+    // real time) and tick. A single large advance simulates a blocked
+    // loop: the tick due after 100ms arrives `advanceMs` late.
+    const tickAfter = async (
+      watchdog: WatchdogMonitor,
+      real: { now: number },
+      advanceMs: number,
+    ): Promise<boolean> => {
+      clock.advance(advanceMs);
+      real.now += advanceMs;
+      return watchdog.tick(clock.now(), real.now);
+    };
+
+    it('a block before the first tick does not stall (baseline is start)', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      watchdog.noteProgress('task-1');
+      watchdog.start();
+      // Synchronous work blocks the loop for 5s before the watchdog's
+      // first tick ever fires (fast setup reaching a blocking checkpoint
+      // inside the first interval — the CI failure mode). The first tick
+      // must credit the blocked gap measured from start().
+      clock.advance(5000);
+      expect(await watchdog.tick(clock.now(), performance.now() + 5000)).toBe(false);
+      expect(stalls).toEqual([]);
+      watchdog.stop();
+    });
+
+    it('on-schedule ticks stall after stallMs of ticking silence', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      for (let i = 0; i < 3; i++) {
+        expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      expect(stalls).toEqual([{ taskId: 'task-1', stalledForMs: 400 }]);
+      watchdog.stop();
+    });
+
+    it('a late tick (loop blocked far past stallMs) does not stall', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      // The loop was blocked for 5s: the tick due 100ms after the prime
+      // fires 5000ms later. Only one interval of responsive time is
+      // credited for it (100 prime + 100 blocked tick = 200).
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      expect(watchdog.stalledForMs).toBe(200);
+      expect(stalls).toEqual([]);
+      watchdog.stop();
+    });
+
+    it('responsive silence after a block still stalls', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      // The loop is responsive again and the turn makes no progress:
+      // 200 more ms of ticking silence completes the 400ms stall budget.
+      expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      expect(stalls).toHaveLength(1);
+      watchdog.stop();
+    });
+
+    it('merely-late ticks still accrue responsive time and stall', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      // Each tick arrives 50ms late (150ms wall per 100ms interval): the
+      // 50ms excess credits, 100ms of responsive silence accrues per
+      // tick, so the 3rd stalls (100 prime + 3×100 = 400). Real timers
+      // are routinely a few ms late; crediting full gaps on any lateness
+      // would never let silence accrue (a hung planner never stalled).
+      for (let i = 0; i < 2; i++) {
+        expect(await tickAfter(watchdog, real, 150)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 150)).toBe(true);
+      watchdog.stop();
+    });
+
+    it('repeated blocks with heartbeat notes between never stall', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      // Production shape: a phase blocks the loop 1200ms, then yields —
+      // the heartbeat timer fires and notes progress. Repeated blocks
+      // with progress between them never accumulate a stall.
+      for (let i = 0; i < 6; i++) {
+        expect(await tickAfter(watchdog, real, 1200)).toBe(false);
+        watchdog.noteProgress('task-1');
+      }
+      expect(stalls).toEqual([]);
+      watchdog.stop();
+    });
+
+    it('progress noted after a block resets the responsive clock', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      watchdog.noteProgress('task-1');
+      for (let i = 0; i < 3; i++) {
+        expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      watchdog.stop();
+    });
+
+    it('an injected-clock jump with on-schedule real ticks still stalls', async () => {
+      // FakeClock-driven embedders (daemon tests) jump the injected clock
+      // past the stall window while real ticks fire on schedule: the jump
+      // is silence, not a blocked loop, and must stall.
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      clock.advance(5000); // injected clock jumps; real time does not
+      real.now += 100;
+      expect(await watchdog.tick(clock.now(), real.now)).toBe(true);
+      expect(stalls).toHaveLength(1);
+      watchdog.stop();
+    });
   });
 });

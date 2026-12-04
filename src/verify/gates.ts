@@ -38,6 +38,12 @@ export interface GateResult {
   logFile: string;
   /** Ran only the tests related to the changed files (a red loop check settled early). */
   narrowed?: boolean;
+  /**
+   * The gate did not run at all (e.g. its required start script does not exist
+   * yet). A skipped result is not evidence: it must not count as a pass with
+   * 0 tests, nor as a test-count drop against the baseline.
+   */
+  skipped?: boolean;
   /** Affected-test selection behind this run: specs run, suite size, reason, fallback. */
   selection?: AffectedSelection;
   /** Answered by the re-run stagnation guard: the tree is unchanged since this failure. */

@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { readJson, writeJsonAtomic } from './atomic.js';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { readJson, writeFileAtomicSync, writeJsonAtomic } from './atomic.js';
 
 /** Price per token for a model's input and output. */
 export interface ModelPrices {
@@ -105,12 +105,69 @@ export interface LedgerEntry {
   taskId: string;
   /** True for the zero-cost marker a SHIP writes; resets the unproductive-spend clock. */
   shipped: boolean;
+  /**
+   * True for the zero-cost marker a human circuit reset writes. Like a SHIP
+   * marker it breaks the unproductive-spend run, so the derived circuit state
+   * stays closed across restarts until new unproductive spend accrues.
+   */
+  circuitReset?: boolean;
 }
 
 /** Persistence for the daemon's rolling spend ledger. */
 export interface BudgetLedger {
   entries(): LedgerEntry[];
   record(entry: LedgerEntry): void;
+}
+
+/**
+ * The ledger on disk is unreadable or malformed. Thrown by
+ * {@link JsonFileBudgetLedger.entries} (and therefore by `record`, which reads
+ * first) so spend accounting fails closed: the budget gate turns this into
+ * not-ok and the governor opens its circuit breaker, instead of the old
+ * behaviour of silently reading zero spend and overwriting history.
+ */
+export class BudgetLedgerCorruptError extends Error {
+  readonly path: string;
+  /** Where the corrupt file was quarantined, when the rename succeeded. */
+  readonly quarantinedTo: string | undefined;
+
+  constructor(path: string, reason: string, quarantinedTo?: string, cause?: unknown) {
+    super(
+      `budget ledger at ${path} is corrupt: ${reason}` +
+        (quarantinedTo !== undefined ? ` (quarantined to ${quarantinedTo})` : ''),
+      cause !== undefined ? { cause } : undefined,
+    );
+    this.name = 'BudgetLedgerCorruptError';
+    this.path = path;
+    this.quarantinedTo = quarantinedTo;
+  }
+}
+
+/**
+ * Strict shape check for one ledger entry. Every field must be present and
+ * well-typed, numbers finite and non-negative — a single malformed entry
+ * poisons the ledger (returns null) rather than slipping NaN/Infinity into
+ * the governor's sums, where every cap comparison would silently pass.
+ */
+function validateLedgerEntry(raw: unknown): LedgerEntry | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const e = raw as Record<string, unknown>;
+  const { at, usd, tokens, taskId, shipped } = e;
+  if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof taskId !== 'string') return null;
+  if (typeof shipped !== 'boolean') return null;
+  const circuitReset = e.circuitReset;
+  if (circuitReset !== undefined && typeof circuitReset !== 'boolean') return null;
+  return {
+    at,
+    usd,
+    tokens,
+    taskId,
+    shipped,
+    ...(circuitReset !== undefined ? { circuitReset } : {}),
+  };
 }
 
 /** In-memory ledger (tests, or a daemon that persists elsewhere). */
@@ -122,56 +179,117 @@ export class MemoryBudgetLedger implements BudgetLedger {
   }
 
   record(entry: LedgerEntry): void {
+    if (validateLedgerEntry(entry) === null) {
+      throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
+    }
     this.list.push(entry);
   }
 }
 
 /**
- * JSON-file ledger under `.omnexx/` (default `budget_ledger.json`). There is no SQLite
- * state store in this repo, so per the daemon spec the ledger is a JSON file, not a
- * second SQLite wrapper; the shared table name `budget_ledger` is kept as the file stem
- * so a future SQLite migration can adopt it without renaming callers.
+ * JSON-file ledger under `.omnexx/` (default `budget_ledger.json`). The
+ * production daemon ledger is SQLite (`SqliteBudgetLedger` over the state
+ * store's `budget_entries` table); this JSON ledger remains as the
+ * one-boot migration source for pre-unification installs and as a test
+ * seam. The shared table name `budget_ledger` is kept as the file stem.
+ *
+ * Integrity contract (fail closed):
+ * - Writes are crash-safe (fsync'd atomic rename, random tmp suffix).
+ * - A missing file is a legitimately empty ledger.
+ * - Anything else unreadable — bad JSON, a non-array root, one malformed
+ *   entry — is corruption: the file is quarantined to
+ *   `budget_ledger.json.corrupt-<timestamp>-<rand>`, a `budget_ledger.json.corrupt`
+ *   marker is left behind, and {@link BudgetLedgerCorruptError} is thrown.
+ *   The marker keeps every later read (including after a restart, when the
+ *   quarantined file's absence would otherwise read as "empty") fail-closed
+ *   until a human inspects the quarantine and removes the marker.
+ * - `record()` reads first, so corruption makes it throw instead of
+ *   overwriting history with a fresh one-entry ledger.
  */
 export class JsonFileBudgetLedger implements BudgetLedger {
   constructor(private readonly path: string) {}
 
+  private get corruptMarkerPath(): string {
+    return `${this.path}.corrupt`;
+  }
+
   entries(): LedgerEntry[] {
+    if (existsSync(this.corruptMarkerPath)) {
+      throw new BudgetLedgerCorruptError(
+        this.path,
+        'previously quarantined; inspect the .corrupt-* file, restore or repair the ledger, ' +
+          'then remove the .corrupt marker to recover',
+      );
+    }
     let raw: string;
     try {
       raw = readFileSync(this.path, 'utf8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw new Error(
-        `Fail-closed: unable to read budget ledger ${this.path}: ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
+      throw this.quarantine(`unreadable ledger: ${(err as Error).message}`, err);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error(
-        `Fail-closed: budget ledger ${this.path} contains corrupt JSON: ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
+      throw this.quarantine(`invalid JSON: ${(err as Error).message}`, err);
     }
     if (!Array.isArray(parsed)) {
-      throw new Error(`Fail-closed: budget ledger ${this.path} must be a JSON array`);
+      throw this.quarantine('ledger root is not an array');
     }
-    return (parsed as LedgerEntry[]).filter(
-      (e) => typeof e.at === 'number' && typeof e.usd === 'number',
-    );
+    const entries: LedgerEntry[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const entry = validateLedgerEntry(parsed[i]);
+      if (entry === null) {
+        throw this.quarantine(`entry ${i} is malformed: ${JSON.stringify(parsed[i])}`);
+      }
+      entries.push(entry);
+    }
+    return entries;
   }
 
   record(entry: LedgerEntry): void {
+    // Validate before writing: a malformed entry (e.g. a NaN cost from a
+    // pricing slip) must fail here, loudly, instead of poisoning the file
+    // so the next read quarantines the whole history.
+    if (validateLedgerEntry(entry) === null) {
+      throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
+    }
+    // Reads first: on corruption this throws before any write, so history is
+    // never silently replaced by a fresh ledger.
     const all = [...this.entries(), entry];
     // Drop anything older than the longest window (24 h) plus an hour of slack.
     const cutoff = entry.at - 25 * 3_600_000;
     const kept = all.filter((e) => e.at > cutoff);
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp-${process.pid}`;
-    writeFileSync(tmp, `${JSON.stringify(kept)}\n`, 'utf8');
-    renameSync(tmp, this.path);
+    writeFileAtomicSync(this.path, `${JSON.stringify(kept)}\n`);
+  }
+
+  /** Quarantine the corrupt file, leave the fail-closed marker, log loudly. */
+  private quarantine(reason: string, cause?: unknown): BudgetLedgerCorruptError {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const quarantinedTo = `${this.path}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
+    let moved: string | undefined;
+    try {
+      renameSync(this.path, quarantinedTo);
+      moved = quarantinedTo;
+    } catch {
+      // The file may already be gone (unreadable-ledger path); the marker
+      // below still keeps reads fail-closed.
+    }
+    try {
+      writeFileAtomicSync(
+        this.corruptMarkerPath,
+        `${JSON.stringify({ at: Date.now(), reason, quarantinedTo: moved ?? null }, null, 2)}\n`,
+      );
+    } catch {
+      // Marker write failed; the thrown error still fails this read closed.
+    }
+    console.error(
+      `[omnexx] BUDGET LEDGER CORRUPT at ${this.path}: ${reason}. ` +
+        `Quarantined to ${moved ?? '(rename failed)'}. ` +
+        `Budget enforcement is fail-closed until a human inspects the quarantine and removes ${this.corruptMarkerPath}.`,
+    );
+    return new BudgetLedgerCorruptError(this.path, reason, moved, cause);
   }
 }
 
@@ -244,6 +362,10 @@ export interface FrozenContext {
   stepCursor: number;
   frozenAt: number;
   status: 'PAUSED_BUDGET';
+  /** Budget refusal code that froze the task (e.g. `BUDGET_WINDOW_EXCEEDED`). */
+  budgetCode?: string;
+  /** Earliest epoch ms the task may resume, when the refusal carried one. */
+  resumeAt?: number;
 }
 
 /** Grace for the in-flight tool call to finish before a freeze checkpoints. */
@@ -260,7 +382,8 @@ export class DaemonBudgetGovernor {
   private readonly caps: DaemonBudgetCaps;
   private readonly onEvent: ((event: BudgetEvent) => void) | undefined;
   private readonly now: () => number;
-  private circuitOpen = false;
+  /** Latch so CIRCUIT_BREAKER_TRIP is emitted once per open episode. */
+  private circuitTripNotified = false;
   private readonly pausedUntil = new Map<string, number>();
 
   constructor(options: DaemonBudgetGovernorOptions) {
@@ -303,44 +426,104 @@ export class DaemonBudgetGovernor {
     return { hourTokens: hour.tokens, hourUsd: hour.usd, dayTokens: day.tokens, dayUsd: day.usd };
   }
 
-  /** Consecutive spend since the last SHIP marker. */
+  /** Consecutive spend since the last SHIP (or human circuit-reset) marker. */
   unproductiveSpend(): number {
     const entries = this.ledger.entries();
     let sum = 0;
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
       if (e === undefined) break;
-      if (e.shipped) break;
+      if (e.shipped || e.circuitReset) break;
       sum += e.usd;
     }
     return sum;
   }
 
+  /**
+   * Unproductive-spend circuit state, DERIVED from the ledger at check time:
+   * open exactly when the spend since the last SHIP/reset marker has reached
+   * the cap. Restart-safe by construction — a daemon that dies with the
+   * circuit open boots with it still open, instead of resuming spend.
+   */
   isCircuitOpen(): boolean {
-    return this.circuitOpen;
+    let spend: number;
+    try {
+      spend = this.unproductiveSpend();
+    } catch (err) {
+      // A corrupt ledger is an open circuit: refuse spend until inspected.
+      if (err instanceof BudgetLedgerCorruptError) return true;
+      throw err;
+    }
+    return spend > 0 && spend >= this.caps.unproductiveUsd;
   }
 
-  /** Human inspection is done; close the breaker so tasks may run again. */
+  /**
+   * Human inspection is done; close the breaker so tasks may run again. The
+   * reset is persisted as a zero-cost ledger marker, so the derived state
+   * stays closed across restarts until new unproductive spend accrues.
+   */
   resetCircuitBreaker(): void {
-    this.circuitOpen = false;
+    this.ledger.record({
+      at: this.now(),
+      usd: 0,
+      tokens: 0,
+      taskId: '',
+      shipped: false,
+      circuitReset: true,
+    });
+    this.circuitTripNotified = false;
   }
 
   /** Record a SHIP: resets the unproductive-spend clock. */
   recordShip(taskId: string): void {
     this.ledger.record({ at: this.now(), usd: 0, tokens: 0, taskId, shipped: true });
+    this.circuitTripNotified = false;
   }
 
   /**
-   * Pre-flight check for the next model call, then record it when allowed. Returns the
-   * abort action the daemon must take when blocked (`QUARANTINE` on a task-cap trip,
-   * `BUDGET_PAUSE` on a window trip, `CIRCUIT_BREAKER` on unproductive spend).
+   * Pre-flight a model call against every cap WITHOUT recording it: the
+   * caller reserves the call's worst-case estimate, runs the call, then
+   * {@link settle}s the actuals. A denied reservation means the call must not
+   * run at all — the returned decision carries the abort action
+   * (`QUARANTINE` on a task-cap trip, `BUDGET_PAUSE` on a window trip,
+   * `CIRCUIT_BREAKER` on unproductive spend).
+   *
+   * The unproductive-spend circuit is checked in its current (derived)
+   * state; a call that crosses the cap is allowed to settle, after which the
+   * derived state opens and further reservations are refused. Overshoot is
+   * therefore bounded by one call's actuals.
+   *
+   * A corrupt ledger fails closed: the call is refused and the circuit
+   * breaker opens for human inspection, rather than the read error escaping
+   * as an exception or (worse) the spend reading as zero.
    */
-  recordUsage(
-    taskId: string,
-    call: { promptTokens: number; outputTokens: number; model: string },
-  ): UsageDecision {
+  reserve(taskId: string, estimate: { tokens: number; usd: number }): UsageDecision {
+    try {
+      return this.reserveChecked(taskId, estimate);
+    } catch (err) {
+      if (err instanceof BudgetLedgerCorruptError) {
+        this.emit({
+          type: 'CIRCUIT_BREAKER_TRIP',
+          taskId,
+          detail: `budget ledger corrupt; refusing spend until inspected: ${err.message}`,
+        });
+        return {
+          allowed: false,
+          code: 'BUDGET_LEDGER_CORRUPT',
+          action: 'CIRCUIT_BREAKER',
+          detail: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private reserveChecked(taskId: string, estimate: { tokens: number; usd: number }): UsageDecision {
+    // Surface ledger corruption to reserve()'s fail-closed handler before
+    // isCircuitOpen() folds it into a plain open-circuit refusal.
+    this.ledger.entries();
     const now = this.now();
-    if (this.circuitOpen) {
+    if (this.isCircuitOpen()) {
       return {
         allowed: false,
         code: 'BUDGET_CIRCUIT_BREAKER',
@@ -360,8 +543,7 @@ export class DaemonBudgetGovernor {
     }
     if (paused !== undefined) this.pausedUntil.delete(taskId);
 
-    const cost = this.estimateCost(call.promptTokens, call.outputTokens, call.model);
-    const tokens = call.promptTokens + call.outputTokens;
+    const { tokens, usd: cost } = estimate;
     const task = this.taskUsage(taskId);
 
     if (
@@ -389,11 +571,17 @@ export class DaemonBudgetGovernor {
       windows.dayTokens + tokens > this.caps.dayTokens || windows.dayUsd + cost > this.caps.dayUsd;
     if (hourTrip || dayTrip) {
       const windowMs = hourTrip ? 3_600_000 : 24 * 3_600_000;
+      const caps = hourTrip
+        ? { tokens: this.caps.hourTokens, usd: this.caps.hourUsd }
+        : { tokens: this.caps.dayTokens, usd: this.caps.dayUsd };
+      // Resume when the window has freed enough headroom for THIS call, not
+      // merely dropped to the cap: target = cap − estimate.
       const resumeAt = this.windowRollsAt(
         windowMs,
-        hourTrip
-          ? { tokens: this.caps.hourTokens, usd: this.caps.hourUsd }
-          : { tokens: this.caps.dayTokens, usd: this.caps.dayUsd },
+        {
+          tokens: Math.max(0, caps.tokens - tokens),
+          usd: Math.max(0, caps.usd - cost),
+        },
         now,
       );
       this.pausedUntil.set(taskId, resumeAt);
@@ -412,22 +600,56 @@ export class DaemonBudgetGovernor {
       };
     }
 
-    this.ledger.record({ at: now, usd: cost, tokens, taskId, shipped: false });
+    return { allowed: true };
+  }
 
-    if (task.tokens + tokens >= this.caps.taskSoftTokens * this.caps.taskSoftWarnAt) {
+  /**
+   * Record a completed (or abandoned-but-possibly-billed) call's actuals
+   * against the ledger, after a successful {@link reserve}. Emits the
+   * soft-cap warning and, once per open episode, the circuit-breaker trip.
+   */
+  settle(taskId: string, actual: { tokens: number; usd: number }): void {
+    this.ledger.record({
+      at: this.now(),
+      usd: actual.usd,
+      tokens: actual.tokens,
+      taskId,
+      shipped: false,
+    });
+    const task = this.taskUsage(taskId);
+    if (task.tokens >= this.caps.taskSoftTokens * this.caps.taskSoftWarnAt) {
       this.emit({
         type: 'SOFT_CAP_WARNING',
         taskId,
-        detail: `task ${taskId} at ${task.tokens + tokens} / ${this.caps.taskSoftTokens} soft-cap tokens`,
+        detail: `task ${taskId} at ${task.tokens} / ${this.caps.taskSoftTokens} soft-cap tokens`,
       });
     }
-    if (this.unproductiveSpend() >= this.caps.unproductiveUsd) {
-      this.circuitOpen = true;
+    if (this.isCircuitOpen() && !this.circuitTripNotified) {
+      this.circuitTripNotified = true;
       this.emit({
         type: 'CIRCUIT_BREAKER_TRIP',
         detail: `$${this.unproductiveSpend().toFixed(2)} spent with zero SHIPs; pausing for human inspection`,
       });
     }
+  }
+
+  /**
+   * Pre-flight check for the next model call, then record it when allowed.
+   * Reserve→settle in one step for callers that already know the call's
+   * token counts; the executor/planner path reserves a worst-case estimate
+   * before the call and settles actuals after.
+   */
+  recordUsage(
+    taskId: string,
+    call: { promptTokens: number; outputTokens: number; model: string },
+  ): UsageDecision {
+    const estimate = {
+      tokens: call.promptTokens + call.outputTokens,
+      usd: this.estimateCost(call.promptTokens, call.outputTokens, call.model),
+    };
+    const decision = this.reserve(taskId, estimate);
+    if (!decision.allowed) return decision;
+    this.settle(taskId, estimate);
     return { allowed: true };
   }
 
@@ -444,6 +666,10 @@ export class DaemonBudgetGovernor {
       contextPath: string;
       checkpoint: () => Promise<string>;
       waitForCurrentCall?: () => Promise<void>;
+      /** Budget refusal code that froze the task; persisted for resume decisions. */
+      budgetCode?: string;
+      /** Earliest resume time from the refusal, when it carried one. */
+      resumeAt?: number;
     },
   ): Promise<FrozenContext> {
     if (opts.waitForCurrentCall) {
@@ -460,6 +686,8 @@ export class DaemonBudgetGovernor {
       stepCursor: opts.stepCursor,
       frozenAt: this.now(),
       status: 'PAUSED_BUDGET',
+      ...(opts.budgetCode !== undefined ? { budgetCode: opts.budgetCode } : {}),
+      ...(opts.resumeAt !== undefined ? { resumeAt: opts.resumeAt } : {}),
     };
     await writeJsonAtomic(opts.contextPath, frozen);
     return frozen;
@@ -473,6 +701,23 @@ export class DaemonBudgetGovernor {
     }
     this.pausedUntil.delete(taskId);
     return frozen;
+  }
+
+  /**
+   * Read a frozen context without thawing it (no pausedUntil mutation, no
+   * throw on a missing/mismatched file) — for resume decisions that only
+   * need the refusal code and resume time.
+   */
+  async peekFrozenContext(taskId: string, contextPath: string): Promise<FrozenContext | undefined> {
+    try {
+      const frozen = (await readJson(contextPath)) as FrozenContext;
+      if (frozen.taskId !== taskId || (frozen.status as unknown as string) !== 'PAUSED_BUDGET') {
+        return undefined;
+      }
+      return frozen;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

@@ -10,6 +10,7 @@ import {
   defaultRunCommand,
   maxComplexityInFiles,
   type RunCommand,
+  type RunCommandResult,
 } from './ast-analysis.js';
 
 export { analyzeFile, countAssertionsInFiles, maxComplexityInFiles };
@@ -161,6 +162,14 @@ export interface MeasureHealthOptions {
   /** Skip the full vitest run (faster; coverage/test counts stay 0). */
   skipTests?: boolean;
   timeoutMs?: number;
+  /**
+   * Fail closed (baseline capture): throw BaselineCaptureError when the suite
+   * timed out, its JSON report is unparsable, the suite did not really run
+   * (no tests reported), or the coverage summary is missing/unparsable —
+   * never return a zero-health vector. A red-but-parseable suite (pre-
+   * existing failures) is a valid baseline and does not throw.
+   */
+  strict?: boolean;
 }
 
 interface VitestJsonReport {
@@ -175,6 +184,53 @@ interface CoverageSummary {
 
 function countTscErrors(output: string): number {
   return output.split('\n').filter((line) => /error TS\d+/.test(line)).length;
+}
+
+/**
+ * `--project` args pinning suite runs to the fast vitest projects. Repos that
+ * define projects get unit+integration+chaos (never e2e/autonomous soak
+ * inside verification or baseline capture — both must measure the same
+ * suite); repos without projects get a bare run. Project names are detected
+ * from the vitest config/workspace files.
+ */
+export function detectVitestProjectArgs(root: string): string[] {
+  const names = new Set<string>();
+  for (const candidate of [
+    'vitest.config.ts',
+    'vitest.config.mts',
+    'vitest.config.js',
+    'vitest.config.mjs',
+    'vitest.workspace.ts',
+    'vitest.workspace.js',
+    'vitest.workspace.mjs',
+  ]) {
+    try {
+      const text = readFileSync(join(root, candidate), 'utf8');
+      for (const m of text.matchAll(/\bname\s*:\s*['"]([A-Za-z0-9_-]+)['"]/g)) {
+        if (m[1]) names.add(m[1]);
+      }
+    } catch {
+      // not present
+    }
+  }
+  if (names.size === 0) return [];
+  const fast = ['unit', 'integration', 'chaos'].filter((n) => names.has(n));
+  const pinned =
+    fast.length > 0 ? fast : [...names].filter((n) => n !== 'e2e' && n !== 'autonomous');
+  return pinned.flatMap((n) => ['--project', n]);
+}
+
+/**
+ * Baseline capture could not produce a trustworthy health vector (suite
+ * timed out, report unparsable, suite did not really run). The daemon must
+ * abort/retry the task — never proceed against a zero-health baseline,
+ * which would make every ratchet gate vacuous.
+ */
+export class BaselineCaptureError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BaselineCaptureError';
+  }
 }
 
 export function listFilesRecursive(
@@ -199,8 +255,10 @@ export function listFilesRecursive(
 
 /**
  * Measure the current health of a worktree. Runs tsc, ESLint (JSON format) and,
- * unless skipped, the full vitest suite with coverage. All tool failures are
- * reported as counts, never thrown — a broken tree still yields a vector.
+ * unless skipped, the full vitest suite with coverage. Tool failures are
+ * reported as counts — except in `strict` mode (baseline capture), where an
+ * unmeasurable suite throws BaselineCaptureError instead of yielding a
+ * zero-health vector.
  */
 export async function measureHealth(
   worktreePath: string,
@@ -252,6 +310,12 @@ export async function measureHealth(
   let branchCoveragePct = 0;
   let testSuiteDurationMs = 0;
   if (!opts.skipTests) {
+    const strict = opts.strict ?? false;
+    // A stale coverage summary from an earlier run must not be read as this
+    // run's result.
+    await rm(join(root, 'coverage', 'coverage-summary.json'), { force: true }).catch(
+      () => undefined,
+    );
     const tmpDir = await mkdtemp(join(tmpdir(), 'omnexx-health-'));
     const reportPath = join(tmpDir, 'vitest.json');
     try {
@@ -260,7 +324,12 @@ export async function measureHealth(
         [
           'vitest',
           'run',
+          ...detectVitestProjectArgs(root),
           '--coverage',
+          // A red baseline suite must still produce its coverage summary:
+          // vitest's reportOnFailure defaults to false, which would make a
+          // legitimately-failing suite look like a broken runner.
+          '--coverage.reportOnFailure',
           '--coverage.reporter=json-summary',
           '--reporter=json',
           `--outputFile=${reportPath}`,
@@ -268,25 +337,49 @@ export async function measureHealth(
         { cwd: root, timeoutMs },
       );
       testSuiteDurationMs = suite.durationMs;
+      if (strict && suite.timedOut) {
+        throw new BaselineCaptureError(
+          `baseline suite timed out after ${timeoutMs}ms — cannot capture a trustworthy baseline`,
+        );
+      }
+      let report: VitestJsonReport | undefined;
       try {
-        const report = JSON.parse(readFileSync(reportPath, 'utf8')) as VitestJsonReport;
-        passingTestCount = report.numPassedTests ?? 0;
+        report = JSON.parse(readFileSync(reportPath, 'utf8')) as VitestJsonReport;
       } catch {
+        report = undefined;
+      }
+      if (report === undefined) {
+        if (strict) {
+          throw new BaselineCaptureError(
+            `baseline vitest report missing/unparsable (suite exit ${suite.exitCode}) — refusing a zero-health baseline`,
+          );
+        }
         passingTestCount = 0;
+      } else {
+        if (strict && (report.numTotalTests === undefined || report.numTotalTests === 0)) {
+          throw new BaselineCaptureError(
+            `baseline suite reported no tests (exit ${suite.exitCode}) — the suite did not really run; refusing a zero-health baseline`,
+          );
+        }
+        passingTestCount = report.numPassedTests ?? 0;
+      }
+      try {
+        const summary = JSON.parse(
+          readFileSync(join(root, 'coverage', 'coverage-summary.json'), 'utf8'),
+        ) as CoverageSummary;
+        lineCoveragePct = summary.total?.lines?.pct ?? 0;
+        branchCoveragePct = summary.total?.branches?.pct ?? 0;
+      } catch {
+        if (strict) {
+          throw new BaselineCaptureError(
+            'baseline coverage summary missing/unparsable — refusing a zero-health baseline',
+          );
+        }
+        lineCoveragePct = 0;
+        branchCoveragePct = 0;
       }
     } finally {
-      // One health capture per task: the report tmp dir must not leak.
       await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-    try {
-      const summary = JSON.parse(
-        readFileSync(join(root, 'coverage', 'coverage-summary.json'), 'utf8'),
-      ) as CoverageSummary;
-      lineCoveragePct = summary.total?.lines?.pct ?? 0;
-      branchCoveragePct = summary.total?.branches?.pct ?? 0;
-    } catch {
-      lineCoveragePct = 0;
-      branchCoveragePct = 0;
     }
   }
 
@@ -349,17 +442,28 @@ export class QualityRatchet {
     this.runCommand = opts.runCommand ?? defaultRunCommand;
   }
 
-  /** Capture the health baseline before IMPLEMENT. Also seeds duration history. */
+  /**
+   * Capture the health baseline before IMPLEMENT. Also seeds duration
+   * history. Fails closed: throws BaselineCaptureError when the suite cannot
+   * be measured — the daemon aborts/retries the task rather than verifying
+   * against a zero-health baseline.
+   */
   async captureBaseline(
     worktreePath: string,
     opts: MeasureHealthOptions = {},
   ): Promise<RepoHealthVector> {
     const baseline = await measureHealth(worktreePath, {
       ...opts,
+      strict: opts.strict ?? true,
       runCommand: opts.runCommand ?? this.runCommand,
     });
     this.recordDuration(baseline.testSuiteDurationMs);
     return baseline;
+  }
+
+  /** Rolling suite-duration history (oldest first), for the duration gate. */
+  getDurationHistory(): readonly number[] {
+    return [...this.durationHistory];
   }
 
   /** Record one suite duration into the rolling history (cap 20 samples). */
@@ -388,6 +492,11 @@ export class QualityRatchet {
    * suite; on failure bisects between HEAD and the epoch-start commit, reverts
    * the first bad autonomous commit and tombstones its fingerprint.
    *
+   * Flake discipline: HEAD is probed twice before any bisect/revert — a
+   * single flaky E2E failure must never revert an innocent commit. A probe
+   * timeout is inconclusive (no bisect: it would mark every commit bad).
+   * Every step (probes, bisect, show, revert) is individually time-bounded.
+   *
    * Mutates the worktree (bisect + revert). Run on a dedicated worktree, not
    * on a live implementation worktree.
    */
@@ -397,9 +506,46 @@ export class QualityRatchet {
     const timeoutMs = opts.timeoutMs ?? 1_800_000;
     const e2e = opts.e2eCommand ?? ['npx', 'vitest', 'run', '--project', 'e2e'];
 
-    const e2eResult = await run(e2e[0] ?? 'npx', e2e.slice(1), { cwd: root, timeoutMs });
-    if (e2eResult.exitCode === 0) {
+    const probeHead = async (): Promise<RunCommandResult> =>
+      run(e2e[0] ?? 'npx', e2e.slice(1), { cwd: root, timeoutMs });
+
+    const first = await probeHead();
+    if (first.timedOut) {
+      return {
+        pass: false,
+        details: `E2E timed out at HEAD after ${timeoutMs}ms; macro-audit inconclusive, no revert.`,
+      };
+    }
+    if (first.exitCode === 0) {
       return { pass: true, details: 'E2E suite green at macro-audit.' };
+    }
+    // Double-probe: only a second consecutive failure at HEAD justifies a
+    // bisect. A pass here means the first failure was flaky.
+    const second = await probeHead();
+    if (second.timedOut) {
+      return {
+        pass: false,
+        details: 'E2E failed once then timed out at HEAD; macro-audit inconclusive, no revert.',
+      };
+    }
+    if (second.exitCode === 0) {
+      return {
+        pass: true,
+        details: 'E2E flaky at HEAD (failed, then passed on re-probe); no revert.',
+      };
+    }
+
+    // Nothing to bisect when the epoch range is empty.
+    const range = await git(root, ['rev-list', '--count', `${opts.epochStartCommit}..HEAD`], {
+      allowFailure: true,
+      timeoutMs: 60_000,
+    });
+    if (range.exitCode !== 0 || Number.parseInt(range.stdout.trim(), 10) === 0) {
+      return {
+        pass: false,
+        details:
+          'E2E failed twice at HEAD but the epoch range is empty — no autonomous commit to bisect; needs human review.',
+      };
     }
 
     // Bisect: HEAD is bad, epochStartCommit is good.
@@ -408,8 +554,13 @@ export class QualityRatchet {
     const script = `#!/bin/sh\ncd ${JSON.stringify(root)}\nexec ${e2e.map((a) => JSON.stringify(a)).join(' ')}\n`;
     await writeFile(scriptPath, script, { mode: 0o755 });
     try {
-      await git(root, ['bisect', 'start', 'HEAD', opts.epochStartCommit]);
-      const bisect = await git(root, ['bisect', 'run', scriptPath], { allowFailure: true });
+      await git(root, ['bisect', 'start', 'HEAD', opts.epochStartCommit], {
+        timeoutMs: 60_000,
+      });
+      const bisect = await git(root, ['bisect', 'run', scriptPath], {
+        allowFailure: true,
+        timeoutMs,
+      });
       const match = /([0-9a-f]{40}) is the first bad commit/.exec(bisect.stdout);
       const offendingCommit = match?.[1];
       if (!offendingCommit) {
@@ -418,10 +569,14 @@ export class QualityRatchet {
           details: `E2E failed but bisect found no first bad commit: ${bisect.stdout.slice(-500)}`,
         };
       }
-      const diff = await git(root, ['show', offendingCommit], { allowFailure: true });
+      const diff = await git(root, ['show', offendingCommit], {
+        allowFailure: true,
+        timeoutMs: 120_000,
+      });
       const fingerprint = createHash('sha256').update(diff.stdout).digest('hex');
       const revert = await git(root, ['revert', '--no-edit', offendingCommit], {
         allowFailure: true,
+        timeoutMs: 120_000,
       });
       const reverted = revert.exitCode === 0;
       let tombstoned = false;
@@ -457,7 +612,7 @@ export class QualityRatchet {
           : `E2E failed; first bad commit ${offendingCommit} found but revert failed — needs human review.`,
       };
     } finally {
-      await git(root, ['bisect', 'reset'], { allowFailure: true });
+      await git(root, ['bisect', 'reset'], { allowFailure: true, timeoutMs: 60_000 });
       await rm(bisectDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }

@@ -28,29 +28,13 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { BudgetLedger, LedgerEntry } from '../core/budgetGovernor.js';
+import {
+  BudgetLedgerCorruptError,
+  type BudgetLedger,
+  type LedgerEntry,
+} from '../core/budgetGovernor.js';
 
-/**
- * The budget ledger is unreadable or malformed. Thrown by the ledger
- * implementations so spend accounting fails closed: the budget gate turns
- * this into not-ok and the call path into a budget refusal, instead of
- * silently reading zero spend.
- */
-export class BudgetLedgerCorruptError extends Error {
-  readonly path: string;
-  /** Where the corrupt file was quarantined, when the rename succeeded. */
-  readonly quarantinedTo: string | undefined;
-
-  constructor(path: string, reason: string, quarantinedTo?: string) {
-    super(
-      `budget ledger at ${path} is corrupt: ${reason}` +
-        (quarantinedTo !== undefined ? ` (quarantined to ${quarantinedTo})` : ''),
-    );
-    this.name = 'BudgetLedgerCorruptError';
-    this.path = path;
-    this.quarantinedTo = quarantinedTo;
-  }
-}
+export { BudgetLedgerCorruptError };
 
 /**
  * Strict shape check for one ledger entry. Every field must be present and

@@ -3,8 +3,9 @@
  *
  * The breaker is evaluated after every turn / tool call inside IMPLEMENT and trips the
  * task into QUARANTINE before a stuck loop can burn tokens or corrupt the worktree.
- * The watchdog is an independent wall-clock timer: if the daemon makes no state
- * progress for 300s it aborts the cycle, SIGKILLs the child process group, quarantines
+ * The watchdog is an independent timer: if the daemon makes no state
+ * progress for `stallMs` of responsive loop time (see WatchdogMonitor) it
+ * aborts the cycle, SIGKILLs the child process group, quarantines
  * the task and forces the daemon back to IDLE.
  *
  * Error-streak logic is ported from `src/core/doom-loop-ratchet.ts` (normalize +
@@ -91,7 +92,7 @@ export class TaskCircuitBreaker {
   private readonly now: () => number;
   private readonly onTrip: ((trip: CircuitTrip) => void | Promise<void>) | undefined;
 
-  private readonly abortController = new AbortController();
+  private abortController = new AbortController();
   private leaseTimer: ReturnType<typeof setTimeout> | undefined;
   private startedAtMs = 0;
   private turn = 0;
@@ -135,6 +136,10 @@ export class TaskCircuitBreaker {
 
   /** Start the wall-clock lease for a task; arms the AbortController deadline. */
   beginTask(): void {
+    // Fresh controller per task: a trip/abort on the previous task must not
+    // leave this task's signal permanently aborted (the breaker is reused
+    // across tasks and repair rounds).
+    this.abortController = new AbortController();
     this.startedAtMs = this.now();
     this.turn = 0;
     this.tripped = undefined;
@@ -351,9 +356,9 @@ export class TaskCircuitBreaker {
  * changes. The daemon persists tombstones via `store.tombstone()`, which
  * uses that ladder; this function mirrors it for in-memory reporting.
  */
-export function tombstoneCooldownMs(strikes: number): number {
+export function tombstoneCooldownMs(strikes: number, cooldownsMs?: readonly number[]): number {
   // cooldownUntilForStrike(strike, 0) returns the duration itself.
-  return cooldownUntilForStrike(Math.max(strikes, 1), 0);
+  return cooldownUntilForStrike(Math.max(strikes, 1), 0, cooldownsMs);
 }
 
 export interface Tombstone {
@@ -418,6 +423,17 @@ export const defaultKillProcessGroup = (pgid: number): void => {
  * Independent wall-clock timer. Any state progress (a transition, a recorded step)
  * resets the clock via noteProgress(); silence for `stallMs` aborts the cycle.
  * `checkStall(now)` is public so tests can drive it without waiting on the timer.
+ *
+ * Stall time is measured in *responsive* loop time: the timer path (`tick`)
+ * discounts stretches where the event loop itself was blocked (a tick that
+ * fires late proves timers — including progress heartbeats — were starved,
+ * so progress was unobservable, not absent). Synchronous CPU work in a turn
+ * (context building, hashing) therefore cannot false-stall a healthy task,
+ * while a genuinely hung turn — loop responsive, no progress — still stalls
+ * after `stallMs` of ticking silence. A loop wedged in synchronous code
+ * forever never ticks at all; that failure belongs to the systemd watchdog
+ * and the breaker's wall-clock lease, not to this monitor. `checkStall`
+ * itself keeps pure wall-clock semantics for direct callers.
  */
 export class WatchdogMonitor {
   private readonly intervalMs: number;
@@ -428,6 +444,15 @@ export class WatchdogMonitor {
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastProgressMs: number;
+  /**
+   * Real monotonic time (performance.now) of the previous tick (or of
+   * start(), before the first tick). Lateness is measured on this clock,
+   * never on the injected `now`: an injected clock may jump (tests drive
+   * a FakeClock in steps), and a jump is not evidence the event loop was
+   * blocked. Only real elapsed time between ticks proves timers were
+   * starved.
+   */
+  private lastTickRealMs: number | undefined;
   private currentTaskId: string | undefined;
   private currentPgid: number | undefined;
   private stalling = false;
@@ -444,10 +469,50 @@ export class WatchdogMonitor {
   start(): void {
     if (this.timer) return;
     this.lastProgressMs = this.now();
+    // Baseline is start() itself, not the first tick: if synchronous
+    // work blocks the loop before the first tick ever fires, that tick
+    // must still see the blocked gap and credit it — treating the first
+    // tick as "never late" false-stalled a healthy task whose checkpoint
+    // blocked before the watchdog's first tick (fast CI setup).
+    this.lastTickRealMs = performance.now();
     this.timer = setInterval(() => {
-      this.checkStall(this.now()).catch(() => undefined);
+      this.tick(this.now()).catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref();
+  }
+
+  /**
+   * One timer tick: discount loop-blocked time, then check for a stall.
+   * The tick was due one interval after the previous one; arriving later
+   * in real time means the event loop could not run timers (synchronous
+   * work, process suspension) for the excess — progress heartbeats were
+   * starved alongside this tick, so the excess is not evidence of a hung
+   * turn. Shifting the progress clock by the excess credits exactly one
+   * interval of responsive time per tick: silence must accumulate
+   * `stallMs` of *ticking* time to stall. Public so tests can drive the
+   * timer path deterministically (`realNowMs` defaults to the monotonic
+   * clock; tests pass it explicitly to simulate a blocked loop).
+   */
+  async tick(nowMs: number, realNowMs: number = performance.now()): Promise<boolean> {
+    const elapsedMs =
+      this.lastTickRealMs === undefined ? 0 : Math.max(0, realNowMs - this.lastTickRealMs);
+    // Credit loop-blocked time: the excess over one interval. The tick
+    // was due one interval after the previous one; arriving later in
+    // real time means the event loop could not run timers (synchronous
+    // work, process suspension) for the excess — progress heartbeats
+    // were starved alongside this tick, so the excess is not evidence of
+    // a hung turn. Shifting the progress clock by the excess credits
+    // exactly one interval of responsive time per tick: silence must
+    // accumulate `stallMs` of *ticking* time to stall. (Crediting the
+    // full gap on any lateness was tried and reverted: real timers are
+    // routinely a few ms late, so silence never accrued and a hung
+    // planner never stalled.)
+    const blockedMs = Math.max(0, elapsedMs - this.intervalMs);
+    if (blockedMs > 0) {
+      this.lastProgressMs = Math.min(nowMs, this.lastProgressMs + blockedMs);
+    }
+    this.lastTickRealMs = realNowMs;
+    return this.checkStall(nowMs);
   }
 
   stop(): void {
@@ -471,13 +536,14 @@ export class WatchdogMonitor {
   }
 
   /**
-   * Drop a finished child's pgid (exit notification). Guarded by identity:
-   * a late exit for an older child must not clear the pgid of a newer one
-   * already registered — and a cleared pgid is never signaled again (it
-   * may have been recycled by an unrelated process).
+   * Drop the registered child process group when its command exits. With a
+   * pgid, only that registration is dropped (a newer child's registration is
+   * never clobbered by an older child's exit). A dead child's pgid is
+   * recyclable — leaving it registered would let a later kill signal an
+   * innocent process group.
    */
-  clearChildProcessGroup(pgid: number): void {
-    if (this.currentPgid === pgid) this.currentPgid = undefined;
+  clearChildProcessGroup(pgid?: number): void {
+    if (pgid === undefined || this.currentPgid === pgid) this.currentPgid = undefined;
   }
 
   /** Kill the registered child process group, if any (daemon shutdown hygiene). */
@@ -504,10 +570,20 @@ export class WatchdogMonitor {
     const stalledFor = nowMs - this.lastProgressMs;
     if (stalledFor < this.stallMs || this.stalling) return false;
     this.stalling = true;
-    if (this.currentPgid !== undefined) this.killProcessGroup(this.currentPgid);
-    await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
-    this.lastProgressMs = nowMs;
-    this.stalling = false;
+    try {
+      if (this.currentPgid !== undefined) {
+        this.killProcessGroup(this.currentPgid);
+        // Killed: drop the registration so nothing signals this (now
+        // recyclable) pgid again; the child's exit also clears it.
+        this.currentPgid = undefined;
+      }
+      await this.onStall({ taskId: this.currentTaskId, stalledForMs: stalledFor });
+    } finally {
+      // The latch must reset even when the stall handler throws — a wedged
+      // latch silently disables the watchdog for the daemon's lifetime.
+      this.lastProgressMs = nowMs;
+      this.stalling = false;
+    }
     return true;
   }
 }

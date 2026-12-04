@@ -16,8 +16,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { git } from '../git/git.js';
-import type { LedgerEntry } from '../core/budgetGovernor.js';
-import { BudgetLedgerCorruptError } from './budget-ledger-sqlite.js';
+import { BudgetLedgerCorruptError, type LedgerEntry } from '../core/budgetGovernor.js';
 import { blobsChanged } from './fingerprint.js';
 
 export const AUTONOMOUS_DB_REL_PATH = '.omnexx/autonomous.db';
@@ -65,6 +64,19 @@ export interface DoneEntry {
   targetBlobHashes: Record<string, string>;
   deliveryMode: string;
   completedAtMs: number;
+}
+
+/** A ship outcome recorded at push time, before learn/markDone (crash recovery). */
+export interface ShipOutcomeRecord {
+  taskId: string;
+  /** merged | pr_created | branch_pushed_pr_failed | push_failed */
+  outcome: string;
+  tier: number;
+  branch: string;
+  shippedCommitSha: string | null;
+  prUrl: string | null;
+  deliveryMode: string;
+  recordedAtMs: number;
 }
 
 export interface TombstoneEntry {
@@ -275,6 +287,21 @@ CREATE TABLE IF NOT EXISTS discarded_findings (
   finding_payload_json TEXT NOT NULL,
   discarded_at_ms INTEGER NOT NULL
 );
+
+-- Durable ship outcomes, recorded the moment a ship push/PR returns (before
+-- learn/markDone). A crash between push and markDone leaves the task in
+-- VERIFYING; boot reconciliation reads this table to finish the bookkeeping
+-- instead of re-shipping (duplicate PR) or quarantining shipped work.
+CREATE TABLE IF NOT EXISTS ship_outcomes (
+  task_id TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  tier INTEGER NOT NULL,
+  branch TEXT NOT NULL,
+  shipped_commit_sha TEXT,
+  pr_url TEXT,
+  delivery_mode TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL
+);
 `;
 
 /** RFC 9562 UUIDv7: 48-bit unix-ms timestamp + version/variant + random. */
@@ -297,12 +324,27 @@ export function uuidv7(): string {
 }
 
 /** Cooldown (epoch ms, or -1 for permanent) for a given strike count. */
-export function cooldownUntilForStrike(strikeCount: number, nowMs: number): number {
+export function cooldownUntilForStrike(
+  strikeCount: number,
+  nowMs: number,
+  cooldownsMs: readonly number[] = TOMBSTONE_COOLDOWNS_MS,
+): number {
   if (strikeCount >= MAX_STRIKES_BEFORE_PERMANENT) return -1;
-  const last = TOMBSTONE_COOLDOWNS_MS[TOMBSTONE_COOLDOWNS_MS.length - 1] ?? 60 * 60 * 1000;
-  const duration =
-    TOMBSTONE_COOLDOWNS_MS[Math.min(strikeCount, TOMBSTONE_COOLDOWNS_MS.length) - 1] ?? last;
+  const last = cooldownsMs[cooldownsMs.length - 1] ?? 60 * 60 * 1000;
+  const duration = cooldownsMs[Math.min(strikeCount, cooldownsMs.length) - 1] ?? last;
   return nowMs + duration;
+}
+
+/**
+ * Build the tombstone cooldown ladder from the configured strike-1/strike-2
+ * hours (`[autonomous.circuit_breakers] tombstone_strike1/2_cooldown_hours`):
+ * the first two rungs come from config, strikes 3+ keep the built-in ladder.
+ */
+export function tombstoneCooldownsFromHours(
+  strike1Hours: number,
+  strike2Hours: number,
+): readonly number[] {
+  return [strike1Hours * 3_600_000, strike2Hours * 3_600_000, ...TOMBSTONE_COOLDOWNS_MS.slice(2)];
 }
 
 type Row = Record<string, unknown>;
@@ -340,7 +382,8 @@ function validateBudgetEntry(entry: LedgerEntry): void {
     !Number.isFinite(entry.tokens) ||
     entry.tokens < 0 ||
     typeof entry.taskId !== 'string' ||
-    typeof entry.shipped !== 'boolean';
+    typeof entry.shipped !== 'boolean' ||
+    (entry.circuitReset !== undefined && typeof entry.circuitReset !== 'boolean');
   if (bad) throw new TypeError(`malformed ledger entry: ${JSON.stringify(entry)}`);
 }
 
@@ -358,7 +401,14 @@ function budgetEntryFromRow(row: Row): LedgerEntry | null {
   if (typeof taskId !== 'string') return null;
   if (shipped !== 0 && shipped !== 1) return null;
   if (circuitReset !== 0 && circuitReset !== 1) return null;
-  return { at, usd, tokens, taskId, shipped: shipped === 1 };
+  return {
+    at,
+    usd,
+    tokens,
+    taskId,
+    shipped: shipped === 1,
+    ...(circuitReset === 1 ? { circuitReset: true } : {}),
+  };
 }
 
 /**
@@ -401,16 +451,29 @@ export interface AutonomousStateStoreOptions {
   repoRoot: string;
   /** Defaults to `<repoRoot>/.omnexx/autonomous.db`. Use ':memory:' for tests. */
   dbPath?: string;
+  /**
+   * Tombstone cooldown ladder (ms per strike, index = strike − 1). Defaults
+   * to {@link TOMBSTONE_COOLDOWNS_MS}; the daemon wiring builds it from
+   * `[autonomous.circuit_breakers] tombstone_strike1/2_cooldown_hours` via
+   * {@link tombstoneCooldownsFromHours} so the config is never silently
+   * ignored.
+   */
+  tombstoneCooldownsMs?: readonly number[];
 }
 
 export class AutonomousStateStore {
   private readonly repoRoot: string;
   private readonly dbPath: string;
+  private readonly tombstoneCooldownsMs: readonly number[];
   private db: DatabaseSync | null = null;
 
   constructor(opts: AutonomousStateStoreOptions) {
     this.repoRoot = opts.repoRoot;
     this.dbPath = opts.dbPath ?? join(opts.repoRoot, AUTONOMOUS_DB_REL_PATH);
+    this.tombstoneCooldownsMs =
+      opts.tombstoneCooldownsMs && opts.tombstoneCooldownsMs.length > 0
+        ? opts.tombstoneCooldownsMs
+        : TOMBSTONE_COOLDOWNS_MS;
   }
 
   get path(): string {
@@ -705,6 +768,8 @@ export class AutonomousStateStore {
         now,
       );
       db.prepare('DELETE FROM work_queue WHERE task_id = ?').run(taskId);
+      // The ship outcome has been fully booked; its crash-recovery row goes.
+      db.prepare('DELETE FROM ship_outcomes WHERE task_id = ?').run(taskId);
       return {
         fingerprint: task.fingerprint,
         taskId,
@@ -716,6 +781,59 @@ export class AutonomousStateStore {
         completedAtMs: now,
       };
     });
+  }
+
+  /**
+   * Durably record a ship outcome the moment the push/PR returns, before
+   * learn/markDone. This is the crash-recovery anchor for the ship phase:
+   * boot reconciliation finishes VERIFYING tasks from this record instead of
+   * re-shipping them.
+   */
+  recordShipOutcome(
+    taskId: string,
+    outcome: {
+      outcome: string;
+      tier: number;
+      branch: string;
+      shippedCommitSha?: string | undefined;
+      prUrl?: string | undefined;
+      deliveryMode: string;
+    },
+  ): void {
+    this.requireDb()
+      .prepare(
+        `INSERT OR REPLACE INTO ship_outcomes
+           (task_id, outcome, tier, branch, shipped_commit_sha, pr_url, delivery_mode, recorded_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        taskId,
+        outcome.outcome,
+        outcome.tier,
+        outcome.branch,
+        outcome.shippedCommitSha ?? null,
+        outcome.prUrl ?? null,
+        outcome.deliveryMode,
+        Date.now(),
+      );
+  }
+
+  /** The recorded ship outcome for a task, when one exists. */
+  getShipOutcome(taskId: string): ShipOutcomeRecord | null {
+    const row = this.requireDb()
+      .prepare('SELECT * FROM ship_outcomes WHERE task_id = ?')
+      .get(taskId) as Row | undefined;
+    if (row === undefined) return null;
+    return {
+      taskId: str(row, 'task_id'),
+      outcome: str(row, 'outcome'),
+      tier: num(row, 'tier'),
+      branch: str(row, 'branch'),
+      shippedCommitSha: nullableStr(row, 'shipped_commit_sha'),
+      prUrl: nullableStr(row, 'pr_url'),
+      deliveryMode: str(row, 'delivery_mode'),
+      recordedAtMs: num(row, 'recorded_at_ms'),
+    };
   }
 
   /**
@@ -737,7 +855,7 @@ export class AutonomousStateStore {
         .prepare('SELECT * FROM tombstone_registry WHERE fingerprint = ?')
         .get(input.fingerprint) as Row | undefined;
       const strikeCount = existing === undefined ? 1 : num(existing, 'strike_count') + 1;
-      const cooldownUntilMs = cooldownUntilForStrike(strikeCount, now);
+      const cooldownUntilMs = cooldownUntilForStrike(strikeCount, now, this.tombstoneCooldownsMs);
       db.prepare(
         `INSERT INTO tombstone_registry
            (fingerprint, failure_stage, failure_reason, last_diff_hash,
@@ -1111,7 +1229,14 @@ export class AutonomousStateStore {
         `INSERT INTO budget_entries (at_ms, usd, tokens, task_id, shipped, circuit_reset)
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(entry.at, entry.usd, entry.tokens, entry.taskId, entry.shipped ? 1 : 0, 0);
+      .run(
+        entry.at,
+        entry.usd,
+        entry.tokens,
+        entry.taskId,
+        entry.shipped ? 1 : 0,
+        entry.circuitReset ? 1 : 0,
+      );
   }
 
   /**

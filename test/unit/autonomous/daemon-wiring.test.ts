@@ -44,6 +44,7 @@ import {
 import { AutonomousStateStore, type QueuedTask } from '../../../src/autonomous/state-store.js';
 import type { ShippingController } from '../../../src/autonomous/shipping.js';
 import {
+  fingerprintWorktreeDiff,
   VerificationPipeline,
   type VerificationOptions,
 } from '../../../src/autonomous/verification-pipeline.js';
@@ -177,17 +178,24 @@ const mutatingExecutor: TaskExecutor = {
   },
 };
 
+// PASS with the real diff fingerprint: the daemon's verify→ship TOCTOU
+// check quarantines a PASS that carries no verified diff.
 const passingVerifier = {
-  verify: () =>
-    Promise.resolve({
+  collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+  verify: async (_task: unknown, worktree: string) => {
+    const diff = await new VerificationPipeline().collectDiff(worktree);
+    return {
       outcome: 'PASS',
       diagnostics: [],
       stages: [],
       bloatNeedsHumanReview: false,
       netLoc: 0,
       repairRound: 0,
+      verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+      verifiedFiles: diff.files,
       failedTestIds: [],
-    }),
+    };
+  },
 } as unknown as VerificationPipeline;
 
 const mergedShipper = {
@@ -403,21 +411,27 @@ describe('verify wiring (Gap 4)', () => {
     };
     const qualityRatchet = {
       captureBaseline: () => Promise.resolve(baseline),
+      getDurationHistory: () => [],
+      recordDuration: () => undefined,
     } as unknown as QualityRatchet;
     const criticFn = () => Promise.resolve({ verdict: 'APPROVE' });
     let captured: VerificationOptions | undefined;
     const verifier = {
-      verify: (_task: unknown, _worktree: string, options: VerificationOptions) => {
+      collectDiff: (worktree: string) => new VerificationPipeline().collectDiff(worktree),
+      verify: async (_task: unknown, worktree: string, options: VerificationOptions) => {
         captured = options;
-        return Promise.resolve({
+        const diff = await new VerificationPipeline().collectDiff(worktree);
+        return {
           outcome: 'PASS',
           diagnostics: [],
           stages: [],
           bloatNeedsHumanReview: false,
           netLoc: 0,
           repairRound: 0,
+          verifiedDiffFingerprint: fingerprintWorktreeDiff(diff),
+          verifiedFiles: diff.files,
           failedTestIds: [],
-        });
+        };
       },
     } as unknown as VerificationPipeline;
     const r = await rig(mutatingExecutor, {
@@ -782,7 +796,7 @@ describe('planner budget + timeout wiring', () => {
 // ---------------------------------------------------------------------------
 
 describe('corrupt ledger parks the daemon (chaos #4)', () => {
-  it('a throwing budget gate parks in budget_pause instead of crashing the cycle', async () => {
+  it('a corrupt-ledger budget gate parks in budget_pause instead of crashing the cycle', async () => {
     let executorCalls = 0;
     const executor: TaskExecutor = {
       executeTurn: async () => {
@@ -802,8 +816,11 @@ describe('corrupt ledger parks the daemon (chaos #4)', () => {
       caps: DEFAULT_DAEMON_CAPS,
     });
     const gate = createDaemonBudgetGate(corruptGovernor, DEFAULT_DAEMON_CAPS);
-    // The gate itself fails closed by throwing (never reads $0).
-    expect(() => gate.check(Date.now())).toThrow(/Fail-closed/);
+    // The gate itself fails closed: not-ok with a corruption reason,
+    // never a $0 read that would let spend continue.
+    const gateResult = await gate.check(Date.now());
+    expect(gateResult.ok).toBe(false);
+    expect(gateResult.reason).toMatch(/fail-closed/i);
 
     const daemon = new AutonomousDaemon({
       repoRoot: r.repo,
@@ -821,7 +838,7 @@ describe('corrupt ledger parks the daemon (chaos #4)', () => {
         r.transitions.push(to);
       },
     });
-    // The cycle survives the throw and parks: no work claimed, nothing spent.
+    // The cycle survives the corrupt gate and parks: no work claimed, nothing spent.
     await expect(daemon.runCycle()).resolves.toBeUndefined();
     expect(r.transitions).toContain('budget_pause');
     expect(taskStatus(r)).toBe('QUEUED');

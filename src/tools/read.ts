@@ -147,7 +147,12 @@ async function readOne(
     const abs = await resolvePath(ctx, t.path, 'read');
     const special = await specialFileLabel(abs);
     if (special) return fail(`${t.path} is not a regular file (${special}); not read`);
-    text = await readFile(abs, 'utf8');
+    // Pass the turn signal through: an aborted turn must not keep reading
+    // (daemon-v2 hardening; a pre-aborted signal rejects immediately).
+    text = await readFile(abs, {
+      encoding: 'utf8',
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
   } catch (err) {
     return fail(await openError(ctx, t.path, err, '', 'read'));
   }
@@ -295,7 +300,10 @@ async function budgetTailSection(
   const special = await specialFileLabel(abs);
   if (special)
     return { content: `${t.path} is not a regular file (${special}); not read`, isError: true };
-  const text = await readFile(abs, 'utf8').catch(() => undefined);
+  const text = await readFile(abs, {
+    encoding: 'utf8',
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  }).catch(() => undefined);
   if (text === undefined || text.includes('\0')) return undefined;
   const lineCount = text.split('\n').length;
   if (lineCount <= MAX_READ_LINES) return undefined;

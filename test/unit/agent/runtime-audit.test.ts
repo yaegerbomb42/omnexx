@@ -916,7 +916,7 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
     }
   });
 
-  it('dispose SIGTERMs and unregisters, without SIGKILLing a group that already died (fake backend)', async () => {
+  it('CHAR: dispose sends SIGTERM, waits for exit, SIGKILLs only survivors, and unregisters (fake backend)', async () => {
     const kills: string[] = [];
     const exitCbs = new Set<(info: PtyExitInfo) => void>();
     const fakeBackend: PtyBackend = {
@@ -949,13 +949,50 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
     bridge.start();
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ pid: 4242 }));
     await bridge.dispose();
-    // Escalation is keyed on group liveness: the leader exited on SIGTERM
-    // and its group is gone, so no SIGKILL is sent to a dead (possibly
-    // recycled) pgid.
+    // Hardened contract (daemon-hardening): dispose awaits the exit after
+    // SIGTERM and does NOT SIGKILL an already-exited backend — signaling a
+    // dead pid/group risks hitting a recycled pid. SIGKILL is reserved for
+    // backends still alive after the grace period (next test).
     expect(kills).toEqual(['SIGTERM']);
     expect(unregister).toHaveBeenCalledWith(4242);
     await bridge.dispose();
     expect(kills).toEqual(['SIGTERM']);
+  });
+
+  it('CHAR: dispose escalates to SIGKILL when the backend ignores SIGTERM (fake backend)', async () => {
+    const kills: string[] = [];
+    const exitCbs = new Set<(info: PtyExitInfo) => void>();
+    const fakeBackend: PtyBackend = {
+      pid: 4243,
+      exitCode: null,
+      write: () => undefined,
+      endInput: () => undefined,
+      resize: () => undefined,
+      onData: () => () => undefined,
+      onExit: (cb) => {
+        exitCbs.add(cb);
+        return () => {
+          exitCbs.delete(cb);
+        };
+      },
+      kill: (signal: NodeJS.Signals = 'SIGTERM') => {
+        kills.push(signal);
+        if (signal === 'SIGKILL') {
+          for (const cb of [...exitCbs]) cb({ exitCode: null, signal: 'SIGKILL' });
+        }
+      },
+    };
+    const register = vi.fn<(entry: ChildEntry) => void>();
+    const unregister = vi.fn<(pid: number) => void>();
+    const bridge = new PtyBridge({
+      command: 'sleep 30',
+      backend: () => fakeBackend,
+      registry: { register, unregister },
+    });
+    bridge.start();
+    await bridge.dispose();
+    expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(unregister).toHaveBeenCalledWith(4243);
   });
 
   it('dispose escalates to SIGKILL when the backend ignores SIGTERM (fake backend)', async () => {

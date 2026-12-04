@@ -15,8 +15,8 @@ import { existsSync, openSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import pc from 'picocolors';
-import { buildDaemonBudgetGate, createUsageRecorder } from '../../autonomous/budget-gate.js';
-import type { DaemonUsageRecorder } from '../../autonomous/budget-gate.js';
+import { buildDaemonBudgetGate } from '../../autonomous/budget-gate.js';
+import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from '../../autonomous/budget-gate.js';
 import type {
   ArchitectPlanner,
   BudgetGate,
@@ -28,13 +28,26 @@ import { ALL_COLLECTORS, DiscoveryOrchestrator } from '../../autonomous/discover
 import { runEvolutionGate } from '../../autonomous/evolution-gate.js';
 import { createTaskExecutor } from '../../autonomous/executor.js';
 import { createArchitectPlanner } from '../../autonomous/planner.js';
+import type { AgentTaskExecutorOptions } from '../../autonomous/executor.js';
+import { resolvePaths } from '../../core/paths.js';
+import { ContainerRuntime } from '../../sandbox/runtime/container-runtime.js';
+import { VmRuntime } from '../../sandbox/runtime/vm-runtime.js';
 import { QualityRatchet } from '../../autonomous/quality-ratchet.js';
 import { ShippingController } from '../../autonomous/shipping.js';
 import type { AutonomousStateStore } from '../../autonomous/state-store.js';
 import { TriageEngine } from '../../autonomous/triage.js';
-import { VerificationPipeline } from '../../autonomous/verification-pipeline.js';
+import {
+  requestDaemonPause,
+  requestDaemonResume,
+  requestDaemonStop,
+} from '../../autonomous/pause-control.js';
+import { VerificationPipeline, type CriticFn } from '../../autonomous/verification-pipeline.js';
+import { createCriticFn } from '../../daemon/critic.js';
+import { waitForDaemonReady } from '../../daemon/detach.js';
+import { createRotatingFileLogger, rotateIfNeeded, teeLoggers } from '../../daemon/log-rotation.js';
 import { WorktreeManager } from '../../autonomous/worktree-manager.js';
 import type { BudgetLedger, DaemonBudgetGovernor } from '../../core/budgetGovernor.js';
+import { tombstoneCooldownsFromHours } from '../../autonomous/state-store.js';
 import type { OmnexxConfig } from '../../config/schema.js';
 import type { AutonomousCollector } from '../../config/sections/autonomous.js';
 import { describeError, UsageError } from '../../errors.js';
@@ -51,7 +64,6 @@ import {
   readQueue,
   readReviewQueue,
   resolveAutonomousPaths,
-  writeDaemonControl,
   type AutonomousPaths,
 } from '../../autonomous/state.js';
 import { EXIT } from '../exit-codes.js';
@@ -59,6 +71,7 @@ import { println, type CliIO } from '../io.js';
 import type { CommandRegistrar } from './extra/types.js';
 import { register as registerQueue } from './queue.js';
 import { register as registerReview } from './review.js';
+import { serviceCommand } from './service.js';
 
 async function autonomousPaths(io: CliIO) {
   const { config } = await loadConfig({ cwd: io.cwd, env: io.env });
@@ -83,6 +96,12 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
   const burn = await readBurn(paths, now);
   const last = await readLastActivity(paths);
   const active = last ? await findTask(paths, last.taskId) : null;
+  // Unproductive-spend circuit, derived from the same ledger entries the
+  // gate enforces (readBurn sums them): spend since the last SHIP/reset
+  // marker vs the configured cap.
+  const unproductiveSpendUsd = burn.unproductiveSpendUsd;
+  const unproductiveCapUsd = config.autonomous.budget.max_unproductive_spend_usd;
+  const budgetCircuitOpen = unproductiveSpendUsd > 0 && unproductiveSpendUsd >= unproductiveCapUsd;
   const data = {
     running: lock !== null,
     ...(lock ? { pid: lock.pid, started_at: new Date(lock.startedAt).toISOString() } : {}),
@@ -104,6 +123,9 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     tokens_24h: burn.tokens24h,
     cost_1h_usd: burn.cost1hUsd,
     cost_24h_usd: burn.cost24hUsd,
+    unproductive_spend_usd: unproductiveSpendUsd,
+    budget_circuit_open: budgetCircuitOpen,
+    ...(burn.ledgerError ? { budget_ledger_error: burn.ledgerError } : {}),
     // Ratchet health is not persisted anywhere yet; the quality ratchet measures
     // the live worktree, so there is nothing to report while the daemon is down.
     ratchet_health: null as string | null,
@@ -130,6 +152,17 @@ export async function daemonStatus(io: CliIO, json = false): Promise<number> {
     `${tokens.toLocaleString()} tokens · $${cost.toFixed(2)}`;
   println(io.stdout, `  burn 1h ${burnLine(data.tokens_1h, data.cost_1h_usd)}`);
   println(io.stdout, `  burn 24h ${burnLine(data.tokens_24h, data.cost_24h_usd)}`);
+  if (burn.ledgerError) {
+    println(io.stdout, pc.red(`  ${burn.ledgerError} — burn unknown, budget gate fail-closed`));
+  }
+  if (data.budget_circuit_open) {
+    println(
+      io.stdout,
+      pc.red(
+        `  budget circuit OPEN — $${data.unproductive_spend_usd.toFixed(2)} unproductive spend (cap $${unproductiveCapUsd.toFixed(2)}); human inspection needed`,
+      ),
+    );
+  }
   println(io.stdout, `  ratchet ${data.ratchet_health ?? 'unknown'}`);
   if (!existsSync(paths.dbPath))
     println(io.stdout, pc.dim(`  no state DB yet at ${paths.dbPath} (start the daemon first)`));
@@ -157,6 +190,8 @@ export type PlannerFactory = (opts: {
   config: OmnexxConfig;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  timeoutMs?: number;
 }) => ArchitectPlanner | Promise<ArchitectPlanner>;
 
 export type ExecutorFactory = (opts: {
@@ -165,6 +200,9 @@ export type ExecutorFactory = (opts: {
   repoRoot: string;
   logger?: DaemonLogger;
   onUsage?: DaemonUsageRecorder;
+  budget?: DaemonBudgetEnforcer;
+  turnTimeoutMs?: number;
+  sandboxRuntimeFactory?: AgentTaskExecutorOptions['sandboxRuntimeFactory'];
 }) => TaskExecutor | Promise<TaskExecutor>;
 
 export interface DaemonCollaborators {
@@ -180,6 +218,10 @@ export interface DaemonCollaborators {
   governor: DaemonBudgetGovernor;
   /** Autonomous self-validation gate (typecheck + full test suite). */
   evolutionGate: EvolutionGate;
+  /** Stage 4 adversarial critic (bounded provider call, fails closed). */
+  criticFn: CriticFn;
+  /** Target branch the daemon bases worktrees on and Tier 1 pushes to. */
+  targetBranch: string;
 }
 
 export interface BuildDaemonCollaboratorsOptions {
@@ -214,6 +256,32 @@ function createEvolutionGate(repoRoot: string): EvolutionGate {
 }
 
 /**
+ * Per-task sandbox runtime from [autonomous.safety] sandbox_runtime:
+ * "host" → no runtime (the session's process-group-isolated PTY path);
+ * "vm" → colima/lima microVM; "container" → hardened docker container
+ * (network forced off unless allow_network_in_bash). A configured runtime
+ * that is unavailable fails tasks closed in the executor.
+ */
+function buildSandboxRuntimeFactory(
+  config: OmnexxConfig,
+): NonNullable<AgentTaskExecutorOptions['sandboxRuntimeFactory']> {
+  const kind = config.autonomous.safety.sandbox_runtime;
+  const allowNetwork = config.autonomous.safety.allow_network_in_bash;
+  return ({ worktree, tmpDir }) => {
+    if (kind === 'vm') return new VmRuntime();
+    if (kind === 'container') {
+      return new ContainerRuntime({
+        worktree,
+        tmpDir,
+        docker: config.docker,
+        allowNetwork,
+      });
+    }
+    return undefined;
+  };
+}
+
+/**
  * Construct every collaborator `AutonomousDaemon` accepts, from config and an
  * already-resolved provider.
  */
@@ -224,34 +292,39 @@ export async function buildDaemonCollaborators(
   const logger = options.logger;
   const targetBranch = options.targetBranch ?? config.autonomous.target_branch;
 
-  // Budget gate first: the planner/executor need the usage recorder, which
-  // writes every priced model call into the gate's ledger. Without it the
-  // gate reads an empty ledger and the caps can never trip.
+  // Budget gate first: the planner/executor enforce spend through the
+  // reserve→settle enforcer over the gate's ledger. Without it the gate
+  // reads an empty ledger and the caps can never trip; with only the old
+  // post-call recorder the caps still never bind the call path.
   const {
     gate: budget,
     governor,
-    ledger,
+    enforcer,
   } = buildDaemonBudgetGate({
     repoRoot,
     budget: config.autonomous.budget,
+    store,
     ...(options.maxCostDayUsd !== undefined ? { maxCostDayUsd: options.maxCostDayUsd } : {}),
     ...(options.ledger ? { ledger: options.ledger } : {}),
   });
-  const onUsage = createUsageRecorder(ledger);
+  const turnTimeoutMs = config.autonomous.circuit_breakers.turn_timeout_sec * 1000;
 
   // LLM-backed pieces first: fail fast here, before boot-pruning worktrees.
   const planner = await (options.plannerFactory ?? createArchitectPlanner)({
     provider,
     config,
     ...(logger ? { logger } : {}),
-    onUsage,
+    budget: enforcer,
+    timeoutMs: turnTimeoutMs,
   });
   const executor = await (options.executorFactory ?? createTaskExecutor)({
     provider,
     config,
     repoRoot,
     ...(logger ? { logger } : {}),
-    onUsage,
+    budget: enforcer,
+    turnTimeoutMs,
+    sandboxRuntimeFactory: buildSandboxRuntimeFactory(config),
   });
 
   const enabledCollectors = new Set(config.autonomous.discovery.collectors_enabled);
@@ -283,6 +356,20 @@ export async function buildDaemonCollaborators(
     budget,
     governor,
     evolutionGate: createEvolutionGate(repoRoot),
+    // The critic's spend settles into the same ledger the gate reads
+    // (reserve→settle enforcer; a corrupt-ledger settle throws and the
+    // critic fails closed).
+    criticFn: createCriticFn({
+      provider,
+      config,
+      onUsage: (call) => {
+        enforcer.settle(call.taskId, {
+          tokens: call.inputTokens + call.outputTokens,
+          usd: call.usd,
+        });
+      },
+    }),
+    targetBranch,
   };
 }
 
@@ -317,7 +404,11 @@ export async function daemonStart(
       return EXIT.error;
     }
     mkdirSync(dirname(paths.logPath), { recursive: true });
-    const logFd = openSync(paths.logPath, 'a');
+    // Rotate before handing the fd to the child; the child's own rotating
+    // logger keeps the file bounded from then on. 0o600: daemon logs can
+    // carry task details.
+    rotateIfNeeded(paths.logPath);
+    const logFd = openSync(paths.logPath, 'a', 0o600);
     const args = [...entry, 'daemon', 'start'];
     if (opts.maxCostDay) args.push('--max-cost-day', opts.maxCostDay);
     if (opts.targetBranch) args.push('--target-branch', opts.targetBranch);
@@ -327,6 +418,20 @@ export async function daemonStart(
       cwd: io.cwd,
       env: io.env,
     });
+    // Readiness: poll for the daemon lock (written at boot) and child
+    // liveness briefly. A child that dies during boot (bad config, lock
+    // held) must be reported as a failed start, not a cheerful pid.
+    const ready = await waitForDaemonReady(child, paths.lockPath, 5_000);
+    if (!ready.ok) {
+      println(io.stderr, pc.red(`daemon failed to start: ${ready.reason}`));
+      const tail = readLogTail(paths.logPath, 20);
+      if (tail?.length) {
+        println(io.stderr, 'last log lines:');
+        for (const line of tail) println(io.stderr, `  ${line}`);
+      }
+      println(io.stderr, `logs: ${paths.logPath}`);
+      return EXIT.error;
+    }
     child.unref();
     println(io.stdout, `daemon started detached (pid ${String(child.pid ?? '?')})`);
     println(io.stdout, `logs: ${paths.logPath}`);
@@ -352,7 +457,14 @@ export async function daemonStart(
   }
   const { AutonomousStateStore } = await import('../../autonomous/state-store.js');
   const { AutonomousDaemon } = await import('../../autonomous/daemon.js');
-  const store = new AutonomousStateStore({ repoRoot: io.cwd, dbPath: paths.dbPath });
+  const store = new AutonomousStateStore({
+    repoRoot: io.cwd,
+    dbPath: paths.dbPath,
+    tombstoneCooldownsMs: tombstoneCooldownsFromHours(
+      config.autonomous.circuit_breakers.tombstone_strike1_cooldown_hours,
+      config.autonomous.circuit_breakers.tombstone_strike2_cooldown_hours,
+    ),
+  });
   await store.open();
   let collaborators: DaemonCollaborators;
   try {
@@ -370,10 +482,18 @@ export async function daemonStart(
     store.close();
     return EXIT.error;
   }
+  // Size-rotated file logger (10MB × 5, 0o600) so `daemon logs` works in
+  // foreground mode too and the log stays bounded under any supervisor.
+  // Tee to the terminal only when stdout is a TTY; under systemd/launchd
+  // the file is the log (journald/stdout files stay near-empty).
+  const fileLogger = createRotatingFileLogger(paths.logPath);
+  const logger: DaemonLogger = process.stdout.isTTY ? teeLoggers(fileLogger, console) : fileLogger;
   const daemon = new AutonomousDaemon({
     repoRoot: io.cwd,
     store,
+    paths: resolvePaths(io.env),
     controlPath: paths.controlPath,
+    logger,
     discovery: collaborators.discovery,
     triage: collaborators.triage,
     planner: collaborators.planner,
@@ -383,8 +503,15 @@ export async function daemonStart(
     worktrees: collaborators.worktrees,
     qualityRatchet: collaborators.qualityRatchet,
     budget: collaborators.budget,
+    budgetGovernor: collaborators.governor,
     evolutionGate: collaborators.evolutionGate,
+    criticFn: collaborators.criticFn,
+    targetBranch: collaborators.targetBranch,
     maxTurnsPerTask: config.autonomous.circuit_breakers.max_turns_per_task,
+    maxWallClockPerTaskSec: config.autonomous.circuit_breakers.max_wall_clock_per_task_sec,
+    maxIdenticalToolErrors: config.autonomous.circuit_breakers.max_identical_tool_errors,
+    treeCycleWindowSize: config.autonomous.circuit_breakers.tree_cycle_window_size,
+    maxReadOnlyStreak: config.autonomous.circuit_breakers.max_read_only_streak,
     idleSleepBaseMs: config.autonomous.discovery.interval_sec * 1000,
     idleSleepMaxMs: config.autonomous.discovery.max_backoff_sec * 1000,
     watchdogStallMs: config.autonomous.circuit_breakers.watchdog_stall_timeout_sec * 1000,
@@ -399,16 +526,13 @@ export async function daemonStart(
 
 export async function daemonPause(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  if (lock === null) {
-    println(io.stderr, pc.yellow('daemon is not running'));
-    return EXIT.error;
-  }
+  // Checkpoint the active task's worktree HEAD to a wip ref first, so the
+  // pause has a durable git anchor even if the daemon dies before its
+  // turn-boundary freeze lands.
   const last = await readLastActivity(paths);
   const active = last ? await findTask(paths, last.taskId) : null;
   const activeTask =
     active && ['PLANNING', 'IMPLEMENTING', 'VERIFYING'].includes(active.status) ? active : null;
-  writeDaemonControl(paths.controlPath, 'pause', activeTask?.id);
   if (activeTask?.worktreePath) {
     try {
       const head = (await runGit(['rev-parse', 'HEAD'], activeTask.worktreePath)).trim();
@@ -417,39 +541,35 @@ export async function daemonPause(io: CliIO): Promise<number> {
     } catch {
       println(io.stdout, pc.yellow(`could not checkpoint ${activeTask.id} (no worktree HEAD)`));
     }
-  } else if (activeTask) {
-    println(io.stdout, `active task ${activeTask.id} has no worktree to checkpoint`);
-  } else {
-    println(io.stdout, 'no active task to checkpoint');
   }
-  println(
-    io.stdout,
-    'pause requested (safe turn-boundary pause; resume with `omnexx daemon resume`)',
-  );
-  return EXIT.ok;
+  // Turn-boundary pause (src/autonomous/pause-control.ts): control-file
+  // request → daemon checkpoints + parks + acks; SIGSTOP only as a
+  // verified-lock escalation. The old SIGSTOP-first flow froze the daemon
+  // mid-write and reported success even when the signal failed.
+  const result = await requestDaemonPause(paths);
+  if (result.outcome === 'parked') {
+    println(io.stdout, `daemon paused (${result.detail}; resume with \`omnexx daemon resume\`)`);
+    return EXIT.ok;
+  }
+  if (result.outcome === 'sigstop') {
+    println(io.stdout, pc.yellow(`daemon paused via escalation: ${result.detail}`));
+    return EXIT.ok;
+  }
+  println(io.stderr, pc.yellow(result.detail));
+  return EXIT.error;
 }
 
 export async function daemonResume(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  writeDaemonControl(paths.controlPath, 'resume');
-  println(io.stdout, 'resume requested');
+  const result = await requestDaemonResume(paths);
+  println(io.stdout, result.detail);
   return EXIT.ok;
 }
 
 export async function daemonStop(io: CliIO): Promise<number> {
   const { paths } = await autonomousPaths(io);
-  const lock = readDaemonLock(paths.lockPath);
-  writeDaemonControl(paths.controlPath, 'stop');
-  if (lock !== null) {
-    try {
-      process.kill(lock.pid, 'SIGTERM');
-      println(io.stdout, `stop requested (SIGTERM to pid ${String(lock.pid)})`);
-    } catch {
-      println(io.stdout, 'stop requested (daemon pid already gone)');
-    }
-  } else {
-    println(io.stdout, 'stop requested (daemon was not running)');
-  }
+  const result = await requestDaemonStop(paths);
+  println(io.stdout, `stop requested (${result.detail})`);
   return EXIT.ok;
 }
 
@@ -520,6 +640,26 @@ export const register: CommandRegistrar = (program, io, setExit) => {
     .action(async (opts: { lines?: string }) => {
       const n = Number(opts.lines ?? '50');
       setExit(await daemonLogs(io, Number.isFinite(n) && n > 0 ? Math.floor(n) : 50));
+    });
+  daemon
+    .command('service')
+    .argument('<action>', 'install | uninstall | status')
+    .option('--dry-run', 'print the unit file instead of installing it')
+    .option('--supervisor', 'target the resume-supervisor unit instead of the daemon unit')
+    .description(
+      'systemd user unit (Linux) or launchd agent (macOS) that keeps the 24/7 daemon running and supervised',
+    )
+    .action(async (action: string, opts: { dryRun?: boolean; supervisor?: boolean }) => {
+      setExit(
+        await serviceCommand(
+          io,
+          action,
+          opts.dryRun === true,
+          undefined,
+          undefined,
+          opts.supervisor === true ? 'supervisor' : 'daemon',
+        ),
+      );
     });
   // The daemon's work queue and the human verdict on its finished tasks live under it.
   registerQueue(daemon, io, setExit);

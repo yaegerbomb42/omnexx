@@ -43,7 +43,7 @@ class FakeBackend implements PtyBackend {
   }
 
   endInput(): void {
-    // No stdin pipe on the fake; EOF is a no-op.
+    this.written.push('\x04');
   }
 
   resize(cols: number, rows: number): void {
@@ -232,14 +232,20 @@ describe('PtyBridge registration with the process registry', () => {
     unbindRun();
   });
 
-  it('registers a spawned child while it runs and removes it on dispose', async () => {
-    const bridge = spawnPty({ ...runNode('setInterval(() => {}, 1000)'), kind: 'shell' });
-    const entries = readChildren(paths, runId);
-    expect(entries.some((entry) => entry.pid === bridge.pid && entry.kind === 'shell')).toBe(true);
+  it('registers a spawned child and removes it on natural exit', async () => {
+    const bridge = spawnPty({
+      ...runNode('setTimeout(() => process.exit(0), 200)'),
+      kind: 'shell',
+    });
+    const pid = bridge.pid;
+    expect(pid).toBeGreaterThan(0);
+    const whileRunning = readChildren(paths, runId);
+    expect(whileRunning.some((entry) => entry.pid === pid && entry.kind === 'shell')).toBe(true);
 
-    await bridge.dispose();
-    const after = readChildren(paths, runId);
-    expect(after.some((entry) => entry.pid === bridge.pid)).toBe(false);
+    await bridge.waitForExit(5_000);
+    // The exit itself unregisters: no dispose needed for the entry to vanish.
+    const afterExit = readChildren(paths, runId);
+    expect(afterExit.some((entry) => entry.pid === pid)).toBe(false);
   });
 
   it('unregisters a naturally-exited child at once (a dead pid must never be signaled)', async () => {
@@ -248,6 +254,179 @@ describe('PtyBridge registration with the process registry', () => {
     // The pid may already be recycled; the registry must not keep it.
     const entries = readChildren(paths, runId);
     expect(entries.some((entry) => entry.pid === bridge.pid)).toBe(false);
+    await bridge.dispose();
+  });
+
+  it('registers a spawned child while it runs and removes it on dispose', async () => {
+    const bridge = spawnPty({ ...runNode('setInterval(() => {}, 1000)'), kind: 'shell' });
+    const entries = readChildren(paths, runId);
+    expect(entries.some((entry) => entry.pid === bridge.pid && entry.kind === 'shell')).toBe(true);
+
+    await bridge.dispose();
+    const afterDispose = readChildren(paths, runId);
+    expect(afterDispose.some((entry) => entry.pid === bridge.pid)).toBe(false);
+  });
+});
+
+describe('PtyBridge timeout kills (honest results)', () => {
+  it('waitForExit timeout kills the process and reports 124/timedOut', async () => {
+    const bridge = spawnPty(runNode('setTimeout(() => {}, 60_000)'));
+    const pid = bridge.pid;
+    expect(pid).toBeGreaterThan(0);
+    const started = Date.now();
+    const info = await bridge.waitForExit(150);
+    expect(info.timedOut).toBe(true);
+    expect(info.exitCode).toBe(124);
+    expect(bridge.exited).toBe(true);
+    // The process is actually dead, not merely reported dead.
+    expect(await waitForAllDead([pid])).toBe(true);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await bridge.dispose();
+  });
+
+  it('a TERM-ignoring process is SIGKILLed after the grace', async () => {
+    const chunks: string[] = [];
+    const bridge = spawnPty(
+      runNode(
+        "process.on('SIGTERM', () => {}); process.stdout.write('ready\\n'); setTimeout(() => {}, 60_000)",
+      ),
+    );
+    bridge.onData((chunk) => chunks.push(chunk));
+    const pid = bridge.pid;
+    // Wait until the SIGTERM handler is actually installed, so the TERM
+    // below is genuinely ignored rather than racing node startup.
+    const deadline = Date.now() + 5_000;
+    while (!chunks.join('').includes('ready') && Date.now() < deadline) {
+      await sleep(20);
+    }
+    expect(chunks.join('')).toContain('ready');
+    const info = await bridge.waitForExit(150);
+    expect(info.timedOut).toBe(true);
+    expect(info.exitCode).toBe(124);
+    expect(info.signal).toBe('SIGKILL');
+    expect(await waitForAllDead([pid])).toBe(true);
+    await bridge.dispose();
+  });
+
+  it('reports a signal death honestly (null code + signal, not timed out)', async () => {
+    const bridge = spawnPty(runNode("process.kill(process.pid, 'SIGTERM')"));
+    const info = await bridge.waitForExit(5_000);
+    expect(info.exitCode).toBeNull();
+    expect(info.signal).toBe('SIGTERM');
+    expect(info.timedOut).toBeUndefined();
+    await bridge.dispose();
+  });
+
+  it('a natural exit before the deadline is not marked timed out', async () => {
+    const bridge = spawnPty(runNode('process.exit(3)'));
+    const info = await bridge.waitForExit(5_000);
+    expect(info).toEqual({ exitCode: 3, signal: null });
+    await bridge.dispose();
+  });
+});
+
+describe('PtyBridge dispose semantics', () => {
+  it('start/write/resize after dispose throw instead of resurrecting a backend', async () => {
+    const bridge = spawnPty(runNode('setTimeout(() => {}, 60_000)'));
+    await bridge.dispose();
+    expect(() => bridge.start()).toThrow('disposed');
+    expect(() => bridge.write('x')).toThrow('disposed');
+    expect(() => bridge.resize(80, 24)).toThrow('disposed');
+    // dispose is idempotent and every call awaits the same teardown.
+    await expect(bridge.dispose()).resolves.toBeUndefined();
+  });
+
+  it('write after natural exit is a no-op, not a crash (EPIPE guard)', async () => {
+    const bridge = spawnPty(runNode('process.exit(0)'));
+    await bridge.waitForExit(5_000);
+    expect(() => bridge.write('too late')).not.toThrow();
+    expect(() => bridge.resize(100, 40)).not.toThrow();
+    await bridge.dispose();
+  });
+
+  it('a large write racing the child exit does not crash the host (EPIPE)', async () => {
+    // The child exits immediately; the write lands on a closing stdin pipe.
+    // Without permanent error listeners this raises an uncaught EPIPE.
+    const bridge = spawnPty(runNode('process.exit(0)'));
+    bridge.write('x'.repeat(1_000_000));
+    const info = await bridge.waitForExit(5_000);
+    expect(info.exitCode).toBe(0);
+    await sleep(50);
+    await bridge.dispose();
+  });
+});
+
+describe('PtyBridge shell strings and environment', () => {
+  it('runs a multi-word shell string with no args (no ENOENT landmine)', async () => {
+    const chunks: string[] = [];
+    const bridge = spawnPty({ command: 'echo hello-from-shell && echo second-line' });
+    bridge.onData((chunk) => chunks.push(chunk));
+    const info = await bridge.waitForExit(5_000);
+    expect(info.exitCode).toBe(0);
+    expect(chunks.join('')).toContain('hello-from-shell');
+    expect(chunks.join('')).toContain('second-line');
+    await bridge.dispose();
+  });
+
+  it('scrubs secret-looking env vars by default and passes them only on opt-in', async () => {
+    process.env.OMNEXX_TEST_API_KEY = 'should-not-leak';
+    process.env.OMNEXX_TEST_PLAIN = 'also-not-allowlisted';
+    try {
+      const printEnv = runNode(
+        'process.stdout.write(JSON.stringify({ key: process.env.OMNEXX_TEST_API_KEY ?? null, plain: process.env.OMNEXX_TEST_PLAIN ?? null, explicit: process.env.EXPLICIT_VAR ?? null, path: typeof process.env.PATH }))',
+      );
+      const scrubbedChunks: string[] = [];
+      const scrubbed = spawnPty({ ...printEnv, env: { EXPLICIT_VAR: 'yes' } });
+      scrubbed.onData((chunk) => scrubbedChunks.push(chunk));
+      await scrubbed.waitForExit(5_000);
+      const scrubbedEnv = JSON.parse(scrubbedChunks.join('')) as Record<string, unknown>;
+      expect(scrubbedEnv.key).toBeNull();
+      expect(scrubbedEnv.plain).toBeNull();
+      expect(scrubbedEnv.explicit).toBe('yes');
+      expect(scrubbedEnv.path).toBe('string');
+      await scrubbed.dispose();
+
+      const passthroughChunks: string[] = [];
+      const passthrough = spawnPty({ ...printEnv, envPassthrough: true });
+      passthrough.onData((chunk) => passthroughChunks.push(chunk));
+      await passthrough.waitForExit(5_000);
+      const passthroughEnv = JSON.parse(passthroughChunks.join('')) as Record<string, unknown>;
+      expect(passthroughEnv.key).toBe('should-not-leak');
+      expect(passthroughEnv.plain).toBe('also-not-allowlisted');
+      await passthrough.dispose();
+    } finally {
+      delete process.env.OMNEXX_TEST_API_KEY;
+      delete process.env.OMNEXX_TEST_PLAIN;
+    }
+  });
+});
+
+describe('PtyBridge stdin EOF and spawn tracking', () => {
+  it('endInput delivers EOF so cat terminates with its input', async () => {
+    const bridge = spawnPty({ command: 'cat' });
+    let out = '';
+    bridge.onData((chunk) => {
+      out += chunk;
+    });
+    bridge.write('eof-check\n');
+    bridge.endInput();
+    const r = await bridge.waitForExit(5_000);
+    expect(r.exitCode).toBe(0);
+    expect(out).toContain('eof-check');
+    await bridge.dispose();
+  });
+
+  it('onSpawn fires with the backend pid at start', async () => {
+    const spawns: { pid: number; pgid: number }[] = [];
+    const bridge = new PtyBridge({
+      command: 'true',
+      onSpawn: (info) => spawns.push(info),
+    });
+    bridge.start();
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.pid).toBeGreaterThan(0);
+    expect(spawns[0]?.pgid).toBe(spawns[0]?.pid);
+    await bridge.waitForExit(5_000);
     await bridge.dispose();
   });
 });

@@ -214,6 +214,17 @@ export class FlakeIsolationController {
           ['vitest', 'run', opts.file, '-t', opts.name, '--retry=0'],
           { cwd: resolve(cleanWorktree), timeoutMs: opts.timeoutMs ?? 180_000 },
         );
+        // A timed-out run proves nothing about the test: inconclusive
+        // investigations fail closed as real regressions, never as flakes.
+        if (run.timedOut) {
+          return {
+            verdict: 'real-regression',
+            testId,
+            cleanHeadRuns: { passed, failed },
+            excludedFromGate: false,
+            details: `isolation run timed out on clean HEAD — inconclusive, failing closed as a real regression`,
+          };
+        }
         if (run.exitCode === 0) passed++;
         else failed++;
       }
