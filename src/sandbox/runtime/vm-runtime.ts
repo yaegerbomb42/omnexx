@@ -138,9 +138,9 @@ export async function defaultRunBinary(
       stderr += buf.toString('utf8');
     });
     // Permanent no-op error listeners: EPIPE on stdin must never crash us.
-    child.stdin.on('error', () => {});
-    child.stdout.on('error', () => {});
-    child.stderr.on('error', () => {});
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('error', () => undefined);
+    child.stderr.on('error', () => undefined);
     if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
     else child.stdin.end();
 

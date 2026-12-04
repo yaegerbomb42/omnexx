@@ -36,7 +36,7 @@ describe('daemon budget gate fail-closed behaviour', () => {
   });
 
   it('reports not-ok on a corrupt ledger instead of reading zero spend', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeFileSync(
       ledgerPath,
       '[{"at":1,"usd":0.5,"tokens":"NaN-bait","taskId":"t","shipped":false}]',

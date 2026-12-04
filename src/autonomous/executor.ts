@@ -663,7 +663,11 @@ export class AgentTaskExecutor implements TaskExecutor {
     // daemon's watchdog holds the CURRENT child's pgid (never a stale one
     // from a finished turn) and can group-kill a hung command mid-flight.
     ctx.lastChildPgid = undefined;
+    // Mirror the pgid in a local: the spawn callback mutates it from a
+    // closure, which TS control-flow cannot track on the ctx property.
+    let lastChildPgid: number | undefined;
     ctx.toolCtx.onChildSpawn = (info) => {
+      lastChildPgid = info.pgid;
       ctx.lastChildPgid = info.pgid;
       hooks?.onChildSpawn?.(info);
     };
@@ -678,7 +682,7 @@ export class AgentTaskExecutor implements TaskExecutor {
         mutatedFiles: diffStatus(before, after),
         toolCalls: partial.toolCalls,
         ...(partial.treeHash !== undefined ? { treeHash: partial.treeHash } : {}),
-        ...(ctx.lastChildPgid !== undefined ? { childPgid: ctx.lastChildPgid } : {}),
+        ...(lastChildPgid !== undefined ? { childPgid: lastChildPgid } : {}),
         ...(partial.error !== undefined ? { error: partial.error } : {}),
       };
     };
@@ -786,7 +790,7 @@ export class AgentTaskExecutor implements TaskExecutor {
       mutatedFiles,
       toolCalls,
       ...(treeHash !== undefined ? { treeHash } : {}),
-      ...(ctx.lastChildPgid !== undefined ? { childPgid: ctx.lastChildPgid } : {}),
+      ...(lastChildPgid !== undefined ? { childPgid: lastChildPgid } : {}),
     };
   }
 
@@ -1279,8 +1283,7 @@ export function createTaskExecutor(opts: {
     // Default the per-call timeout from config so a hung provider call is
     // always bounded in production wiring; an explicit 0 disables it.
     turnTimeoutMs:
-      opts.turnTimeoutMs ??
-      (opts.config.autonomous?.circuit_breakers?.turn_timeout_sec ?? 300) * 1000,
+      opts.turnTimeoutMs ?? opts.config.autonomous.circuit_breakers.turn_timeout_sec * 1000,
   });
 }
 

@@ -136,7 +136,7 @@ describe('JsonFileBudgetLedger integrity', () => {
   });
 
   it('fails closed on invalid JSON: quarantines, marks, and keeps throwing', () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeFileSync(ledgerPath, '{not json', 'utf8');
     const ledger = new JsonFileBudgetLedger(ledgerPath);
 
@@ -153,12 +153,12 @@ describe('JsonFileBudgetLedger integrity', () => {
     expect(() => new JsonFileBudgetLedger(ledgerPath).entries()).toThrow(BudgetLedgerCorruptError);
 
     // record() must not resurrect a fresh ledger over the corruption.
-    expect(() => ledger.record(entry())).toThrow(BudgetLedgerCorruptError);
+    expect(() => { ledger.record(entry()); }).toThrow(BudgetLedgerCorruptError);
     expect(existsSync(ledgerPath)).toBe(false);
   });
 
   it('fails closed on a malformed entry instead of summing NaN', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     // tokens as a string and a missing `shipped` would previously slip past
     // the typeof filter and poison the governor's sums with NaN.
     writeFileSync(
@@ -170,7 +170,7 @@ describe('JsonFileBudgetLedger integrity', () => {
   });
 
   it('fails closed on a non-finite amount smuggled through JSON (1e999)', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeFileSync(
       ledgerPath,
       '[{"at":1,"usd":1e999,"tokens":10,"taskId":"t","shipped":false}]',
@@ -180,7 +180,7 @@ describe('JsonFileBudgetLedger integrity', () => {
   });
 
   it('fails closed on a non-array root and on negative spend', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeFileSync(ledgerPath, '{"at":1}', 'utf8');
     expect(() => new JsonFileBudgetLedger(ledgerPath).entries()).toThrow(BudgetLedgerCorruptError);
 
@@ -194,7 +194,7 @@ describe('JsonFileBudgetLedger integrity', () => {
   });
 
   it('the governor refuses spend and opens the breaker on a corrupt ledger', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeFileSync(ledgerPath, 'garbage', 'utf8');
     const governor = new DaemonBudgetGovernor({
       ledger: new JsonFileBudgetLedger(ledgerPath),
@@ -209,8 +209,8 @@ describe('JsonFileBudgetLedger integrity', () => {
   it('record() rejects a malformed entry instead of poisoning the file', () => {
     const ledger = new JsonFileBudgetLedger(ledgerPath);
     ledger.record(entry());
-    expect(() => ledger.record(entry({ usd: Number.NaN }))).toThrow(TypeError);
-    expect(() => ledger.record(entry({ tokens: -1 }))).toThrow(TypeError);
+    expect(() => { ledger.record(entry({ usd: Number.NaN })); }).toThrow(TypeError);
+    expect(() => { ledger.record(entry({ tokens: -1 })); }).toThrow(TypeError);
     // History is intact and still readable.
     expect(ledger.entries()).toEqual([entry()]);
   });

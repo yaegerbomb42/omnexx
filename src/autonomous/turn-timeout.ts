@@ -65,6 +65,6 @@ export function turnTimeoutSignal(
   return {
     signal,
     timedOut: () => fired,
-    dispose: () => clearTimeout(timer),
+    dispose: () => { clearTimeout(timer); },
   };
 }

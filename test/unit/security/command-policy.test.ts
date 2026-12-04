@@ -243,16 +243,16 @@ describe('command policy: daemon package-install denial', () => {
 
 describe('command policy: symlink escape via canonicalized writable()', () => {
   it('denies writes through a symlink that escapes the root', async () => {
-    const { mkdtemp, mkdir, symlink, rm, realpath } = await import('node:fs/promises');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
-    const base = await realpath(await mkdtemp(join(tmpdir(), 'omnexx-policy-')));
+    const fsp = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const base = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'omnexx-policy-')));
     try {
-      const root = join(base, 'repo');
-      const outside = join(base, 'outside');
-      await mkdir(root, { recursive: true });
-      await mkdir(outside, { recursive: true });
-      await symlink(outside, join(root, 'link'));
+      const root = path.join(base, 'repo');
+      const outside = path.join(base, 'outside');
+      await fsp.mkdir(root, { recursive: true });
+      await fsp.mkdir(outside, { recursive: true });
+      await fsp.symlink(outside, path.join(root, 'link'));
       const c: PolicyContext = { root, home: base, allowNetwork: false, extraDeny: [], scratch: [] };
       expect(checkCommand('echo x > link/evil.txt', c)).toMatchObject({
         allowed: false,
@@ -261,7 +261,7 @@ describe('command policy: symlink escape via canonicalized writable()', () => {
       expect(checkCommand('cp src.ts link/evil.txt', c).allowed).toBe(false);
       expect(checkCommand('echo x > real.txt', c)).toEqual({ allowed: true });
     } finally {
-      await rm(base, { recursive: true, force: true });
+      await fsp.rm(base, { recursive: true, force: true });
     }
   });
 });

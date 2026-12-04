@@ -393,7 +393,7 @@ describe('AgentTaskExecutor', () => {
       textReply('Fresh start, done.'),
     ]);
     await executor.executeTurn(task, plan, 1, signal, onToolCall);
-    executor.disposeTaskContext(task.taskId);
+    await executor.disposeTaskContext(task.taskId);
     await executor.executeTurn(task, plan, 1, signal, onToolCall);
 
     expect(provider.requests).toHaveLength(2);

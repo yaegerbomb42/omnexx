@@ -34,8 +34,8 @@ export function sdNotify(state: string, env: NodeJS.ProcessEnv = process.env): v
   if (address === undefined) return;
   try {
     const socket = (createSocket as unknown as (type: string) => UnixDgramSocket)('unix_dgram');
-    socket.on('error', () => socket.close());
-    socket.send(state, address, () => socket.close());
+    socket.on('error', () => { socket.close(); });
+    socket.send(state, address, () => { socket.close(); });
   } catch {
     // Best-effort: a missing/broken notify socket is not a daemon failure.
   }

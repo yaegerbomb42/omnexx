@@ -167,7 +167,7 @@ export async function requestDaemonPause(
   const deadline = requestedAt + timeoutMs;
   for (;;) {
     const ack = readDaemonControlAck(paths.controlPath);
-    if (ack && ack.action === 'pause' && ack.state === 'parked' && ack.at >= requestedAt) {
+    if (ack?.action === 'pause' && ack.state === 'parked' && ack.at >= requestedAt) {
       return {
         outcome: 'parked',
         taskId: ack.taskId ?? taskId,
@@ -262,7 +262,7 @@ export async function requestDaemonResume(
   const deadline = requestedAt + timeoutMs;
   for (;;) {
     const ack = readDaemonControlAck(paths.controlPath);
-    if (ack && ack.action === 'resume' && ack.state === 'resumed' && ack.at >= requestedAt) {
+    if (ack?.action === 'resume' && ack.state === 'resumed' && ack.at >= requestedAt) {
       return { outcome: 'resumed', detail: 'daemon resumed' };
     }
     if (now() >= deadline) break;

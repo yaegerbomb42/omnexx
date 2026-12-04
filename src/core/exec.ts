@@ -460,9 +460,9 @@ export class ShellSession {
     // Permanent no-op error listeners: a write racing the shell's death
     // raises EPIPE asynchronously, and an 'error' event with no listener
     // crashes the host process. The per-command handlers still fire.
-    proc.stdin.on('error', () => {});
-    proc.stdout.on('error', () => {});
-    proc.stderr.on('error', () => {});
+    proc.stdin.on('error', () => undefined);
+    proc.stdout.on('error', () => undefined);
+    proc.stderr.on('error', () => undefined);
 
     // Redirect session-level stderr to stdout so all subsequent output shares a single FIFO buffer.
     const bootstrapLines: string[] = ['exec 2>&1'];

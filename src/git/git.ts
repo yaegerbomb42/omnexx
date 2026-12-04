@@ -70,15 +70,17 @@ export async function git(
       ...opts.env,
     },
   });
-  let timedOut = false;
+  // Holder object: the timer callback flips this while the await below is
+  // pending, which control-flow narrowing cannot see on a plain local.
+  const timeout = { fired: false };
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   const timer =
     timeoutMs > 0
       ? setTimeout(() => {
-          timedOut = true;
+          timeout.fired = true;
           if (child.pid === undefined) return;
           const pid = child.pid;
-          graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), KILL_GRACE_MS);
+          graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, KILL_GRACE_MS);
           graceTimer.unref();
           killGroup(pid, 'SIGTERM');
         }, timeoutMs)
@@ -92,13 +94,13 @@ export async function git(
     stdout: result.stdout,
     stderr: result.stderr,
     exitCode: result.exitCode ?? -1,
-    timedOut,
+    timedOut: timeout.fired,
   };
   if (out.exitCode !== 0 && !opts.allowFailure) {
     throw new GitError(
-      timedOut
+      timeout.fired
         ? `git ${args.join(' ')} timed out after ${timeoutMs}ms (process group killed)`
-        : `git ${args.join(' ')} failed (exit ${out.exitCode}): ${out.stderr.split('\n')[0] ?? ''}`,
+        : `git ${args.join(' ')} failed (exit ${out.exitCode}): ${out.stderr.split('\n')[0]}`,
     );
   }
   return out;

@@ -905,7 +905,8 @@ export class VerificationPipeline {
       if (parts.length < 3) continue;
       const [added, deleted, filePath] = parts;
       // Rename/copy entries carry an empty path field; old and new paths follow.
-      const effectivePath = filePath ? filePath : (numFields[i + 2] ?? '');
+      const effectivePath =
+        filePath !== undefined && filePath !== '' ? filePath : (numFields[i + 2] ?? '');
       if (!filePath) i += 2;
       if (effectivePath && isBloatExempt(effectivePath)) continue;
       linesAdded += Number.parseInt(added ?? '0', 10) || 0;
@@ -1526,7 +1527,9 @@ export class VerificationPipeline {
         result = stageResult('fail', 'src restore failed after revert');
       }
     }
-    return result ?? stageResult('fail', 'revert-test proof did not complete');
+    // Every try/catch path assigns `result` (TS definite-assignment
+    // analysis enforces it); the finally restore can only overwrite it.
+    return result;
   }
 
   // -- Stage 4 --------------------------------------------------------------

@@ -158,7 +158,7 @@ function validateLedgerEntry(raw: unknown): LedgerEntry | null {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
   if (typeof taskId !== 'string') return null;
   if (typeof shipped !== 'boolean') return null;
-  const circuitReset = e['circuitReset'];
+  const circuitReset = e.circuitReset;
   if (circuitReset !== undefined && typeof circuitReset !== 'boolean') return null;
   return {
     at,

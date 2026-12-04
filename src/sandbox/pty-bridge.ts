@@ -331,9 +331,9 @@ class ChildPtyBackend implements PtyBackend {
     // the child's exit raises EPIPE asynchronously, and an 'error' event
     // with no listener crashes the whole host process. These stay attached
     // for the child's lifetime; real failures still surface via 'exit'.
-    child.stdin.on('error', () => {});
-    child.stdout.on('error', () => {});
-    child.stderr.on('error', () => {});
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('error', () => undefined);
+    child.stderr.on('error', () => undefined);
     child.stdout.on('data', (buf: Buffer) => {
       this.emitData(buf.toString('utf8'));
     });
@@ -604,7 +604,9 @@ export class PtyBridge {
       }),
     ]);
     if (timer !== undefined) clearTimeout(timer);
-    if (!timedOut || this._exited) return this.finalInfo();
+    // `this.exited` (getter), not the field: the exit handler flips the
+    // field while this method awaits, which field narrowing cannot see.
+    if (!timedOut || this.exited) return this.finalInfo();
     this._timedOut = true;
     await this.terminate();
     return this.finalInfo();

@@ -154,13 +154,13 @@ describe('watchdog stall ordering', () => {
     expect(settledIdx).toBeLessThan(destroyIdx);
     expect(disposeIdx).toBeGreaterThanOrEqual(0);
     expect(disposeIdx).toBeLessThan(destroyIdx);
-    expect(h.store.getTombstone(state.fingerprint ?? '')?.strikeCount).toBe(1);
+    expect(h.store.getTombstone(state.fingerprint)?.strikeCount).toBe(1);
     await h.daemon.stop();
     await running;
     expect(state.order.filter((o) => o === 'destroy')).toHaveLength(1);
     expect(destroySpy.mock.calls.length).toBeGreaterThanOrEqual(1);
     await h.store.open();
-    expect(h.store.getTombstone(state.fingerprint ?? '')?.strikeCount).toBe(1);
+    expect(h.store.getTombstone(state.fingerprint)?.strikeCount).toBe(1);
   });
 
   it('escalates against a signal-blind turn after the settle bound, still one tombstone', async () => {

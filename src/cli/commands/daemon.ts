@@ -365,11 +365,10 @@ export async function buildDaemonCollaborators(
     criticFn: createCriticFn({
       provider,
       config,
-      onUsage: (call) =>
-        enforcer.settle(call.taskId, {
+      onUsage: (call) => { enforcer.settle(call.taskId, {
           tokens: call.inputTokens + call.outputTokens,
           usd: call.usd,
-        }),
+        }); },
     }),
     targetBranch,
   };

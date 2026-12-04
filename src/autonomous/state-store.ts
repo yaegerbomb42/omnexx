@@ -389,12 +389,12 @@ function validateBudgetEntry(entry: LedgerEntry): void {
 
 /** Strict read-side row → entry conversion; null when the row is malformed. */
 function budgetEntryFromRow(row: Row): LedgerEntry | null {
-  const at = row['at_ms'];
-  const usd = row['usd'];
-  const tokens = row['tokens'];
-  const taskId = row['task_id'];
-  const shipped = row['shipped'];
-  const circuitReset = row['circuit_reset'];
+  const at = row.at_ms;
+  const usd = row.usd;
+  const tokens = row.tokens;
+  const taskId = row.task_id;
+  const shipped = row.shipped;
+  const circuitReset = row.circuit_reset;
   if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return null;
   if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
@@ -1254,7 +1254,7 @@ export class AutonomousStateStore {
       if (entry === null) {
         throw new BudgetLedgerCorruptError(
           this.dbPath,
-          `budget_entries row ${String(row['id'])} is malformed: ${JSON.stringify(row)}`,
+          `budget_entries row ${String(row.id)} is malformed: ${JSON.stringify(row)}`,
         );
       }
       return entry;

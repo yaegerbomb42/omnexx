@@ -54,7 +54,7 @@ export const defaultRunCommand: RunCommand = async (command, args, opts) => {
           timedOut = true;
           if (child.pid === undefined) return;
           const pid = child.pid;
-          graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), 5_000);
+          graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, 5_000);
           graceTimer.unref();
           killGroup(pid, 'SIGTERM');
         }, timeoutMs)

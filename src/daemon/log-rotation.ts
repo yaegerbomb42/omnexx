@@ -63,7 +63,13 @@ export function createRotatingFileLogger(
       mkdirSync(dirname(path), { recursive: true });
       rotateIfNeeded(path, options);
       const line = args
-        .map((a) => (typeof a === 'string' ? a : JSON.stringify(a) ?? String(a)))
+        .map((a) => {
+          if (typeof a === 'string') return a;
+          // JSON.stringify returns undefined for undefined/function/symbol
+          // inputs (its lib type says string; the runtime disagrees).
+          const json = JSON.stringify(a) as string | undefined;
+          return json ?? String(a);
+        })
         .join(' ');
       appendFileSync(path, `${new Date().toISOString()} [${level}] ${line}\n`, { mode: 0o600 });
     } catch {
@@ -72,9 +78,9 @@ export function createRotatingFileLogger(
   };
   return {
     path,
-    log: (...args: unknown[]) => write('info', args),
-    warn: (...args: unknown[]) => write('warn', args),
-    error: (...args: unknown[]) => write('error', args),
+    log: (...args: unknown[]) => { write('info', args); },
+    warn: (...args: unknown[]) => { write('warn', args); },
+    error: (...args: unknown[]) => { write('error', args); },
   };
 }
 

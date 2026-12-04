@@ -345,7 +345,7 @@ class Checker {
       }
       if (kw === 'case') {
         // `case $x in label) cmd …` — drop through the first case label.
-        const label = argv.findIndex((w) => /\)$/.test(w) && !w.includes('('));
+        const label = argv.findIndex((w) => w.endsWith(")") && !w.includes('('));
         if (label < 0) return ALLOW; // no command in this segment
         argv = argv.slice(label + 1);
         continue;

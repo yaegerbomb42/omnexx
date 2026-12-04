@@ -24,7 +24,7 @@ import {
   type CompletionResponse,
   type Provider,
 } from '../../src/providers/types.js';
-import type { OmnexxConfig } from '../../src/config/schema.js';
+import { defaultConfig } from '../../src/config/load.js';
 
 const silentLogger: PlannerLogger = {
   log: () => undefined,
@@ -411,11 +411,11 @@ describe('planner timeout and budget enforcement', () => {
 describe('createArchitectPlanner', () => {
   it('resolves the planner chain from config.models.planner', () => {
     const provider = new CannedProvider([VALID_PLAN]);
-    const config = {
+    // A real parsed config (schema defaults fill every section), not a
+    // partial cast: the factory reads config.autonomous for its timeout.
+    const config = defaultConfig({
       models: { planner: ['anthropic:sonnet', 'anthropic:haiku'] },
-      providers: { endpoints: {} },
-      pricing: {},
-    } as unknown as OmnexxConfig;
+    });
     const planner = createArchitectPlanner({ provider, config, logger: silentLogger });
     // Resolved via resolveChain: provider + concrete id per ref.
     return planner.plan(makeTask()).then((plan) => {

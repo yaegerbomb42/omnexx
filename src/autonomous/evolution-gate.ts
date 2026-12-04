@@ -55,7 +55,7 @@ export const defaultEvolutionRunner: EvolutionCommandRunner = async (cwd, comman
       ? setTimeout(() => {
           if (child.pid === undefined) return;
           const pid = child.pid;
-          graceTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), 5_000);
+          graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, 5_000);
           graceTimer.unref();
           killGroup(pid, 'SIGTERM');
         }, timeoutMs)

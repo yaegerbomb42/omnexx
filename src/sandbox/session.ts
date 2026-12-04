@@ -200,6 +200,9 @@ export class SandboxSession {
       aborted = true;
       void bridge.dispose().catch(() => undefined);
     };
+    // Read through a call: `aborted` flips inside onAbort while this
+    // method awaits, which control-flow narrowing cannot see.
+    const isAborted = (): boolean => aborted;
     if (options.signal) {
       if (options.signal.aborted) onAbort();
       else options.signal.addEventListener('abort', onAbort, { once: true });
@@ -208,15 +211,15 @@ export class SandboxSession {
     try {
       const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
       return {
-        exitCode: aborted
+        exitCode: isAborted()
           ? 124
           : exitInfo.timedOut === true
             ? 124
             : (exitInfo.exitCode ?? exitCodeForSignal(exitInfo.signal)),
         stdout: output.toString(),
         stderr: '',
-        timedOut: !aborted && exitInfo.timedOut === true,
-        ...(aborted ? { aborted: true } : {}),
+        timedOut: !isAborted() && exitInfo.timedOut === true,
+        ...(isAborted() ? { aborted: true } : {}),
         durationMs: Date.now() - started,
         executionPath: 'host',
         ...(bridge.pid > 0 ? { pgid: bridge.pid } : {}),
