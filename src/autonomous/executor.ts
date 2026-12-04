@@ -896,6 +896,7 @@ export class AgentTaskExecutor implements TaskExecutor {
         allowNetwork: this.config.autonomous.safety.allow_network_in_bash,
         extraDeny: this.config.policy.deny,
         scratch: [tmpDir],
+        denyPackageInstalls: true,
       },
       cycle: 1,
       maxCmdTimeoutMs,
