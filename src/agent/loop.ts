@@ -62,7 +62,7 @@ import {
 } from './rolling-memory.js';
 import { turnRequest } from './context.js';
 import { TurnBudgetAllocator, type TurnBudgetPlan } from './turn-budget.js';
-import { VerificationCoalescer } from './redundant-read.js';
+import { normalizeVerifyCommand, VerificationCoalescer } from './redundant-read.js';
 import {
   ToolEpoch,
   capabilityDirective,
@@ -655,7 +655,13 @@ export async function runAgentLoop(
   const budgetPlan: TurnBudgetPlan | undefined =
     deps.tokensPerTurn !== undefined ? budgetAllocator.planFor(deps.tokensPerTurn) : undefined;
   // Turn-efficiency deduplication state (unchanged re-reads + redundant verification).
+  const SHELL_MUTATE_RE =
+    /[><]|(?:^|[;&|]\s*)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|truncate|tee|dd|ln|git\s+(?:add|commit|checkout|reset|clean|stash|merge|rebase)|npm\s+install|pnpm\s+add)\b/i;
   const verificationCoalescer = new VerificationCoalescer();
+  const cleanVerifyPasses = new Map<string, string>();
+  let lastTurnWasSoloBookkeeping = false;
+  let duplicateVerifyTurns = 0;
+  let forceConcludeTurn = false;
   let toolSeq = 0;
   let lastMutationSeq = 0;
   // The stable prefix never changes within a cycle; size it once for the per-turn breakdown.
@@ -1047,8 +1053,8 @@ export async function runAgentLoop(
               );
               continue;
             }
-            // Use terminal prefix lock convention on the final turn to preserve KV cache warmth
-            const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1;
+            // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth
+            const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
             const buildReq = (cand: (typeof order)[number]) =>
               turnRequest(
                 liveCtx,
@@ -1059,7 +1065,12 @@ export async function runAgentLoop(
                 isTerminalTurn
                   ? {
                       toolChoice: 'none',
-                      terminalDirective: [turnDirective, '[harness:terminal_step]']
+                      terminalDirective: [
+                        turnDirective,
+                        forceConcludeTurn
+                          ? '[harness:ready_to_finish] All verification commands already passed without intervening edits. Stop calling tools now and provide your final summary.'
+                          : '[harness:terminal_step]',
+                      ]
                         .filter(Boolean)
                         .join('\n\n'),
                     }
@@ -1467,6 +1478,7 @@ export async function runAgentLoop(
 
     const finished = { now: false };
     const branchState = { riskyToolFailed: false };
+    let cleanVerifyTurnHits = 0;
     const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
       // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
       if (deps.loadedToolsState?.toolToGroup.has(call.name)) {
@@ -1499,13 +1511,23 @@ export async function runAgentLoop(
       let isError: boolean;
       let miss = false;
       let savedTokens = 0;
+      let cleanVerifyHit = false;
       toolSeq += 1;
-      const mutationTool = tool?.readOnly !== true;
-      if (mutationTool) {
-        // Any mutating tool invalidates the verification cache.
-        verificationCoalescer.invalidate();
-        lastMutationSeq = toolSeq;
-      }
+      const shellCmd =
+        (tool?.name === 'bash' || tool?.name === 'shell' || tool?.name === 'run') &&
+        typeof call.input === 'object' &&
+        call.input !== null &&
+        typeof (call.input as { command?: unknown }).command === 'string'
+          ? (call.input as { command: string }).command
+          : undefined;
+      const verifyNormCmd =
+        shellCmd !== undefined &&
+        isRealVerification('bash', { command: shellCmd }) &&
+        !SHELL_MUTATE_RE.test(shellCmd)
+          ? normalizeVerifyCommand(shellCmd)
+          : '';
+      const isReadOnlyVerifyShell = verifyNormCmd.length > 0;
+      const mutationTool = tool?.readOnly !== true && !isReadOnlyVerifyShell;
       const toolStart = deps.clock.now();
       deps.events.emit('tool.start', {
         tool: call.name,
@@ -1595,17 +1617,27 @@ export async function runAgentLoop(
             }
             // Unchanged re-reads are handled by the read tool's own guard, which reports the
             // tokens saved so the usage ledger records them as repeat_read savings.
-            // Redundant verification: the exact same read-only checker ran back-to-back with zero
-            // mutating tools since, so the tree is unchanged — short-circuit to "already green".
+            // Redundant verification: short-circuit identical passing checks while no edits
+            // occurred since, or back-to-back identical checks before re-spawning the shell.
             if (!shortCircuit) {
               const cmd = (parsed.data as { command?: unknown }).command;
               const isShell = tool.name === 'bash' || tool.name === 'shell' || tool.name === 'run';
               if (
                 isShell &&
                 typeof cmd === 'string' &&
-                isRealVerification('bash', { command: cmd })
+                isRealVerification('bash', { command: cmd }) &&
+                !SHELL_MUTATE_RE.test(cmd)
               ) {
-                if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
+                const normCmd = normalizeVerifyCommand(cmd);
+                const cachedPass = normCmd ? cleanVerifyPasses.get(normCmd) : undefined;
+                if (cachedPass !== undefined) {
+                  cleanVerifyHit = true;
+                  shortCircuit = `[short-circuit — already verified cleanly] "${normCmd}" already exited 0 with no workspace edits since:\n${cachedPass}\n\n[harness:ready_to_finish] Verification already passed. Stop re-running unchanged checks; finish now unless another file still needs edits.`;
+                  deps.events.emit('tool.short_circuit_clean_verify', {
+                    command: normCmd,
+                    turn: turns,
+                  });
+                } else if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
                   shortCircuit =
                     '[harness:verification] this exact verification ran green on the current tree already (no changes since); proceeding without re-running.';
                 }
@@ -1641,6 +1673,13 @@ export async function runAgentLoop(
               isError = out.isError === true;
               miss = out.miss === true;
               savedTokens = out.savedTokens ?? 0;
+              if (mutationTool && (!isError || shellCmd !== undefined)) {
+                verificationCoalescer.invalidate();
+                cleanVerifyPasses.clear();
+                lastMutationSeq = toolSeq;
+              } else if (!isError && verifyNormCmd) {
+                cleanVerifyPasses.set(verifyNormCmd, content.slice(0, 600));
+              }
               if (!isError && !tool.readOnly) {
                 failedDeterministicCalls.clear();
               } else if (isError && callSig !== undefined) {
@@ -1675,6 +1714,7 @@ export async function runAgentLoop(
           ms >= 60_000 ? `${(ms / 60_000).toFixed(1)}m` : `${Math.round(ms / 1000)}s`;
         content += `\n\n(${fmt(toolMs)}; ${fmt(remainingMs)} left)`;
       }
+      if (cleanVerifyHit) cleanVerifyTurnHits += 1;
       deps.events.emit('tool.call', {
         tool: call.name,
         input: summarizeInput(call.input),
@@ -1818,10 +1858,17 @@ export async function runAgentLoop(
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });
     }
-    if (!bookkeepingHinted && !finished.now && calls.every((c) => BOOKKEEPING_TOOLS.has(c.name))) {
-      bookkeepingHinted = true;
-      results.push({ type: 'text', text: BOOKKEEPING_HINT });
-      deps.events.emit('loop.bookkeeping_hint', { turn: turns });
+    if (!finished.now && calls.every((c) => BOOKKEEPING_TOOLS.has(c.name))) {
+      if (!bookkeepingHinted) {
+        bookkeepingHinted = true;
+        results.push({ type: 'text', text: BOOKKEEPING_HINT });
+        deps.events.emit('loop.bookkeeping_hint', { turn: turns });
+      } else {
+        results.push({
+          type: 'text',
+          text: '[harness:combine_todo] Already reminded: do not spend a standalone turn on todo/notes. Bundle updates alongside your next edit/command or conclude now.',
+        });
+      }
     }
     const steer = deps.pendingInput?.() ?? [];
     if (steer.length) {
@@ -1867,13 +1914,61 @@ export async function runAgentLoop(
     const anyTurnToolError = results.some(
       (b, idx) => b.type === 'tool_result' && b.isError === true && !isCleanEmptySearchError(idx),
     );
-    const anyTurnMutated = calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true);
-    // Clean Turn-1 read-only orientation is expected, not a stall; only Turn 2+ without edits or any tool error stalls.
-    if (anyTurnToolError || (!anyTurnMutated && turns > 1)) {
-      consecutiveStalls += 1;
-    } else if (anyTurnMutated) {
-      consecutiveStalls = 0;
+    const anyTurnMutated = calls.some((c) => {
+      const t = resolveTool(byName, c.name);
+      if (t?.readOnly === true) return false;
+      if (t && (t.name === 'bash' || t.name === 'shell' || t.name === 'run')) {
+        const cmd =
+          typeof c.input === 'object' && c.input !== null
+            ? (c.input as { command?: unknown }).command
+            : undefined;
+        if (
+          typeof cmd === 'string' &&
+          isRealVerification('bash', { command: cmd }) &&
+          !SHELL_MUTATE_RE.test(cmd)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (cleanVerifyTurnHits > 0 && cleanVerifyTurnHits === calls.length) {
+      duplicateVerifyTurns += 1;
+      if (duplicateVerifyTurns >= 2) forceConcludeTurn = true;
+    } else if (anyTurnMutated || cleanVerifyTurnHits === 0) {
+      duplicateVerifyTurns = 0;
+      forceConcludeTurn = false;
     }
+    const onlyBookkeepingTurn =
+      calls.length > 0 && calls.every((c) => BOOKKEEPING_TOOLS.has(c.name));
+    const freshCleanVerifyTurn =
+      cleanVerifyTurnHits === 0 &&
+      calls.length > 0 &&
+      calls.every((c) => {
+        const t = resolveTool(byName, c.name);
+        if (!t || (t.name !== 'bash' && t.name !== 'shell' && t.name !== 'run')) return false;
+        const cmd =
+          typeof c.input === 'object' && c.input !== null
+            ? (c.input as { command?: unknown }).command
+            : undefined;
+        return (
+          typeof cmd === 'string' &&
+          isRealVerification('bash', { command: cmd }) &&
+          !SHELL_MUTATE_RE.test(cmd)
+        );
+      });
+    // Clean Turn-1 orientation, fresh passing verification, and non-repeating bookkeeping
+    // are progress, not stalls. Errors, back-to-back bookkeeping, or Turn 2+ idle probes stall.
+    if (anyTurnToolError) {
+      consecutiveStalls += 1;
+    } else if (anyTurnMutated || freshCleanVerifyTurn) {
+      consecutiveStalls = 0;
+    } else if (onlyBookkeepingTurn) {
+      if (lastTurnWasSoloBookkeeping) consecutiveStalls += 1;
+    } else if (turns > 1) {
+      consecutiveStalls += 1;
+    }
+    lastTurnWasSoloBookkeeping = onlyBookkeepingTurn && !anyTurnToolError;
 
     // Step 4.4 & 4.5: Cascade Circuit Breaker tracking & escalation handoff
     if (deps.circuitBreaker) {

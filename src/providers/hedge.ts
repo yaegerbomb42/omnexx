@@ -8,7 +8,7 @@
 
 export const DEFAULT_HEDGE_DELAY_MS = 2_000;
 /** Higher hedge grace once the sticky model holds >=3k cached prompt tokens (avoid spurious cold misses). */
-export const WARM_HEDGE_DELAY_MS = 6_000;
+export const WARM_HEDGE_DELAY_MS = 18_000;
 /** Never speculatively hedge paid frontier models whose input price exceeds $1/MTok. */
 export const MAX_HEDGE_INPUT_PRICE_PER_M = 1.0;
 

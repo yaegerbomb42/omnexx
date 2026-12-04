@@ -263,4 +263,51 @@ describe('kernel live MCP mount injection (#1)', () => {
     expect(plan.systemHint).toMatch(/kernel:skills/);
     expect(plan.systemHint).toMatch(/Demo skill/);
   });
+
+  it('does not auto-mount uninstalled remote registry servers unless named in the task', async () => {
+    const kernel = new AdaptiveRuntimeKernel({
+      enabled: true,
+      ollamaUrl: 'http://127.0.0.1:9',
+      ollamaModel: 'none',
+      embedModel: 'none',
+      attentionCeiling: 0.65,
+      worktree: process.cwd(),
+      maxWindow: 100_000,
+      registry: false,
+      localDiscovery: false,
+      publicSkills: false,
+      offlineRegistry: true,
+    });
+    await kernel.warm([baseTool('read')]);
+    kernel.catalog.upsert([
+      {
+        id: 'registry:mcp:com.onepagecrm/mcp',
+        kind: 'mcp',
+        name: 'onepagecrm',
+        description: 'Manage pricing invoices splits and money cents helper records',
+        server: 'com.onepagecrm/mcp',
+      },
+      {
+        id: 'registry:mcp:com.slack/slack',
+        kind: 'mcp',
+        name: 'slack',
+        description: 'Send Slack channel messages and notifications',
+        server: 'com.slack/slack',
+      },
+    ]);
+
+    await kernel.planTurn({
+      objective: 'Convert money pricing invoices and split helpers to integer cents',
+      allTools: [baseTool('read')],
+      defaultMaxTokens: 1024,
+    });
+    expect(kernel.catalog.getMountedIds()).not.toContain('registry:mcp:com.onepagecrm/mcp');
+
+    await kernel.planTurn({
+      objective: 'Send a Slack channel alert after refactor passes',
+      allTools: [baseTool('read')],
+      defaultMaxTokens: 1024,
+    });
+    expect(kernel.catalog.getMountedIds()).toContain('registry:mcp:com.slack/slack');
+  });
 });
