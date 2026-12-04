@@ -889,7 +889,9 @@ function recordFrom(pairs: Iterable<readonly [string, unknown]>): Record<string,
 function normalizeEdit(e: unknown): unknown {
   if (typeof e !== 'object' || e === null) return e;
   const rec = e as Record<string, unknown>;
-  return recordFrom(Object.entries(rec).map(([k, v]): [string, unknown] => [EDIT_KEY_ALIASES[k] ?? k, v]));
+  return recordFrom(
+    Object.entries(rec).map(([k, v]): [string, unknown] => [EDIT_KEY_ALIASES[k] ?? k, v]),
+  );
 }
 
 export const multiEditTool: Tool<typeof multiSchema> = {
