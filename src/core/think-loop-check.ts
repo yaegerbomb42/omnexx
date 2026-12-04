@@ -55,7 +55,9 @@ export async function relatedGates(
     readCrates(run.worktree, files),
   ]);
   for (const g of gates) {
-    const narrowed = relatedGate(g, files, scripts, crates);
+    // Pass the worktree so affected-test selection roots at the run's tree, not at
+    // whatever process.cwd() happens to be (CI checkouts made narrowing environment-dependent).
+    const narrowed = relatedGate(g, files, scripts, crates, { cwd: run.worktree });
     if (narrowed) out.set(g.name, narrowed);
   }
   return out;
