@@ -31,7 +31,7 @@ a crash can lose the tail of the file, never rewrite or delete what was already 
 ```
 
 - **purpose** is one of `main`, `subagent`, `retry`, `compaction`, `verification`, `reviewer`,
-  `planning`, `judge`, `chat`. It is passed by the caller that knows why the call exists, never
+  `planning`, `chat`. It is passed by the caller that knows why the call exists, never
   inferred from the prompt. `Run.addSpend` always receives one (the loop names every provider
   attempt; other callers are tagged from their role), so no billed call is untagged.
 - **taskId / cycle / turn / step** locate the call. A loop updates an ordinary mutable `turn` on

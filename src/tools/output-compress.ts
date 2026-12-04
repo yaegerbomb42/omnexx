@@ -1,13 +1,16 @@
 /**
- * Cleans command output before it is trimmed into the conversation: no ANSI codes or spinner
- * frames, passing-test lines collapsed into one count, runs of identical lines folded,
- * stack frames from dependencies folded, package manager and build noise stripped/collapsed,
- * and git tutorial advice omitted. Deterministic and token-free; read_log keeps the raw
- * output, so nothing is lost.
+ * Cleans command output for the conversation: no ANSI codes or spinner frames, passing-test
+ * lines collapsed into one count, runs of identical lines folded, stack frames from
+ * dependencies folded, package manager and build noise stripped/collapsed, and git tutorial
+ * advice omitted. Deterministic and token-free; read_log keeps the raw output, so nothing is
+ * lost. Runs after `trimOutput`'s error rescue, so its folds never see raw output first.
  */
 
 // Built from a string so the escape character isn't a control character inside a regex literal.
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g');
+
+/** Output without terminal color/control sequences, so line-anchored parsers see plain text. */
+export const stripAnsi = (text: string): string => text.replace(ANSI, '');
 
 /** Lines that only report a test passing (vitest/jest, node:test TAP, pytest, go, cargo). */
 const PASSING_TEST =
@@ -245,7 +248,7 @@ export function clampMaxChars(
  * WITHOUT truncating the string length so downstream `trimOutput()` can rescue errors.
  */
 export function foldOutputNoise(output: string): string {
-  const rawLines = output.replace(ANSI, '').replace(/\s+$/, '').split('\n').map(lastFrame);
+  const rawLines = stripAnsi(output).replace(/\s+$/, '').split('\n').map(lastFrame);
   const filtered = rawLines.filter((l) => !TEST_QUEUED.test(l) && !GIT_ADVICE.test(l));
   const buildFolded = foldBuildProgress(filtered);
   const pkgFolded = foldPackageNoise(buildFolded);

@@ -32,8 +32,6 @@ export interface GateRunContext {
   maxCmdTimeoutMs: number;
   redact: (s: string) => string;
   signal?: AbortSignal;
-  /** Run the gate server is registered under (for run-end cleanup and `omnexx ps`). */
-  runId?: string | undefined;
 }
 
 export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<GateResult> {

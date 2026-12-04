@@ -10,7 +10,6 @@ Assignment:
 | -------------- | -------------------------------- | -------------------------------------- |
 | Cline #1       | W4 providers & models UX         | Many small CLI and config edits, tests |
 | Cline #2       | W10 instructions, skills, hooks  | Pure file loading and parsing          |
-| Antigravity #1 | W5 browser tool                  | Has its own browser; can test the tool |
 | Antigravity #2 | W6 MCP client + W7 web tools     | SDK wiring and recorded-HTTP tests     |
 | Grok           | W12 worker adapters + W14 safety | Adapter boilerplate, contract tests    |
 | Ollama         | W13 bench scaffolding + W15 docs | Lowest-risk, no core files touched     |
@@ -130,50 +129,6 @@ Do:
    (trimmed 2k)}. Export a typed API; leave INTEGRATION notes for the call sites.
 Acceptance: fixture repos for every instruction file type; a pre_commit hook returning 1
 blocks with its stderr; skills tool returns the right body; byte-stable rendering test.
-```
-
-## Antigravity #1: W5 browser tool
-
-```
-[paste shared preamble]
-
-Workstream W5: Browser tool. Branch: ws/5-browser.
-
-Read first: src/tools/bash.ts, src/tools/types.ts, src/tools/read.ts (output trimming),
-src/verify/*.ts (gates), src/security/*.ts, src/config/sections/ barrel.
-
-You own: src/tools/extra/browser.ts, src/tools/extra/browser/**, src/verify/browser-gate.ts,
-src/config/sections/browser.ts, test fixtures under test/fixtures/browser-app/, docs/browser.md.
-
-Allowed dependency: playwright-core as an OPTIONAL peer dependency only (dynamic import).
-
-Do:
-1. Backend interface BrowserBackend { open, snapshot, click, type, press, scroll, screenshot,
-   console, close }. Two backends: AgentBrowserBackend (spawns the `agent-browser` CLI if on PATH,
-   parses its snapshot output with element refs) and PlaywrightBackend (dynamic import of
-   playwright-core; clear error with install hint if missing). Auto-select: agent-browser, else
-   playwright, else the tool is not registered and `doctor` reports why (leave INTEGRATION note
-   for the doctor check; export `browserDoctorCheck()`).
-2. Tool `browser` with zod schema {action: enum, url?, ref?, text?, key?, direction?}.
-   Snapshot output: accessibility tree with refs, trimmed to 4k tokens with a "…N more nodes"
-   footer. screenshot returns an image block only when the active model profile has vision
-   (accept a `supportsVision` flag on the tool context; default false → returns a text notice).
-3. Config [browser]: enabled (default true when a backend exists), allow = ["localhost",
-   "127.0.0.1", "*.local"] (glob hosts), serve = optional dev-server command, serve_port,
-   serve_timeout = "60s", headless = true. Disallowed URLs are refused with a clear message.
-4. Lifecycle: one browser session per run stored in the run dir profile; closed at cycle end and
-   on process exit; kill the whole process tree. Dev server started on first `open` of a
-   localhost URL when `serve` is set, health-checked on the port, torn down at cycle end.
-5. Browser gate: [[gates]] kind = "browser", script = "path/to/check.yaml". YAML DSL steps:
-   open, click, type, expect_text, expect_selector, expect_no_console_errors, wait_ms.
-   Produces the same GateResult shape as command gates (pass/fail counts, failure ids).
-   Write the YAML parser with the existing deps (smol-toml is TOML; implement a tiny YAML subset
-   or accept the same steps in TOML: choose TOML if simpler and record it in DECISIONS.md).
-6. Telemetry: emit browser.open/action/close events (typed in src/core/event-types/browser.ts).
-Acceptance: test/fixtures/browser-app is a static page with a broken button; integration test
-(skipped when no backend available, run in CI with playwright installed) shows the gate failing,
-then passing after the fix; disallowed URL refused; no orphan browser processes after 20 open/close
-cycles (assert via process list).
 ```
 
 ## Antigravity #2: W6 MCP client and W7 web tools

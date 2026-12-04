@@ -35,7 +35,6 @@ export function createMockConfig(overrides: Record<string, unknown> = {}): Omnex
     tools: { discovery: 'full' },
     search: { embeddings: false },
     agents: { dirs: [], import_claude: false, remote: {} },
-    browser: { enabled: false },
     skills: { dirs: [], import_claude: false },
     web: { fetch_enabled: false },
     ...overrides,

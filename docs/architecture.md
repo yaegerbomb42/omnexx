@@ -9,7 +9,6 @@ omnexx run ──(detach)──> omnexx supervise <runId>   (one per run, lock +
                             ├─ gates          child processes, process-group timeouts, parsed output, no model
                             ├─ git            worktree on omnexx/<runId>, trailer commits, reset to lastGreen
                             ├─ guards         budgets, stuck signals, ladder, wrap-up, control requests
-                            ├─ judge          optional, advisory (none | nimble | llm), fail-open
                             └─ events.jsonl, heartbeat.json, ntfy, REPORT.md
 ```
 
@@ -61,7 +60,7 @@ The lock (`{pid, host, bootId}`, created with `O_EXCL`) is stale when the pid is
 | 7   | **Hierarchical plan + codemap.** Milestones first; the next one or two expanded; a milestone is done only when its tasks are done **and** its checks pass on `lastGreen` (otherwise it's re-planned, then parked). Codemap updated only for files each commit touched.                                                                                                                                                                                         | `src/core/plan.ts`, `src/agent/planner.ts`, `src/agent/codemap.ts`     | `planner.start`, `plan.written`, `milestone.*`, `codemap.updated` |
 | 8   | **Checkpoints + report.** Tag `omnexx/<runId>/<milestone>` per finished milestone; `REPORT.md` with eight sections, written at every terminal outcome.                                                                                                                                                                                                                                                                                                         | `src/core/milestones.ts`, `src/core/report.ts`                         | `milestone.done`, `run.finish`                                    |
 
-The judge (advisory) and the worker lifecycle are described in [judge.md](judge.md) and [workers.md](workers.md).
+The worker lifecycle is described in [workers.md](workers.md).
 
 ## Working state: context within a cycle and a chat
 
@@ -141,4 +140,4 @@ Edits are built to survive small drift and to say right away when they broke som
 
 ## Metrics for the M4 benchmark
 
-`turn` events carry tokens split into uncached / cache write / cache read / output, cost and cache-read share. `omnexx status --json` reports totals, `cacheHitRatio`, `usdPerAcceptedCommit`, turns, model calls, active time, and judge agreement with the rules.
+`turn` events carry tokens split into uncached / cache write / cache read / output, cost and cache-read share. `omnexx status --json` reports totals, `cacheHitRatio`, `usdPerAcceptedCommit`, turns, model calls, active time.

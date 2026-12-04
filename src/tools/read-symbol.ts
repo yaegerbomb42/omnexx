@@ -90,6 +90,72 @@ export function renderResult(q: SymbolQuery, r: SymbolResult): string {
   return `no definition of ${q.symbol}${where}.${near}`;
 }
 
+/** A byte block a read_symbol result shows: file plus the line range on display. */
+export interface SymbolShownTarget {
+  path: string;
+  start: number;
+  end: number;
+}
+
+const BLOCK_HEADER = /^(.+):(\d+)-(\d+)$/;
+const SYMBOL_ROW = /^ {0,4}(\d+) /;
+const REF_LINE = /^ {2}(.+):(\d+) {2}/;
+
+/**
+ * The byte blocks a read_symbol result actually shows (the definition and any signature
+ * types): a `file:start-end` header followed by numbered rows. The range comes from the
+ * rows, so a capped block claims only the lines on display, never the header's full end.
+ * The pruning rules key on this — a read_symbol call's input names a symbol, not the
+ * files its answer shows, so coverage can only come from the result.
+ */
+export function symbolShownTargets(content: string): SymbolShownTarget[] {
+  const lines = content.split('\n');
+  const out: SymbolShownTarget[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (/^\s/.test(line)) continue; // headers start flush-left; rows and refs are indented
+    const h = BLOCK_HEADER.exec(line);
+    if (!h?.[1]) continue;
+    let first: number | undefined;
+    let last = 0;
+    for (let j = i + 1; j < lines.length; j++) {
+      const r = SYMBOL_ROW.exec(lines[j] ?? '');
+      if (!r) break;
+      const n = Number(r[1]);
+      first ??= n;
+      last = n;
+    }
+    // Rows must start at the header's start line; anything else is not a block this tool rendered.
+    if (first !== undefined && first === Number(h[2]))
+      out.push({ path: h[1], start: first, end: last });
+  }
+  return out;
+}
+
+/**
+ * Files named by a result's caller/callee ref lines. Those one-line snippets (path, line,
+ * text) go stale when their file is edited, and no plain read replaces the caller/callee
+ * information itself — the pruning rules treat results carrying them more conservatively.
+ */
+export function symbolRefFiles(content: string): string[] {
+  const out = new Set<string>();
+  let inRefs = false;
+  for (const line of content.split('\n')) {
+    if (/^(Callers|Callees) \(/.test(line)) {
+      inRefs = true;
+      continue;
+    }
+    if (!/^\s/.test(line)) {
+      inRefs = false; // a block header or section title ends the ref list
+      continue;
+    }
+    if (!inRefs) continue;
+    const m = REF_LINE.exec(line);
+    if (m?.[1]) out.add(m[1]);
+  }
+  return [...out];
+}
+
 /** Language service first (TS/JS repos with their own typescript, on the host), else heuristic. */
 export async function lookupSymbol(
   ctx: ToolContext,

@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { budgetSchema } from '../../../src/config/schema.js';
+import { CHARS_PER_TOKEN } from '../../../src/core/tokens.js';
 import { runAgentLoop, type LoopDeps } from '../../../src/agent/loop.js';
 import type { Tool } from '../../../src/tools/types.js';
 import { ScriptedProvider, type ScriptedTurn } from '../../support/scripted-provider.js';
@@ -278,6 +279,38 @@ describe('Step 3.8: Layer 0 Characterization (loop-characterization.test.ts)', (
       expect(earlyRead && 'content' in earlyRead ? earlyRead.content : '').toContain(
         '[μc] superseded',
       );
+    });
+  });
+
+  describe('5. per-tool output ceiling from the turn-budget plan', () => {
+    const dumpTool = (chars: number): Tool => ({
+      name: 'dump',
+      description: 'dump',
+      schema: z.strictObject({}),
+      readOnly: true,
+      run: () => Promise.resolve({ content: `HEAD${'x'.repeat(chars)}TAIL` }),
+    });
+    const resultOf = (res: Awaited<ReturnType<typeof runAgentLoop>>): string =>
+      res.messages
+        .flatMap((m) => m.content)
+        .flatMap((b) => (b.type === 'tool_result' ? [b.content] : []))
+        .join('');
+
+    it('caps a huge result at the plan ceiling when tokensPerTurn is set', async () => {
+      const { res } = await runLoopWith([[{ name: 'dump', input: {} }]], [dumpTool(30_000)], {
+        tokensPerTurn: 1_000,
+      });
+      const content = resultOf(res);
+      // Plan ceiling at B=1000 is the 1,200-token floor.
+      expect(content.length).toBeLessThanOrEqual(1_200 * CHARS_PER_TOKEN + 100);
+      expect(content).toContain('1200-token per-tool ceiling');
+      expect(content.startsWith('HEAD')).toBe(true);
+      expect(content.endsWith('TAIL')).toBe(true);
+    });
+
+    it('leaves results uncapped when no per-turn budget is set', async () => {
+      const { res } = await runLoopWith([[{ name: 'dump', input: {} }]], [dumpTool(30_000)]);
+      expect(resultOf(res).length).toBeGreaterThan(30_000);
     });
   });
 });

@@ -42,7 +42,6 @@ Tools are organized into groups (from `TOOL_GROUPS` with `GROUP_PURPOSES`):
 | `fs`      | read and edit files      | read, write_file, str_replace, multi_edit, replace_lines, outline, read_symbol, search |
 | `shell`   | run commands, read logs  | bash, read_log                                                                         |
 | `web`     | fetch pages, web search  | web_fetch, web_search                                                                  |
-| `browser` | drive a headless browser | browser                                                                                |
 | `memory`  | notes, recall, artifacts | remember, recall, context, running_context, query_artifact, repl_projection            |
 | `task`    | subtasks and todo list   | task, todo                                                                             |
 
@@ -68,7 +67,6 @@ Call request_tools({groups:[...]}) to load full definitions for a group before u
 - fs (read and edit files) loaded: read, write_file, str_replace, multi_edit, replace_lines, outline, read_symbol, search
 - shell (run commands, read logs) loaded: bash, read_log
 - web (fetch pages, web search): web_fetch, web_search
-- browser (drive a headless browser): browser
 - memory (notes, recall, artifacts): remember, recall, context, running_context, query_artifact, repl_projection
 - task (subtasks and todo list): task, todo
 ```
@@ -80,7 +78,7 @@ The agent calls this tool to load full definitions for specific groups or tools:
 ```json
 {
   "groups": ["memory", "web"],
-  "tools": ["recall", "browser"]
+  "tools": ["recall", "web_fetch"]
 }
 ```
 
@@ -177,7 +175,7 @@ Emitted when a tool's group is auto-loaded:
 
 - **All providers**: Works with Anthropic and OpenAI-compatible providers since filtering happens at the shared registry layer
 - **Context compaction**: Loaded state persists on the Run object and survives context compaction
-- **Opt-out**: with `discovery = "full"` (or `--tool-discovery full`, or the VS Code "Lazy tool discovery" switch off), behavior is byte-identical to pre-lazy mode
+- **Opt-out**: with `discovery = "full"` (or `--tool-discovery full`), behavior is byte-identical to pre-lazy mode
 
 ## Best Practices
 

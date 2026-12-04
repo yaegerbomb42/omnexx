@@ -23,11 +23,11 @@ import { println, type CliIO } from './io.js';
  * contextUpdate {id, text} · contextDelete {id} · contextReset · contextAdd {text} · contextPin {id} ·
  * contextRestore {id} · skills · skillsSearch {query} · skillsPreview {id} · skillsInstall {id} ·
  * skillsUpdate · skillsRemove {name, mode?: hide|delete, path?} · skillsUnhide {name} · skillsToggle {name, on} · skillsMarketAdd {source} · chats ·
- * resumeChat {id} · browser · setBrowser {engine, profile?, sessionName?, headless} · mcp {op, …}
+ * resumeChat {id} · mcp {op, …}
  * (see chat-mcp.ts) · agentSettings · setAgentSettings {levels, askOnStart}.
  * Out: ready {version} · state (below; `entries` holds only lines not sent before) · models
  * {items, unreachable, current} · settings {catalog, connected} · providerTest {name, ok, models,
- * detail} · contextItems {items, busy, budget} · skills… (see chat-skills.ts) · chats {chats} · browser {engine, profile, sessionName, headless} ·
+ * detail} · contextItems {items, busy, budget} · skills… (see chat-skills.ts) · chats {chats} ·
  * agentSettings {levels, askOnStart, saved, summary, meta} · error {message}.
  */
 

@@ -16,9 +16,7 @@ PRs still get the whole run.
 
 | Time       | Test                                                                                                      |
 | ---------- | --------------------------------------------------------------------------------------------------------- |
-| 103 s file | `test/unit/bench/web5.test.ts` — task-02 mobile overflow 61 s, task-05 console errors 40 s (real browser) |
 | 62 s file  | `test/chaos/chaos.test.ts` — 20 seeds × ~3 s, "finishes with 30 commits" 9 s                              |
-| 40 s file  | `test/unit/tools/browser-check.test.ts` — overflow 20 s, broken images 20 s                               |
 | 30 s file  | `test/integration/supervisor.test.ts` — stuck-task split 6 s, impossible-task 4 s                         |
 | 21 s       | `test/integration/bench-hard10.test.ts` — hidden checks fail/pass with reference                          |
 | 14 s file  | `test/integration/fast-path.test.ts`                                                                      |
@@ -26,10 +24,7 @@ PRs still get the whole run.
 
 ## Prune / move candidates (nothing deleted)
 
-1. `web5.test.ts` and `browser-check.test.ts` spawn a real browser but live in the **unit**
-   project: move them to `integration` (or a `browser` project) so unit stays sub-second per file.
-2. `bench-hard10` / `web5` reference-solution checks validate bench fixtures, not product code:
+1. `bench-hard10` reference-solution checks validate bench fixtures, not product code:
    run them only when `bench/**` changes and nightly.
-3. Chaos: PRs use `OMNEXX_CHAOS_ITERATIONS=20`; 5 would keep coverage of every fault type
+2. Chaos: PRs use `OMNEXX_CHAOS_ITERATIONS=20`; 5 would keep coverage of every fault type
    at a quarter of the cost, with 200 nightly unchanged.
-4. `browser.test.ts` "20 open/close cycles" — 5 cycles would still catch orphan leaks.

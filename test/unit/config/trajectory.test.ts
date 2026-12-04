@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { withResolvedTrajectory } from '../../../src/cli/commands/run-trajectory.js';
 import type { CliIO } from '../../../src/cli/io.js';
-import { defaultConfig, loadConfig } from '../../../src/config/load.js';
+import { defaultConfig, envLayer, loadConfig } from '../../../src/config/load.js';
 import {
   describeTrajectory,
   resolveTrajectorySettings,
@@ -25,8 +25,16 @@ async function setup(project?: string, user?: string) {
 }
 
 describe('[trajectory] config table', () => {
-  it('is empty by default, so nothing pins the router', () => {
-    expect(defaultConfig().trajectory).toEqual({});
+  it('pins no router toggle by default; segment machinery defaults off', () => {
+    expect(defaultConfig().trajectory).toEqual({
+      enabled: false,
+      micro_models: [],
+      micro_max_turns: 6,
+      micro_context_budget: 8_000,
+      micro_context: 'pinned',
+      micro_verify: 'every-turn',
+      micro_autonomy: 'full',
+    });
   });
 
   it('parses every key with strict values', () => {
@@ -47,6 +55,13 @@ describe('[trajectory] config table', () => {
       verify: 'strict',
       autonomy: 'daemon',
       micro_model: 'groq:llama-3.1-8b-instant',
+      enabled: false,
+      micro_models: [],
+      micro_max_turns: 6,
+      micro_context_budget: 8_000,
+      micro_context: 'pinned',
+      micro_verify: 'every-turn',
+      micro_autonomy: 'full',
     });
   });
 
@@ -70,7 +85,8 @@ describe('[trajectory] config table', () => {
       '[trajectory]\nmode = "micro"\nverify = "strict"\n',
     );
     const { config } = await loadConfig({ cwd, env });
-    expect(config.trajectory).toEqual({ mode: 'planner', verify: 'strict' });
+    expect(config.trajectory).toMatchObject({ mode: 'planner', verify: 'strict' });
+    expect(config.trajectory.priority).toBeUndefined();
   });
 });
 
@@ -195,5 +211,76 @@ describe('withResolvedTrajectory: the env a run hands the router', () => {
     const { cwd, env } = await setup('');
     const { io: out } = await withResolvedTrajectory(io(env, cwd), cwd, {});
     expect(Object.keys(out.env).filter((k) => k.startsWith('OMNEXX_TRAJECTORY_'))).toEqual([]);
+  });
+});
+
+describe('[trajectory] micro-segment keys', () => {
+  it('parses segment keys from omnexx.toml', async () => {
+    const cwd = await tempDir();
+    const env = await isolatedEnv();
+    await writeFile(
+      join(cwd, 'omnexx.toml'),
+      [
+        '[trajectory]',
+        'enabled = true',
+        'mode = "micro"',
+        'priority = "deep"',
+        'micro_context = "full"',
+        'micro_verify = "end-only"',
+        'micro_autonomy = "checkpoint"',
+        'micro_models = ["groq:llama-4-70b", "mistral:small"]',
+        'micro_max_turns = 4',
+        'micro_context_budget = 6000',
+        '',
+      ].join('\n'),
+    );
+    const { config } = await loadConfig({ cwd, env });
+    expect(config.trajectory).toEqual({
+      enabled: true,
+      mode: 'micro',
+      priority: 'deep',
+      micro_context: 'full',
+      micro_verify: 'end-only',
+      micro_autonomy: 'checkpoint',
+      micro_models: ['groq:llama-4-70b', 'mistral:small'],
+      micro_max_turns: 4,
+      micro_context_budget: 6_000,
+    });
+  });
+
+  it('rejects bad segment values', async () => {
+    const cwd = await tempDir();
+    const env = await isolatedEnv();
+    await writeFile(join(cwd, 'omnexx.toml'), '[trajectory]\nmicro_verify = "sometimes"\n');
+    await expect(loadConfig({ cwd, env })).rejects.toBeInstanceOf(ConfigError);
+    await writeFile(join(cwd, 'omnexx.toml'), '[trajectory]\nmicro_models = ["no-colon"]\n');
+    await expect(loadConfig({ cwd, env })).rejects.toBeInstanceOf(ConfigError);
+    await writeFile(join(cwd, 'omnexx.toml'), '[trajectory]\nmicro_max_turns = 99\n');
+    await expect(loadConfig({ cwd, env })).rejects.toBeInstanceOf(ConfigError);
+  });
+
+  it('maps OMNEXX_TRAJECTORY_* segment env overrides, micro models comma-separated', async () => {
+    const layer = envLayer({
+      OMNEXX_TRAJECTORY_ENABLED: 'true',
+      OMNEXX_TRAJECTORY_MICRO_VERIFY: 'off',
+      OMNEXX_TRAJECTORY_MICRO_MODELS: 'groq:llama-4-70b, mistral:small',
+      OMNEXX_TRAJECTORY_MICRO_MAX_TURNS: '3',
+    });
+    expect(layer).toEqual({
+      trajectory: {
+        enabled: true,
+        micro_verify: 'off',
+        micro_models: ['groq:llama-4-70b', 'mistral:small'],
+        micro_max_turns: 3,
+      },
+    });
+
+    const cwd = await tempDir();
+    const env = await isolatedEnv();
+    env.OMNEXX_TRAJECTORY_ENABLED = '1';
+    env.OMNEXX_TRAJECTORY_MICRO_MODELS = 'groq:llama-4-70b,mistral:small';
+    const { config } = await loadConfig({ cwd, env });
+    expect(config.trajectory.enabled).toBe(true);
+    expect(config.trajectory.micro_models).toEqual(['groq:llama-4-70b', 'mistral:small']);
   });
 });

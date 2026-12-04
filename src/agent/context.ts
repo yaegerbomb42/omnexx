@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { stableJsonStringify } from '../providers/cache-pinning.js';
+import { compareCodeUnits, stableJsonStringify } from '../providers/cache-pinning.js';
 import { compactPlanView, type Plan, type PlanNode } from '../core/plan.js';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { contentsBlock, type SectionId, type SectionModes } from './sections.js';
@@ -130,7 +130,7 @@ export function canonicalizePrefixText(text: string, repoRoot?: string): string 
  */
 export function canonicalizeTools(tools: readonly ToolSpec[], repoRoot?: string): ToolSpec[] {
   return [...tools]
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => compareCodeUnits(a.name, b.name))
     .map((t) => ({
       name: t.name,
       description: canonicalizePrefixText(t.description, repoRoot),

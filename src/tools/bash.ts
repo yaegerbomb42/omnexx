@@ -2,11 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { z } from 'zod';
-import { pickHighPort } from '../core/port.js';
+import { pickHighPort } from '../core/ports.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
-import { foldOutputNoise } from './output-compress.js';
+import { MAX_COMPRESSED_CHARS, compressOutput, stripAnsi } from './output-compress.js';
 import { testSummary } from './output-summary.js';
 import { testDigest } from './test-digest.js';
 import { fail, ok, type Tool } from './types.js';
@@ -28,37 +28,54 @@ const clipLine = (l: string): string =>
 
 /**
  * Lean by default (plan §4.4): the test outcome first when the output is a test run, then the
- * first 20 and last 40 lines plus error-looking lines from the middle, within MAX_OUTPUT_CHARS.
+ * first lines, error-looking lines rescued from the middle, and the last lines, within
+ * `maxChars`. The char budget is spent by priority — lead and note, then head, rescued errors,
+ * then the tail's last lines — so a mid-output ERROR survives even when head and tail are long.
  * Deterministic, costs no tokens; the full output stays readable through read_log.
  */
-export function trimOutput(output: string, logId: string): string {
+export function trimOutput(output: string, logId: string, maxChars = MAX_OUTPUT_CHARS): string {
   const lines = output.replace(/\s+$/, '').split('\n').map(clipLine);
   const summary = testSummary(output);
   const lead = summary ? [`tests: ${summary}`] : [];
-  if (lines.length <= HEAD_LINES + TAIL_LINES && output.length <= MAX_OUTPUT_CHARS)
+  if (lines.length <= HEAD_LINES + TAIL_LINES && output.length <= maxChars)
     return [...(summary && lines.length > 10 ? lead : []), ...lines].join('\n');
-  const head = lines.slice(0, HEAD_LINES);
-  const tail = lines.slice(-TAIL_LINES);
+  const headAll = lines.slice(0, HEAD_LINES);
+  const tailAll = lines.slice(-TAIL_LINES);
   const middle = lines.slice(HEAD_LINES, -TAIL_LINES);
-  const errors = middle.filter((l) => ERROR_LINE.test(l)).slice(0, MAX_ERROR_LINES);
-  const omitted = middle.length - errors.length;
-  const note = `… ${String(omitted)} lines omitted (read_log id="${logId}" to page through them)${errors.length ? '; error-looking lines kept:' : ''}`;
-  const parts = [...lead, ...head, note, ...errors, '…', ...tail];
-  return capChars(parts, logId);
+  const errorsAll = middle.filter((l) => ERROR_LINE.test(l)).slice(0, MAX_ERROR_LINES);
+  const noteFor = (shown: number): string =>
+    `… ${String(lines.length - shown)} lines omitted (read_log id="${logId}" to page through them)${errorsAll.length ? '; error-looking lines kept:' : ''}`;
+  // Reserve the lead, the note (at its longest), and the separators; spend the rest by priority.
+  let budget = Math.max(0, maxChars - lead.join('\n').length - noteFor(0).length - 8);
+  const take = (arr: readonly string[], fromEnd = false): string[] => {
+    const picked: string[] = [];
+    const seq = fromEnd ? [...arr].reverse() : arr;
+    for (const l of seq) {
+      if (l.length + 1 > budget) break;
+      budget -= l.length + 1;
+      picked.push(l);
+    }
+    return fromEnd ? picked.reverse() : picked;
+  };
+  const head = take(headAll);
+  const errors = take(errorsAll);
+  const tail = take(tailAll, true);
+  const shown = head.length + errors.length + tail.length;
+  const text = [...lead, ...head, noteFor(shown), ...errors, '…', ...tail].join('\n');
+  return text.length <= maxChars
+    ? text
+    : `${text.slice(0, Math.max(0, maxChars - 60))}\n… [cut at ${String(maxChars)} chars; read_log id="${logId}"]`;
 }
 
-/** Drop lines from the head side of the tail until the result fits, keeping lead and errors. */
-function capChars(parts: string[], logId: string): string {
-  let text = parts.join('\n');
-  if (text.length <= MAX_OUTPUT_CHARS) return text;
-  const tailStart = parts.lastIndexOf('…') + 1;
-  const kept = [...parts];
-  while (kept.join('\n').length > MAX_OUTPUT_CHARS && kept.length > tailStart + 1)
-    kept.splice(tailStart, 1);
-  text = kept.join('\n');
-  return text.length <= MAX_OUTPUT_CHARS
-    ? text
-    : `${text.slice(0, MAX_OUTPUT_CHARS)}\n… [cut at ${String(MAX_OUTPUT_CHARS)} chars; read_log id="${logId}"]`;
+/**
+ * The bash result the conversation sees: ANSI stripped so line-anchored parsers work, then
+ * `trimOutput` rescues error lines from the raw output, then `compressOutput` folds noise.
+ * Trim runs first because compress's char clamp used to delete mid-output ERROR lines before
+ * the rescue could see them; the final cap is unchanged (compress clamps to the same ceiling
+ * trim budgeted for, and its folds only shrink).
+ */
+export function shapeOutput(output: string, logId: string): string {
+  return compressOutput(trimOutput(stripAnsi(output), logId, MAX_COMPRESSED_CHARS));
 }
 
 /** `cmd <<'EOF'` … `EOF` (also <<-, unquoted or "quoted" tags), the whole command. */
@@ -310,7 +327,7 @@ export const bashTool: Tool<typeof schema> = {
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // A recognized test failure becomes a short digest; anything else stays on trimOutput.
     const body =
-      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
+      (testDigest(command, r.output, id) ?? shapeOutput(r.output, id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;

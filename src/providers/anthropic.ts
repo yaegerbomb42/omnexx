@@ -7,7 +7,7 @@ import type {
   Tool,
 } from '@anthropic-ai/sdk/resources/messages/messages';
 import { ProviderError } from '../errors.js';
-import { pinPrefix } from './cache-pinning.js';
+import { compareCodeUnits, pinPrefix } from './cache-pinning.js';
 import { anthropicThinking } from './turn-effort.js';
 import type {
   CompletionRequest,
@@ -68,7 +68,7 @@ export class AnthropicProvider implements Provider {
       ...(i === lastSysBreak ? { cache_control: prefixCache } : {}),
     }));
     const tools: Tool[] = [...req.tools]
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => compareCodeUnits(a.name, b.name))
       .map((t) => ({
         name: t.name,
         description: t.description,
@@ -90,8 +90,13 @@ export class AnthropicProvider implements Provider {
             ? wanted.slice(-1)
             : [...wanted.slice(0, 1), ...wanted.slice(-(budget - 1))];
     const breakpoints = new Set(kept);
-    const messages: MessageParam[] = req.messages.map((m, i) => {
-      const content = m.content.map((b) => toParam(b));
+    const messages: MessageParam[] = req.messages.flatMap((m, i) => {
+      // Opaque blocks are provider-specific (thinking signatures, reasoning items):
+      // only Anthropic's own go back on the wire; another provider's are dropped.
+      const content = m.content
+        .filter((b) => b.type !== 'opaque' || b.provider === 'anthropic')
+        .map((b) => toParam(b));
+      if (!content.length) return [];
       const last = content.at(-1);
       if (
         breakpoints.has(i) &&
@@ -101,7 +106,7 @@ export class AnthropicProvider implements Provider {
       ) {
         Object.assign(last, { cache_control: cache });
       }
-      return { role: m.role, content };
+      return [{ role: m.role, content }];
     });
     const thinking = anthropicThinking(req);
     return {

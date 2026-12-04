@@ -1,5 +1,5 @@
 /**
- * Prompt-cache epochs for the kernel.
+ * Prompt-cache epochs for the agent loop (kernel allocation and lazy tool refresh alike).
  *
  * Anthropic-style prefix caching bills a re-read at ~0.1x and a (re)write at ~1.25x of the
  * uncached input price. `tools` render FIRST in the prefix, so any change to the tool list
@@ -13,6 +13,7 @@
  * rewritten anyway), or when keeping the extras outside the prefix costs more than a bust.
  */
 import { z } from 'zod';
+import { compareCodeUnits } from '../../providers/cache-pinning.js';
 import type { ToolSpec } from '../../providers/types.js';
 import type { Tool } from '../../tools/types.js';
 import { fail } from '../../tools/types.js';
@@ -54,13 +55,43 @@ export function foldPaysOff(i: CacheEconomyInput): boolean {
   return gain > cost;
 }
 
+/** Compact type hint for one schema property (enum values win; plain strings stay bare). */
+function paramType(schema: Record<string, unknown>): string {
+  const en = schema.enum;
+  if (Array.isArray(en) && en.length)
+    return en
+      .slice(0, 6)
+      .map((v) => JSON.stringify(v))
+      .join('|');
+  if (typeof schema.const === 'string') return JSON.stringify(schema.const);
+  const t = schema.type;
+  if (typeof t === 'string') {
+    if (t === 'string') return '';
+    if (t === 'array') {
+      const items = schema.items as Record<string, unknown> | undefined;
+      // '' from paramType means a plain string item.
+      const inner = items ? paramType(items) || 'string' : 'unknown';
+      return `${inner}[]`;
+    }
+    return t;
+  }
+  if (Array.isArray(t)) return t.filter((x): x is string => typeof x === 'string').join('|');
+  return 'unknown';
+}
+
 /** Compact one-line signature for a tool announced outside the frozen prefix. */
 export function capabilitySignature(spec: ToolSpec): string {
-  const schema = spec.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+  const schema = spec.inputSchema as {
+    properties?: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
   const req = new Set(schema.required ?? []);
-  const params = Object.keys(schema.properties ?? {})
-    .sort((a, b) => a.localeCompare(b))
-    .map((p) => (req.has(p) ? p : `${p}?`))
+  const params = Object.entries(schema.properties ?? {})
+    .sort(([a], [b]) => compareCodeUnits(a, b))
+    .map(([p, s]) => {
+      const t = paramType(s);
+      return `${p}${req.has(p) ? '' : '?'}${t ? `:${t}` : ''}`;
+    })
     .join(', ');
   const desc = spec.description.replace(/\s+/g, ' ').trim().slice(0, 140);
   return `- ${spec.name}(${params}) — ${desc}`;
@@ -70,7 +101,7 @@ export function capabilityDirective(extra: readonly ToolSpec[]): string | undefi
   if (!extra.length) return undefined;
   return [
     `[kernel:mounted_capabilities] Mounted since this tool list was frozen; call them by name or via ${CALL_CAPABILITY}({tool_name, arguments}):`,
-    ...[...extra].sort((a, b) => a.name.localeCompare(b.name)).map(capabilitySignature),
+    ...[...extra].sort((a, b) => compareCodeUnits(a.name, b.name)).map(capabilitySignature),
   ].join('\n');
 }
 
@@ -115,10 +146,15 @@ export interface EpochPlan {
 }
 
 export interface EpochInput {
-  /** Tools the kernel mounted for this turn. */
+  /** Tools mounted for this turn (kernel allocation or the refreshed lazy set). */
   mounted: readonly Tool[];
   /** The message prefix is being rewritten this turn anyway (compaction/condense/GC). */
   fold?: boolean;
+  /**
+   * Re-bake unconditionally: a fold rewrote the history, so the epoch resets with the
+   * current mounted set instead of weighing the amortization inequality.
+   */
+  forceRebake?: boolean;
   /** Estimated prompt tokens after the tools (system + messages) that a re-bake would rewrite. */
   suffixTokens?: number;
   expectedRemainingTurns?: number;
@@ -151,6 +187,7 @@ export class ToolEpoch {
     const extraTokens = estimateTokens(extraTools.map((t) => toolSpec(t)));
     const shouldBake =
       !this.frozen ||
+      i.forceRebake === true ||
       // At a fold only the part before the fold's change point (system + first message) is
       // an extra bust; re-bake when keeping extras out of the prefix costs more than that.
       (i.fold === true &&
@@ -173,7 +210,7 @@ export class ToolEpoch {
         }));
     if (shouldBake) {
       const tools = [...prefixable.filter((t) => t.name !== CALL_CAPABILITY), this.proxy];
-      this.frozen = tools.map(toolSpec).sort((a, b) => a.name.localeCompare(b.name));
+      this.frozen = tools.map(toolSpec).sort((a, b) => compareCodeUnits(a.name, b.name));
       this.frozenTools = new Map(tools.map((t) => [t.name, t]));
       this.epochNo += 1;
       extraTools = [];

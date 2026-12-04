@@ -7,9 +7,6 @@ anything else is a **custom endpoint**: a base URL and a key.
 
 ## Adding one
 
-- **VS Code**: Settings (the gear) → _Add a provider_. Search the gallery, pick a tile, fill the
-  form it shows (a key; for Azure, Bedrock, Vertex and Cloudflare also a resource name, region,
-  project or account id), press **Test** to check it without saving, then **Connect**.
 - **Terminal UI**: `/provider` lists everything; `/provider azure KEY resource=my-res`,
   `/provider https://host/v1 KEY [--header Name:value] [--flavor anthropic]`, and
   `/provider test <id|url> KEY` (checks without saving). `/connect <name> KEY` and pasting a key

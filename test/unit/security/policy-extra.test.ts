@@ -1,41 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  checkBrowserToolPolicy,
-  checkMcpToolPolicy,
-  checkWorkerWorktreePolicy,
-} from '../../../src/security/policy-extra.js';
+import { checkMcpToolPolicy, checkWorkerWorktreePolicy } from '../../../src/security/policy-extra.js';
 
 describe('policy-extra: extended security controls', () => {
-  describe('checkBrowserToolPolicy', () => {
-    it('disallows evaluate/eval by default', () => {
-      expect(checkBrowserToolPolicy('evaluate')).toMatchObject({
-        allowed: false,
-        rule: 'browser-eval-disabled',
-      });
-      expect(checkBrowserToolPolicy('eval')).toMatchObject({
-        allowed: false,
-        rule: 'browser-eval-disabled',
-      });
-      expect(checkBrowserToolPolicy('execute_script')).toMatchObject({
-        allowed: false,
-        rule: 'browser-eval-disabled',
-      });
-    });
-
-    it('allows evaluate when explicitly enabled', () => {
-      expect(checkBrowserToolPolicy('evaluate', { allowEval: true })).toEqual({
-        allowed: true,
-      });
-    });
-
-    it('allows safe browser actions', () => {
-      expect(checkBrowserToolPolicy('open')).toEqual({ allowed: true });
-      expect(checkBrowserToolPolicy('click')).toEqual({ allowed: true });
-      expect(checkBrowserToolPolicy('snapshot')).toEqual({ allowed: true });
-      expect(checkBrowserToolPolicy('screenshot')).toEqual({ allowed: true });
-    });
-  });
-
   describe('checkMcpToolPolicy', () => {
     it('disallows destructive MCP tool calls without policy approval', () => {
       expect(checkMcpToolPolicy('mcp__db__drop_database', { destructive: true })).toMatchObject({

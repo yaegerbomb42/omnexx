@@ -69,9 +69,8 @@ Set them up with `omnexx skills` or `/skills` in the TUI:
 | `omnexx skills market [add\|remove] <owner/repo>` | list, add or remove a marketplace                                     |
 
 The list shows each skill's source, whether it is on, and what its line in the `skill` tool's
-catalog costs on every request. The VS Code panel has the same under **Settings → Skills**: the
-installed list with on/off switches and a link to each SKILL.md, then a gallery to search,
-preview (source and files first) and install, update, or add a marketplace.
+catalog costs on every request. In the terminal UI, `/skills` shows the same list;
+`/skills search <q>`, `/skills install <id>` and `/skills disable <name>` manage it.
 
 ### Marketplaces
 

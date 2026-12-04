@@ -50,6 +50,7 @@ import {
   contextTokens,
   manageContext,
   missAwareSettings,
+  transcriptFor,
   type CompactionSettings,
   type Summarize,
 } from './compaction.js';
@@ -60,8 +61,22 @@ import {
   DEFAULT_CONDENSE_EVERY,
   DEFAULT_KEEP_TURNS,
 } from './rolling-memory.js';
-import { turnRequest } from './context.js';
-import { TurnBudgetAllocator, type TurnBudgetPlan } from './turn-budget.js';
+import { canonicalizeTools, turnRequest } from './context.js';
+import {
+  formatPinnedTrajectoryState,
+  routeTrajectoryTurn,
+  MICRO_ESCALATION_THRESHOLD,
+  type TrajectoryState,
+  type TrajectoryToggles,
+} from '../core/trajectory-router.js';
+import {
+  isTestPath,
+  routerToggles,
+  MICRO_TOOL_NAMES,
+  type TrajectoryLoopToggles,
+} from '../core/trajectory-packet.js';
+import { toolSpec } from '../tools/registry.js';
+import { capToolOutput, TurnBudgetAllocator, type TurnBudgetPlan } from './turn-budget.js';
 import { normalizeVerifyCommand, VerificationCoalescer } from './redundant-read.js';
 import {
   ToolEpoch,
@@ -241,6 +256,14 @@ export interface LoopResult {
   usage: Usage;
   usd: number;
   messages: Message[];
+  /**
+   * The system + tool specs the last request actually sent (epoch-frozen). Review calls
+   * reuse these exact bytes: tools render first in the cached prefix, so any other tool
+   * list misses the whole conversation.
+   */
+  prefix?: { system: SystemBlock[]; tools: ToolSpec[] };
+  /** Trajectory bookkeeping for the cycle to persist (present only with the dep). */
+  trajectory?: { segments: number; microTurns: number; consecutiveMicroFailures: number };
   /** Set when the loop ended as `stuck`. */
   stuck?: StuckFinding;
   /** Why it ended, for ends that need explaining (`providers_unavailable`). */
@@ -403,7 +426,54 @@ export interface LoopDeps {
   contextWindow?: number;
   /** Speculative tail-latency hedge delay for low-cost pooled routes (<=0 disables; unset uses 2000ms during micro_patch). */
   hedgeDelayMs?: number;
+  /**
+   * Two-Mode Trajectory Router ([trajectory] enabled). When set, each turn routes
+   * between the planner path (unchanged) and a bounded micro segment on the micro
+   * chain. Omit (default) for zero behavior change.
+   */
+  trajectory?: TrajectoryLoopDep;
 }
+
+/**
+ * What the loop needs to run micro segments: the router state (mutated in place —
+ * the failure counter and packet consumption live here for the cycle to persist),
+ * the two model chains, the fixed micro tool set, and the cycle's file/verify
+ * access. File slices and verify runs go through these callbacks so the loop
+ * never touches the worktree directly.
+ */
+export interface TrajectoryLoopDep {
+  state: TrajectoryState;
+  toggles: TrajectoryLoopToggles;
+  /**
+   * Router toggles resolved by the cycle (flag > env > table > intent). When
+   * absent, per-turn routing derives them from `toggles`.
+   */
+  routerToggles?: TrajectoryToggles;
+  /** Planner turns use this chain (the router chain, 64k-context filtered). */
+  plannerChain: readonly ResolvedModel[];
+  /** Micro segments use this chain; empty means planner fallback. */
+  microChain: readonly ResolvedModel[];
+  /** The six micro tools, resolved from the registry by the cycle. */
+  microTools: readonly Tool[];
+  microMaxTurns: number;
+  microContextBudget: number;
+  readFileSlice: (path: string) => Promise<string | undefined>;
+  runVerify?: (command: string) => Promise<{ pass: boolean; output: string }>;
+}
+
+/** Output tokens reserved inside every micro prompt budget. */
+const MICRO_OUTPUT_RESERVE = 1_500;
+/** Per-result cap inside a micro segment, so one huge result can't eat the budget. */
+const MICRO_RESULT_CAP_CHARS = 6_000;
+
+const MICRO_SYSTEM_PROMPT = [
+  'You are a focused micro executor inside a larger coding run. You get one scoped task,',
+  'the current contents of its target files, and a verify command. Make the smallest',
+  'change that completes the task, editing only the target files (test files are also',
+  'allowed). Use the tools to inspect and edit; run the verify command with bash when',
+  'you believe the task is done. Stop calling tools as soon as the task is complete or',
+  'you are blocked — a planner reviews your outcome either way.',
+].join('\n');
 
 /** Uncalibrated size of the prompt the provider will see, and that size scaled by the model's ratio. */
 function pricedPrompt(
@@ -649,7 +719,31 @@ export async function runAgentLoop(
   let todos: readonly TodoItem[] = [];
   let todoNudged = false;
   let lastCondenseTurn = 0;
-  const end = (e: LoopEnd): LoopResult => ({ end: e, turns, finalText, usage, usd, messages });
+  // Mutable copy of ctx so the epoch can pin the tool specs each turn sends.
+  let liveCtx = ctx;
+  const traj = deps.trajectory;
+  const trajCtl = { forcePlannerNext: false };
+  let trajSegments = 0;
+  let trajMicroTurns = 0;
+  let microPreviousPromptTokens = 0;
+  const end = (e: LoopEnd): LoopResult => ({
+    end: e,
+    turns,
+    finalText,
+    usage,
+    usd,
+    messages,
+    prefix: { system: liveCtx.system, tools: liveCtx.tools },
+    ...(traj
+      ? {
+          trajectory: {
+            segments: trajSegments,
+            microTurns: trajMicroTurns,
+            consecutiveMicroFailures: traj.state.consecutiveMicroFailures,
+          },
+        }
+      : {}),
+  });
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
   const budgetAllocator = new TurnBudgetAllocator();
   const budgetPlan: TurnBudgetPlan | undefined =
@@ -678,8 +772,6 @@ export async function runAgentLoop(
   let previousPromptTokens = 0;
   let bookkeepingHinted = false;
   let changedSomething = false;
-  // Mutable copy of ctx so we can refresh tools each turn when refreshTools is provided.
-  let liveCtx = ctx;
   const warnDup = (name: string) => {
     deps.events.emit('tool.duplicate', { name });
   };
@@ -692,7 +784,1077 @@ export async function runAgentLoop(
   let pendingFold = false;
   let forcedSummaryTurn = false;
   let turnDirective = '';
+
+  interface ChainCallResult {
+    res: CompletionResponse;
+    model: ResolvedModel;
+    estimate: number;
+    attempts: number;
+  }
+
+  /**
+   * One logical model call over a failover chain for micro segments: budget
+   * pre-flight per model, poison-probe after repeated 5xx, quota/cooling
+   * bookkeeping, retry with backoff. Mirrors the planner call path's failover
+   * semantics minus Hamiltonian ordering (micro chains are ordered failover by
+   * design). Throws BudgetStopSignal / StopRequested / ProvidersUnavailable /
+   * PoisonedRequest for the caller to translate.
+   */
+  const callMicroChain = async (
+    chain: readonly ResolvedModel[],
+    buildReq: (m: ResolvedModel) => Omit<CompletionRequest, 'signal'>,
+    meta: { turn: number },
+  ): Promise<ChainCallResult> => {
+    if (!chain.length) throw new ProviderError('empty model chain', { retryable: false });
+    let chosen: ResolvedModel | undefined;
+    let learned: { model: string; raw: number } | undefined;
+    let callAttempts = 1;
+    let lastEstimate = 0;
+    let serverFailures = 0;
+    let badRequests = 0;
+    let lastServerFailure: ResolvedModel | undefined;
+    let attempted: { provider: string; id: string } | undefined;
+    const res = await withRetry(
+      async () => {
+        // After a few server errors, check whether the provider answers a trivial request.
+        // If it does and this request still fails, the request itself is the problem: an
+        // outage fails both, and one that just ended lets this attempt through.
+        if (serverFailures >= POISON_PROBE_AFTER && lastServerFailure) {
+          const m = lastServerFailure;
+          const probeReq: CompletionRequest = {
+            model: m.id,
+            route: m.provider,
+            system: [{ text: 'Reply with: ok' }],
+            tools: [],
+            messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
+            maxTokens: 16,
+            messageBreakpoints: [],
+          };
+          const probe = await deps.provider.complete(probeReq).catch(() => undefined);
+          if (probe) {
+            // The probe is a real billed call: attribute it too, or spend would have a hole.
+            await deps.onUsage(probe.usage, costUsd(probe.usage, m.price), probe.model, m.provider, {
+              purpose: 'verification',
+              ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
+              ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
+              turn: meta.turn,
+              step: `c${String(deps.cycle?.() ?? 0)}.probe`,
+              attempt: callAttempts,
+              promptTokens: 16,
+              previousPromptTokens: 0,
+            });
+            // The provider is up: send the real request once more, cooling or not.
+            try {
+              const req = buildReq(m);
+              const quote = pricedPrompt(tokenRatios, m, req);
+              const r = await deps.provider.complete({
+                ...req,
+                route: m.provider,
+                ...(deps.signal ? { signal: deps.signal } : {}),
+              });
+              chosen = m;
+              learned = { model: quote.key, raw: quote.raw };
+              lastEstimate = quote.estimate;
+              return r;
+            } catch (err) {
+              if (err instanceof ProviderError && (err.status ?? 0) >= 500)
+                throw new PoisonedRequest(
+                  `${m.provider}:${m.id} answers other requests but failed this one ${serverFailures + 1} times`,
+                );
+              throw err;
+            }
+          }
+        }
+        let sawServerError = false;
+        let triedAny = false;
+        const skipped: string[] = [];
+        let onlyBudget = true;
+        const order = callOrder(chain, deps.strategy);
+        // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
+        // failure) are skipped while another model can take the call; when none can, they are
+        // tried anyway: one real retry beats sitting out the window with nothing to call (each
+        // cost minutes a run). Hard blocks (a spending cap) always hold.
+        const blockOf = (m: (typeof order)[number]): string | undefined =>
+          deps.providerBlocked?.(m.provider);
+        const cooling = (b: string | undefined): boolean =>
+          b?.startsWith('cooling down') === true;
+        const benched = (m: (typeof order)[number]): boolean =>
+          skipsOutModels(deps.strategy) &&
+          deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
+        const soft = (m: (typeof order)[number]): boolean => benched(m) || cooling(blockOf(m));
+        const hard = (m: (typeof order)[number]): boolean => {
+          const b = blockOf(m);
+          return b !== undefined && !cooling(b);
+        };
+        const anyFree = order.some((m) => !soft(m) && !hard(m));
+        for (const m of order) {
+          const blocked = blockOf(m);
+          if (hard(m)) {
+            if (!blocked?.includes('max_usd')) onlyBudget = false;
+            skipped.push(`${m.provider}: ${blocked ?? ''}`);
+            continue;
+          }
+          if (anyFree && soft(m)) {
+            onlyBudget = false;
+            skipped.push(
+              benched(m)
+                ? `${m.provider}:${m.id}: out of quota`
+                : `${m.provider}: ${blocked ?? ''}`,
+            );
+            continue;
+          }
+          const req = buildReq(m);
+          const quote = pricedPrompt(tokenRatios, m, req);
+          const estimate = quote.estimate;
+          lastEstimate = estimate;
+          const pf = preflight(deps.budget, {
+            spentUsd: deps.spentUsd(),
+            ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
+            cycle: { turns, tokens: cycleTokens },
+            estimatedInputTokens: estimate,
+            maxOutputTokens: req.maxTokens,
+            price: m.price,
+          });
+          if (!pf.ok) throw new BudgetStopSignal(pf.stop, pf.detail);
+          const taskId = deps.taskId?.();
+          // Planning/between-task calls belong to the run, not to the previous task.
+          const tb =
+            taskId && deps.purpose !== 'planning'
+              ? deps.taskBudget?.check({
+                  taskId,
+                  promptTokens: estimate,
+                  maxOutputTokens: req.maxTokens,
+                  price: m.price,
+                })
+              : undefined;
+          if (tb && !tb.allowed)
+            throw new BudgetStopSignal(tb.kind ?? 'task_max_tokens', tb.detail ?? 'task cap');
+          if (tb?.warning)
+            deps.events.emit('budget.task_warn', {
+              task: taskId,
+              cap: tb.warning.cap,
+              fraction: tb.warning.fraction,
+              cycle: deps.cycle?.(),
+            });
+          triedAny = true;
+          attempted = { provider: m.provider, id: m.id };
+          const ref = `${m.provider}:${m.id}`;
+          const sentAt = deps.clock.now();
+          deps.onRequest?.({ model: ref, inputTokens: estimate });
+          try {
+            const r = await deps.provider.complete({
+              ...req,
+              route: m.provider,
+              ...(deps.onDelta ? { onDelta: deps.onDelta } : {}),
+              ...(deps.signal ? { signal: deps.signal } : {}),
+            });
+            chosen = m;
+            learned = { model: quote.key, raw: quote.raw };
+            deps.onResponse?.({
+              model: ref,
+              inputTokens: estimate,
+              ms: deps.clock.now() - sentAt,
+            });
+            return r;
+          } catch (err) {
+            // A 400 is usually our own mistake, but behind a model pool the next try can land on
+            // a different model: give it two more chances before failing the call.
+            if (
+              err instanceof ProviderError &&
+              err.status === 400 &&
+              !err.contentFilter &&
+              !isQuotaError(err) &&
+              badRequests++ < BAD_REQUEST_RETRIES
+            ) {
+              deps.events.emit('provider.retry_400', {
+                provider: m.provider,
+                error: err.message,
+              });
+              throw new ProviderError(err.message, { retryable: true, status: 400 });
+            }
+            if (!shouldFailover(err)) throw err;
+            onlyBudget = false;
+            if ((err.status ?? 0) >= 500) {
+              sawServerError = true;
+              lastServerFailure = m;
+            }
+            // Out of quota: only this model is done, the provider's other models may still have some.
+            if (deps.markExhausted && isQuotaError(err))
+              deps.markExhausted(`${m.provider}:${m.id}`);
+            // A content filter refused this request only: the provider stays usable.
+            // Transient trouble: retry this provider soon. Key or model problems: much later.
+            else if (!err.contentFilter)
+              deps.coolProvider?.(m.provider, err.retryable ? 60_000 : 30 * 60_000);
+            // Fallback lists stay off a rate-limited model until it recovers, across sessions.
+            if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
+              deps.markRateLimited?.(`${m.provider}:${m.id}`, RATE_LIMITED_FOR_MS);
+            deps.events.emit('provider.failover', {
+              provider: m.provider,
+              model: m.id,
+              error: err.message,
+              status: err.status,
+              purpose: deps.purpose ?? 'main',
+              estimatedInputTokens: lastEstimate,
+            });
+            skipped.push(`${m.provider}: ${err.message}`);
+          }
+        }
+        // Attempts where every provider was cooling down tried nothing: they don't reset it.
+        if (sawServerError) serverFailures++;
+        else if (triedAny) serverFailures = 0;
+        if (skipped.length && onlyBudget)
+          throw new BudgetStopSignal(
+            'max_usd',
+            `every provider in the chain is over its own cap (${skipped.join('; ')})`,
+          );
+        throw new ProviderError(
+          `no provider in the chain could take the call: ${skipped.join('; ')}`,
+          { retryable: true },
+        );
+      },
+      {
+        clock: deps.clock,
+        shouldStop: async () => {
+          const c = await deps.control();
+          return c === 'stop' || c === 'stop-now';
+        },
+        onRetry: (i) => {
+          callAttempts = Math.max(callAttempts, i.attempt + 1);
+          deps.events.emit('provider.retry', {
+            attempt: i.attempt,
+            delayMs: i.delayMs,
+            error: i.error,
+            outageMs: i.outageMs,
+            purpose: deps.purpose ?? 'main',
+            estimatedInputTokens: lastEstimate,
+            provider: attempted?.provider ?? 'unknown',
+            model: attempted?.id ?? 'unknown',
+          });
+        },
+        onOutage: (ms) => {
+          deps.events.emit('provider.outage', { outageMs: ms });
+          deps.retry?.onOutage?.(ms);
+        },
+        onRecovered: (ms, attempts) =>
+          deps.events.emit('provider.recovered', { outageMs: ms, attempts }),
+        ...(deps.retry?.baseDelayMs !== undefined ? { baseDelayMs: deps.retry.baseDelayMs } : {}),
+        ...(deps.retry?.maxDelayMs !== undefined ? { maxDelayMs: deps.retry.maxDelayMs } : {}),
+        ...(deps.retry?.giveUpAfterMs !== undefined
+          ? { giveUpAfterMs: deps.retry.giveUpAfterMs }
+          : {}),
+        ...(deps.signal ? { signal: deps.signal } : {}),
+      },
+    );
+    if (learned && deps.calibrationFile) {
+      const next = observeTokenRatio(
+        tokenRatios,
+        learned.model,
+        learned.raw,
+        totalInput(res.usage),
+      );
+      const ratio = next?.[learned.model];
+      if (next && ratio !== undefined) {
+        tokenRatios = next;
+        await saveTokenRatio(deps.calibrationFile, learned.model, ratio).catch(() => undefined);
+      }
+    }
+    const model = chosen ?? chain[0];
+    if (!model) throw new ProviderError('empty model chain', { retryable: false });
+    return { res, model, estimate: lastEstimate, attempts: callAttempts };
+  };
+
+  /** Pause blocks here at a turn boundary; stop signals pass through. */
+  const checkControl = async (): Promise<'continue' | 'stop' | 'stop-now'> => {
+    let signal = await deps.control();
+    if (signal === 'pause') {
+      deps.events.emit('control.paused', { turn: turns });
+      deps.onPauseChange?.(true);
+      while (signal === 'pause') {
+        await deps.clock.sleep(deps.pausePollMs ?? 1_000);
+        signal = await deps.control();
+      }
+      deps.onPauseChange?.(false);
+      deps.events.emit('control.resumed', { turn: turns });
+    }
+    return signal;
+  };
+
+  interface ExecOutcome {
+    results: ContentBlock[];
+    finished: boolean;
+    riskyToolFailed: boolean;
+    mutated: boolean;
+  }
+
+  /**
+   * Execute one micro turn's tool calls through the shared tool context (jail,
+   * policy, telemetry, ratchet, kernel hooks) against the fixed micro tool map.
+   * Mirrors the planner execution path's guards and short-circuits; planner-only
+   * steering (hints, lazy auto-load, epoch re-planning) does not apply.
+   */
+  const executeMicroCalls = async (
+    calls: readonly Extract<ContentBlock, { type: 'tool_use' }>[],
+    opts: {
+      toolMap: ReadonlyMap<string, Tool>;
+      getMessages: () => Message[];
+      setMessages: (m: Message[]) => void;
+      resultCapChars?: number;
+    },
+  ): Promise<ExecOutcome> => {
+    const finished = { now: false };
+    const branchState = { riskyToolFailed: false };
+    const ratchetInterventions: string[] = [];
+    const kernelConstraints: string[] = [];
+    const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
+      const tool = resolveTool(opts.toolMap, call.name);
+      let content: string;
+      let isError: boolean;
+      let miss = false;
+      let savedTokens = 0;
+      toolSeq += 1;
+      const shellCmd =
+        (tool?.name === 'bash' || tool?.name === 'shell' || tool?.name === 'run') &&
+        typeof call.input === 'object' &&
+        call.input !== null &&
+        typeof (call.input as { command?: unknown }).command === 'string'
+          ? (call.input as { command: string }).command
+          : undefined;
+      const verifyNormCmd =
+        shellCmd !== undefined &&
+        isRealVerification('bash', { command: shellCmd }) &&
+        !SHELL_MUTATE_RE.test(shellCmd)
+          ? normalizeVerifyCommand(shellCmd)
+          : '';
+      const isReadOnlyVerifyShell = verifyNormCmd.length > 0;
+      const mutationTool = tool?.readOnly !== true && !isReadOnlyVerifyShell;
+      const toolStart = deps.clock.now();
+      deps.events.emit('tool.start', {
+        tool: call.name,
+        // An invented name (print_tree) is narrated as the tool that actually runs (outline).
+        doing: narrateTool(
+          tool?.name ?? call.name,
+          typeof call.input === 'object' && call.input !== null
+            ? (call.input as Record<string, unknown>)
+            : {},
+        ),
+      });
+      if (!tool) {
+        content = `unknown tool ${call.name}; the tools are: ${[...opts.toolMap.keys()].join(', ')}${opts.toolMap.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        isError = true;
+      } else {
+        const prepare = (v: unknown) => (tool.normalize ? tool.normalize(v) : v);
+        let parsed = tool.schema.safeParse(prepare(call.input));
+        // Models often send a nested array or object as a JSON string ("milestones": "[{…}]").
+        // Decode before normalizing: a normalizer may reshape the string beyond recovery.
+        if (!parsed.success) {
+          const decoded = decodeJsonStrings(call.input);
+          if (decoded !== call.input) {
+            const again = tool.schema.safeParse(prepare(decoded));
+            if (again.success) parsed = again;
+          }
+        }
+        // Models name arguments their own way (line_start, file_path) and add extras (max_results).
+        if (!parsed.success) {
+          const lenient = lenientInput(tool.schema, call.input);
+          if (lenient !== undefined) {
+            const again = tool.schema.safeParse(prepare(lenient));
+            if (again.success) parsed = again;
+          }
+        }
+        if (!parsed.success) {
+          content = `invalid input for ${call.name}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
+          isError = true;
+        } else {
+          // Phase 2 enforcement: never let a tool ask for more time than the run has left.
+          const timeoutKeys = [
+            'timeout',
+            'timeoutMs',
+            'timeout_ms',
+            'waitMs',
+            'wait_ms',
+            'duration',
+            'durationMs',
+            'maxMs',
+          ];
+          let refused = false;
+          let hint = '';
+          if (deps.deadlineMs) {
+            const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());
+            for (const k of timeoutKeys) {
+              const v = (parsed.data as Record<string, unknown>)[k];
+              if (typeof v === 'number' && v > remainingMs) {
+                refused = true;
+                hint = `${Math.round(remainingMs / 1000)}s left, but ${k}=${v}ms; use a smaller timeout or split the work`;
+                break;
+              }
+            }
+            if (!refused && remainingMs < 60_000) {
+              refused = true;
+              hint = `only ${Math.round(remainingMs / 1000)}s left; finish, verify and report instead of starting more work`;
+            }
+          }
+          if (refused) {
+            content = `refused: ${hint}`;
+            isError = true;
+          } else {
+            // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
+            let shortCircuit: string | undefined;
+            let shortCircuitError = false;
+            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
+              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
+              : undefined;
+            if (callSig !== undefined) {
+              const priorErr = failedDeterministicCalls.get(callSig);
+              if (priorErr !== undefined) {
+                shortCircuit = `[blocked: identical ${tool.name} call already failed (${priorErr}); try a different path, line range, or snippet]`;
+                shortCircuitError = true;
+                deps.events.emit('tool.short_circuit_repeat_error', {
+                  tool: tool.name,
+                  turn: turns,
+                });
+              }
+            }
+            // Unchanged re-reads are handled by the read tool's own guard, which reports the
+            // tokens saved so the usage ledger records them as repeat_read savings.
+            // Redundant verification: short-circuit identical passing checks while no edits
+            // occurred since, or back-to-back identical checks before re-spawning the shell.
+            if (!shortCircuit) {
+              const cmd = (parsed.data as { command?: unknown }).command;
+              const isShell = tool.name === 'bash' || tool.name === 'shell' || tool.name === 'run';
+              if (
+                isShell &&
+                typeof cmd === 'string' &&
+                isRealVerification('bash', { command: cmd }) &&
+                !SHELL_MUTATE_RE.test(cmd)
+              ) {
+                const normCmd = normalizeVerifyCommand(cmd);
+                const cachedPass = normCmd ? cleanVerifyPasses.get(normCmd) : undefined;
+                if (cachedPass !== undefined) {
+                  shortCircuit = `[short-circuit — already verified cleanly] "${normCmd}" already exited 0 with no workspace edits since:\n${cachedPass}\n\n[harness:ready_to_finish] Verification already passed. Stop re-running unchanged checks; finish now unless another file still needs edits.`;
+                  deps.events.emit('tool.short_circuit_clean_verify', {
+                    command: normCmd,
+                    turn: turns,
+                  });
+                } else if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
+                  shortCircuit =
+                    '[harness:verification] this exact verification ran green on the current tree already (no changes since); proceeding without re-running.';
+                }
+              }
+            }
+            if (shortCircuit) {
+              content = shortCircuit;
+              isError = shortCircuitError;
+              miss = false;
+            } else {
+              const deadlineMs = deps.deadlineMs;
+              const reminder = deadlineMs
+                ? setInterval(() => {
+                    deps.events.emit('time.reminder', {
+                      tool: call.name,
+                      elapsed_s: Math.round((deps.clock.now() - toolStart) / 1000),
+                      remaining_s: Math.max(0, Math.round((deadlineMs - deps.clock.now()) / 1000)),
+                    });
+                  }, 60_000)
+                : undefined;
+              if (reminder) reminder.unref();
+              if (deps.kernel) {
+                await deps.kernel.beforeMutatingTool(
+                  call.name,
+                  parsed.data,
+                  opts.getMessages().length,
+                );
+              }
+              // Step 3.7: arm a speculative checkpoint before a risky mutating tool runs,
+              // so a failed verification or stuck turn can roll the workspace back.
+              if (deps.rollback && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                await deps.rollback.armCheckpoint(turns, opts.getMessages());
+              }
+              const out = await tool.run(parsed.data, deps.toolCtx);
+              if (reminder) clearInterval(reminder);
+              content = out.content;
+              isError = out.isError === true;
+              miss = out.miss === true;
+              savedTokens = out.savedTokens ?? 0;
+              if (mutationTool && (!isError || shellCmd !== undefined)) {
+                verificationCoalescer.invalidate();
+                cleanVerifyPasses.clear();
+                lastMutationSeq = toolSeq;
+              } else if (!isError && verifyNormCmd) {
+                cleanVerifyPasses.set(verifyNormCmd, content.slice(0, 600));
+              }
+              if (!isError && !tool.readOnly) {
+                failedDeterministicCalls.clear();
+              } else if (isError && callSig !== undefined) {
+                failedDeterministicCalls.set(callSig, content.slice(0, 160));
+              }
+              if (out.final && !isError) finished.now = true;
+              if (isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                branchState.riskyToolFailed = true;
+              } else if (!isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
+                // Success: checkpoint served its purpose; don't let stale checkpoints accumulate.
+                deps.rollback?.disarmLatest();
+              }
+            }
+          }
+        }
+      }
+      const rawToolOutput = content;
+      content = deps.toolCtx.redactor.text(content);
+      // Per-tool ceiling from the turn-budget plan: one huge result must not eat the turn.
+      if (budgetPlan) {
+        const capped = capToolOutput(content, budgetPlan.toolOutputCeiling);
+        if (capped.omitted > 0) {
+          content = capped.content;
+          deps.events.emit('tool.output_capped', {
+            tool: call.name,
+            omittedChars: capped.omitted,
+            ceilingTokens: budgetPlan.toolOutputCeiling,
+          });
+        }
+      }
+      // Micro segments cap results harder: the whole segment lives in a small budget.
+      if (opts.resultCapChars && content.length > opts.resultCapChars) {
+        const keep = opts.resultCapChars;
+        const head = Math.floor(keep * 0.6);
+        content = `${content.slice(0, head)}\n...[micro: result truncated to fit budget]...\n${content.slice(-(keep - head))}`;
+      }
+      if (deps.deadlineMs && !isError) {
+        const toolMs = deps.clock.now() - toolStart;
+        const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());
+        const fmt = (ms: number): string =>
+          ms >= 60_000 ? `${(ms / 60_000).toFixed(1)}m` : `${Math.round(ms / 1000)}s`;
+        content += `\n\n(${fmt(toolMs)}; ${fmt(remainingMs)} left)`;
+      }
+      deps.events.emit('tool.call', {
+        tool: call.name,
+        input: summarizeInput(call.input),
+        isError,
+        ...(miss ? { miss: true } : {}),
+        ...(savedTokens ? { savedTokens } : {}),
+        // Already redacted above. Enough to see why it failed without opening the transcript.
+        ...(isError ? { error: content.slice(0, 500) } : {}),
+        bytes: content.length,
+        ms: deps.clock.now() - toolStart,
+      });
+      if (deps.doomLoopRatchet) {
+        if (
+          [
+            'write_file',
+            'str_replace',
+            'multi_edit',
+            'replace_lines',
+            'apply_patch',
+            'patch',
+          ].includes(call.name) &&
+          !isError
+        ) {
+          const path = (call.input as { path?: unknown }).path;
+          if (typeof path === 'string') deps.doomLoopRatchet.recordFileModified(path);
+        }
+        if (isError) {
+          const path = (call.input as { path?: unknown }).path;
+          const contextKey = `${call.name}${typeof path === 'string' && path ? `::${path}` : ''}`;
+          const intervention = await deps.doomLoopRatchet.recordToolFailure(
+            call.name,
+            contextKey,
+            content,
+          );
+          if (intervention.action !== 'none' && intervention.message) {
+            ratchetInterventions.push(intervention.message);
+          }
+        } else {
+          deps.doomLoopRatchet.recordToolSuccess();
+          if (call.name === 'bash') {
+            const cmd = (call.input as { command?: unknown }).command;
+            if (typeof cmd === 'string') {
+              const intervention = await deps.doomLoopRatchet.recordVerificationResult(
+                cmd,
+                false,
+                content,
+              );
+              if (intervention.action !== 'none' && intervention.message) {
+                ratchetInterventions.push(intervention.message);
+              }
+            }
+          }
+        }
+        if (call.name === 'bash' && isError) {
+          const cmd = (call.input as { command?: unknown }).command;
+          if (typeof cmd === 'string') {
+            const intervention = await deps.doomLoopRatchet.recordVerificationResult(
+              cmd,
+              true,
+              content,
+            );
+            if (intervention.action !== 'none' && intervention.message) {
+              ratchetInterventions.push(intervention.message);
+            }
+          }
+        }
+      }
+      if (deps.kernel) {
+        const progress = toolStateProgress({
+          name: call.name,
+          readOnly: opts.toolMap.get(call.name)?.readOnly,
+          isError,
+        });
+        const rolled = await deps.kernel.afterTool(
+          {
+            tool: call.name,
+            input: call.input,
+            isError,
+            content: rawToolOutput,
+            ...(progress ? { stateProgress: progress } : {}),
+          },
+          opts.getMessages(),
+        );
+        if (rolled?.constraint) {
+          opts.setMessages(rolled.messages);
+          kernelConstraints.push(rolled.constraint);
+        }
+      }
+      return {
+        type: 'tool_result',
+        toolUseId: call.id,
+        content,
+        ...(isError ? { isError: true } : {}),
+      };
+    };
+    /**
+     * Every tool_use block must produce a tool_result at the same position in the
+     * next message, or the provider rejects the next call (400). Convert any
+     * failure inside runCallInner into an error envelope instead; only
+     * StopRequested (a control-flow abort) propagates.
+     */
+    const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
+      try {
+        return await runCallInner(call);
+      } catch (err) {
+        if (err instanceof StopRequested) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        return {
+          type: 'tool_result',
+          toolUseId: call.id,
+          content: `Error executing tool ${call.name}: ${message}`,
+          isError: true,
+        };
+      }
+    };
+    const results: ContentBlock[] = [];
+    // Runs of consecutive concurrency-safe calls (reads, searches) go out together;
+    // every other call runs alone, in order, so writes and commands never interleave.
+    const batches = concurrentRuns(
+      calls,
+      (name) => resolveTool(opts.toolMap, name)?.concurrent === true,
+    );
+    for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
+    const mutated = calls.some((c) => resolveTool(opts.toolMap, c.name)?.readOnly !== true);
+    if (ratchetInterventions.length) {
+      for (const msg of ratchetInterventions) {
+        results.push({ type: 'text', text: msg });
+      }
+    }
+    if (kernelConstraints.length) {
+      for (const msg of kernelConstraints) {
+        results.push({ type: 'text', text: msg });
+      }
+    }
+    return { results, finished: finished.now, riskyToolFailed: branchState.riskyToolFailed, mutated };
+  };
+
+  type MicroSegmentResult =
+    | { kind: 'ran' }
+    | { kind: 'fallback' }
+    | { kind: 'end'; end: LoopEnd; detail?: string; stuck?: StuckFinding };
+
+  /**
+   * One bounded micro segment: a separate short conversation (pinned state
+   * header + packet + file slices) on the micro chain, tools through the shared
+   * executeMicroCalls path. Micro traffic never enters the planner messages; the
+   * segment leaves exactly one outcome note behind.
+   */
+  const runMicroSegment = async (dep: TrajectoryLoopDep): Promise<MicroSegmentResult> => {
+    const packet = dep.state.activePacket;
+    const fallback = (reason: string): MicroSegmentResult => {
+      deps.events.emit('trajectory.micro_fallback', { turn: turns, reason });
+      return { kind: 'fallback' };
+    };
+    if (!packet) return fallback('no micro-task packet');
+    if (!dep.microChain.length) return fallback('empty micro chain');
+    const microMap = buildToolMap(dep.microTools, warnDup);
+    const missing = MICRO_TOOL_NAMES.filter((n) => !microMap.has(n));
+    if (missing.length) return fallback(`micro tools missing: ${missing.join(', ')}`);
+    const specs = canonicalizeTools(dep.microTools.map(toolSpec));
+    const system: SystemBlock[] = [
+      {
+        text: `${MICRO_SYSTEM_PROMPT}\n\n${formatPinnedTrajectoryState(dep.state)}`,
+        cacheBreakpoint: true,
+      },
+    ];
+    const editedBefore = new Set(deps.toolCtx.edited);
+    const limit = Math.max(1_000, dep.microContextBudget - MICRO_OUTPUT_RESERVE);
+    const firstModel = dep.microChain[0];
+    if (!firstModel) return fallback('empty micro chain');
+    const priceOf = (msgs: Message[]): number =>
+      pricedPrompt(tokenRatios, firstModel, { system, tools: specs, messages: msgs }).estimate;
+
+    interface Slice {
+      path: string;
+      text: string;
+    }
+    const slices: Slice[] = [];
+    for (const p of packet.targetFiles) {
+      const text = await dep.readFileSlice(p);
+      slices.push({ path: p, text: text ?? '(file unavailable)' });
+    }
+    const renderUser = (): Message => {
+      const parts = [
+        `Micro task ${packet.id}: ${packet.intent}`,
+        `Target files (edit only these, plus test files): ${packet.targetFiles.join(', ')}`,
+        packet.verifyCommand
+          ? `Verify command: ${packet.verifyCommand}`
+          : 'No verify command: stop when the change is complete.',
+        '',
+        'Current file contents:',
+        ...slices.flatMap((s) => [`### ${s.path}`, s.text, `### end ${s.path}`, '']),
+      ];
+      if (dep.toggles.context === 'full') {
+        const tail = transcriptFor(messages.slice(-6), 1_200).trim();
+        if (tail) parts.push('Recent planner history (context only):', tail);
+      }
+      return { role: 'user', content: [{ type: 'text', text: parts.join('\n') }] };
+    };
+    // Shrink slices (largest first, head+tail) until the priced prompt fits the budget.
+    let microMessages: Message[] = [renderUser()];
+    const shrinkLargest = (): boolean => {
+      let idx = -1;
+      let len = 400;
+      slices.forEach((s, i) => {
+        if (s.text.length > len) {
+          len = s.text.length;
+          idx = i;
+        }
+      });
+      if (idx < 0) return false;
+      const s = slices[idx];
+      if (!s) return false;
+      const keep = Math.floor(s.text.length / 2);
+      const head = Math.floor(keep * 0.6);
+      s.text = `${s.text.slice(0, head)}\n...[micro: file truncated to fit budget]...\n${s.text.slice(-(keep - head))}`;
+      return true;
+    };
+    while (priceOf(microMessages) > limit && shrinkLargest()) microMessages = [renderUser()];
+
+    deps.events.emit('trajectory.micro_start', {
+      packet: packet.id,
+      turn: turns,
+      budget: dep.microContextBudget,
+      estimatedTokens: packet.estimatedTokens,
+      tools: specs.map((s) => s.name),
+    });
+
+    let segTurns = 0;
+    let segTokens = 0;
+    // One mutable state object: verify/outcome assignments happen across awaits
+    // and closures, where plain `let` narrowing would misread them as constant.
+    const seg = {
+      verifyRan: false,
+      verifyPassed: false,
+      verifyOutput: '',
+      editsSinceVerify: true,
+      breakerTripped: false,
+      outcome: undefined as { success: boolean; reason: string } | undefined,
+      endLoop: undefined as MicroSegmentResult | undefined,
+    };
+
+    const runVerifyNow = async (): Promise<boolean> => {
+      if (!packet.verifyCommand || !dep.runVerify) return false;
+      const v = await dep.runVerify(packet.verifyCommand);
+      seg.verifyRan = true;
+      seg.verifyPassed = v.pass;
+      seg.verifyOutput = v.output;
+      seg.editsSinceVerify = false;
+      return v.pass;
+    };
+    const verifyArmed = Boolean(packet.verifyCommand && dep.runVerify && dep.toggles.verify !== 'off');
+    const finalVerify = async (
+      stoppedReason: string,
+    ): Promise<{ success: boolean; reason: string }> => {
+      if (verifyArmed) {
+        const pass = seg.editsSinceVerify ? await runVerifyNow() : seg.verifyPassed;
+        return pass
+          ? { success: true, reason: `${stoppedReason}; verify passed` }
+          : { success: false, reason: 'verify failed' };
+      }
+      return stoppedReason === 'turn cap'
+        ? { success: false, reason: 'turn cap without completion' }
+        : { success: true, reason: stoppedReason };
+    };
+    const truncateOldestResult = (): boolean => {
+      for (const m of microMessages) {
+        for (const b of m.content) {
+          if (b.type === 'tool_result' && b.content.length > 240) {
+            b.content = '[micro: earlier tool result truncated to fit budget]';
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    for (let i = 0; i < dep.microMaxTurns && !seg.outcome && !seg.endLoop; i++) {
+      const signal = await checkControl();
+      if (signal === 'stop' || signal === 'stop-now') {
+        seg.endLoop = { kind: 'end', end: signal };
+        break;
+      }
+      if (deps.signal?.aborted) {
+        seg.endLoop = { kind: 'end', end: 'stop-now' };
+        break;
+      }
+      while (priceOf(microMessages) > limit && truncateOldestResult()) {
+        // Oldest results stub out until the priced prompt fits again.
+      }
+      if (priceOf(microMessages) > limit) {
+        seg.outcome = { success: false, reason: 'packet exceeds micro budget' };
+        break;
+      }
+      const callStart = deps.clock.now();
+      let called: ChainCallResult;
+      try {
+        called = await callMicroChain(
+          dep.microChain,
+          (m) =>
+            turnRequest(
+              { system, tools: specs },
+              microMessages,
+              m.id,
+              MICRO_OUTPUT_RESERVE,
+              deps.cacheKey,
+            ),
+          { turn: turns },
+        );
+      } catch (err) {
+        if (err instanceof StopRequested) seg.endLoop = { kind: 'end', end: 'stop' };
+        else if (err instanceof ProvidersUnavailable) {
+          deps.events.emit('provider.give_up', { waitedMs: err.waitedMs, error: err.lastError });
+          seg.endLoop = { kind: 'end', end: 'providers_unavailable', detail: err.lastError };
+        } else if (err instanceof PoisonedRequest) {
+          const finding: StuckFinding = { signal: 'poisoned_request', detail: err.message };
+          deps.events.emit('stuck.in_cycle', {
+            signal: finding.signal,
+            detail: finding.detail,
+            turn: turns,
+          });
+          seg.endLoop = { kind: 'end', end: 'stuck', stuck: finding };
+        } else if (err instanceof BudgetStopSignal) {
+          deps.events.emit('budget.preflight_stop', {
+            stop: err.stop,
+            detail: err.detail,
+            turn: turns,
+          });
+          seg.endLoop = { kind: 'end', end: err.stop };
+        } else if (deps.signal?.aborted) seg.endLoop = { kind: 'end', end: 'stop-now' };
+        else throw err;
+        break;
+      }
+      const res = called.res;
+      const model = called.model;
+      turns++;
+      segTurns++;
+      deps.toolCtx.turn = turns;
+      const cost = costUsd(res.usage, model.price);
+      usd += cost;
+      for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += res.usage[k];
+      cycleTokens += budgetTokens(res.usage);
+      segTokens += budgetTokens(res.usage);
+      const attributedTask = deps.taskId?.();
+      const attributedCycle = deps.cycle?.();
+      await deps.onUsage(res.usage, cost, res.model, model.provider, {
+        purpose: deps.purpose ?? 'main',
+        ...(attributedTask ? { taskId: attributedTask } : {}),
+        ...(attributedCycle !== undefined ? { cycle: attributedCycle } : {}),
+        turn: turns,
+        step: `c${String(attributedCycle ?? 0)}.micro.t${String(turns)}`,
+        attempt: called.attempts,
+        promptTokens: called.estimate,
+        previousPromptTokens: microPreviousPromptTokens,
+      });
+      const input = totalInput(res.usage);
+      microPreviousPromptTokens = input;
+      deps.events.emit('turn', {
+        turn: turns,
+        model: res.model,
+        provider: model.provider,
+        ms: deps.clock.now() - callStart,
+        stopReason: res.stopReason,
+        tokens: {
+          uncached: res.usage.uncached,
+          cacheWrite: res.usage.cacheWrite5m + res.usage.cacheWrite1h,
+          cacheRead: res.usage.cacheRead,
+          output: res.usage.output,
+        },
+        cacheReadShare: input ? res.usage.cacheRead / input : 0,
+        segments: {
+          system: estimateTokens(system[0]?.text ?? ''),
+          tools: estimateTokens(JSON.stringify(specs)),
+          ...messageSegments(microMessages),
+        },
+        usd: cost,
+        trajectory: 'micro',
+      });
+      microMessages.push({ role: 'assistant', content: res.content });
+      if (res.stopReason === 'refusal') {
+        seg.outcome = { success: false, reason: 'model refusal' };
+        break;
+      }
+      const calls = res.content.filter(
+        (b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use',
+      );
+      if (!calls.length) {
+        seg.outcome = await finalVerify('model stopped');
+        break;
+      }
+      const exec = await executeMicroCalls(calls, {
+        toolMap: microMap,
+        getMessages: () => microMessages,
+        setMessages: (m) => {
+          microMessages = m;
+        },
+        resultCapChars: MICRO_RESULT_CAP_CHARS,
+      });
+      microMessages.push({ role: 'user', content: exec.results });
+      const newEdits = [...deps.toolCtx.edited].filter((p) => !editedBefore.has(p));
+      if (newEdits.length) seg.editsSinceVerify = true;
+      const violation = newEdits.find(
+        (p) => !packet.targetFiles.includes(p) && !isTestPath(p),
+      );
+      if (violation) {
+        seg.outcome = { success: false, reason: `scope violation: ${violation}` };
+        break;
+      }
+      if (deps.circuitBreaker) {
+        const taskId = deps.kernelObjective ?? 'default-task';
+        const anyToolError = exec.results.some(
+          (b) => b.type === 'tool_result' && b.isError === true,
+        );
+        if (anyToolError) {
+          const errorContent = exec.results
+            .filter(
+              (b): b is Extract<ContentBlock, { type: 'tool_result' }> =>
+                b.type === 'tool_result' && b.isError === true,
+            )
+            .map((b) => b.content)
+            .join('\n');
+          deps.circuitBreaker.recordFailure(taskId, 2, errorContent);
+          const decision = deps.circuitBreaker.shouldEscalate(taskId, 2);
+          if (decision.escalate && decision.targetTier === 3) {
+            seg.breakerTripped = true;
+            seg.outcome = { success: false, reason: 'cascade breaker tripped' };
+            break;
+          }
+        } else {
+          deps.circuitBreaker.recordSuccess(taskId, 2);
+        }
+      }
+      if (exec.finished) {
+        seg.outcome = await finalVerify('tool finished');
+        break;
+      }
+      if (
+        dep.toggles.verify === 'every-turn' &&
+        packet.verifyCommand &&
+        dep.runVerify &&
+        newEdits.length
+      ) {
+        const pass = await runVerifyNow();
+        if (pass) {
+          seg.outcome = { success: true, reason: 'verify passed' };
+          break;
+        }
+        microMessages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `[trajectory] Verify failed: ${packet.verifyCommand}\n${seg.verifyOutput.slice(-1_200)}\nFix the failure, staying within the target files.`,
+            },
+          ],
+        });
+      }
+    }
+    if (!seg.outcome && !seg.endLoop) seg.outcome = await finalVerify('turn cap');
+
+    const filesChanged = [...deps.toolCtx.edited].filter((p) => !editedBefore.has(p));
+    const verifyLabel = seg.verifyRan ? (seg.verifyPassed ? 'passed' : 'failed') : 'skipped';
+    if (seg.outcome) {
+      if (seg.outcome.success) {
+        dep.state.consecutiveMicroFailures = 0;
+        // The packet is consumed: the planner reviews the outcome next turn.
+        delete dep.state.activePacket;
+        if (seg.verifyRan) dep.state.verifyStatus = 'passed';
+      } else {
+        dep.state.consecutiveMicroFailures = seg.breakerTripped
+          ? MICRO_ESCALATION_THRESHOLD
+          : dep.state.consecutiveMicroFailures + 1;
+        dep.state.lastError = seg.outcome.reason;
+        if (seg.verifyRan) dep.state.verifyStatus = 'failed';
+        if (dep.state.consecutiveMicroFailures >= MICRO_ESCALATION_THRESHOLD)
+          deps.events.emit('trajectory.escalate', {
+            packet: packet.id,
+            turn: turns,
+            failures: dep.state.consecutiveMicroFailures,
+            reason: seg.outcome.reason,
+          });
+      }
+    }
+    dep.state.filesTouched = [...new Set([...dep.state.filesTouched, ...filesChanged])];
+    if (dep.toggles.autonomy === 'checkpoint') trajCtl.forcePlannerNext = true;
+    trajSegments++;
+    trajMicroTurns += segTurns;
+    const note = seg.outcome
+      ? `[trajectory] Micro task ${packet.id} ${seg.outcome.success ? 'PASSED' : 'FAILED'} (${seg.outcome.reason}). Files changed: ${filesChanged.join(', ') || 'none'}. Verify: ${verifyLabel}.${dep.toggles.autonomy === 'checkpoint' ? ' Checkpoint: review this outcome before further micro work.' : ''} ${seg.outcome.success ? 'Continue from here; do not redo this work.' : 'Planner: take over this task.'}`
+      : `[trajectory] Micro task ${packet.id} interrupted. Files changed: ${filesChanged.join(', ') || 'none'}.`;
+    messages.push({ role: 'user', content: [{ type: 'text', text: note.slice(0, 400) }] });
+    deps.events.emit('trajectory.micro_end', {
+      packet: packet.id,
+      turn: turns,
+      success: seg.outcome?.success ?? false,
+      reason: seg.outcome?.reason ?? 'interrupted',
+      turnsUsed: segTurns,
+      tokens: segTokens,
+      files: filesChanged,
+      verify: verifyLabel,
+      failures: dep.state.consecutiveMicroFailures,
+    });
+    return seg.endLoop ?? { kind: 'ran' };
+  };
+
   for (;;) {
+    if (traj) {
+      const decision = routeTrajectoryTurn(
+        traj.state,
+        traj.routerToggles ?? routerToggles(traj.toggles),
+      );
+      deps.events.emit('trajectory.route', {
+        turn: turns,
+        target: decision.target,
+        reason: decision.reason,
+        ...(traj.state.activePacket ? { packet: traj.state.activePacket.id } : {}),
+      });
+      if (decision.target === 'micro' && !trajCtl.forcePlannerNext) {
+        const seg = await runMicroSegment(traj);
+        if (seg.kind === 'end')
+          return seg.stuck
+            ? { ...end(seg.end), stuck: seg.stuck }
+            : seg.detail
+              ? { ...end(seg.end), detail: seg.detail }
+              : end(seg.end);
+        if (seg.kind === 'ran') continue;
+        // fallback: the planner takes this turn
+      }
+      trajCtl.forcePlannerNext = false;
+    }
     turnDirective = '';
     // Refresh tools at the start of each turn if refreshTools is provided (lazy mode).
     // Route non-kernel refreshTools through ToolEpoch so Slot 0 stays prefix-cached until a fold.
@@ -945,7 +2107,10 @@ export async function runAgentLoop(
           let triedAny = false;
           const skipped: string[] = [];
           let onlyBudget = true;
-          let turnModels = deps.models;
+          // With the trajectory dep, per-turn routing already picked the planner for
+          // this turn: planner turns run the dep's planner chain, not deps.models
+          // (which the cycle may have set to the micro chain).
+          let turnModels = traj ? traj.plannerChain : deps.models;
           let hamiltonianAction: ActionCandidate['id'] | undefined;
           if (deps.hamiltonian) {
             const hState = {
@@ -1053,8 +2218,11 @@ export async function runAgentLoop(
               );
               continue;
             }
-            // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth
-            const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
+            // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth.
+            // A forced-summary turn locks tools the same way: toolChoice 'none' keeps Slot 0
+            // (and the cached prefix) intact instead of clearing the tool list.
+            const isTerminalTurn =
+              turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn || forcedSummaryTurn;
             const buildReq = (cand: (typeof order)[number]) =>
               turnRequest(
                 liveCtx,
@@ -1698,13 +2866,16 @@ export async function runAgentLoop(
       }
       const rawToolOutput = content;
       content = deps.toolCtx.redactor.text(content);
-      if (budgetPlan && !isError) {
-        const maxToolChars = Math.max(2_400, budgetPlan.toolOutputCeiling * 3);
-        if (content.length > maxToolChars) {
-          const head = Math.floor(maxToolChars * 0.65);
-          const tail = maxToolChars - head;
-          const omitted = content.length - head - tail;
-          content = `${content.slice(0, head)}\n\n[… ${omitted} chars clipped to fit turn toolOutputCeiling (${budgetPlan.toolOutputCeiling} tok) …]\n\n${content.slice(-tail)}`;
+      // Per-tool ceiling from the turn-budget plan: one huge result must not eat the turn.
+      if (budgetPlan) {
+        const capped = capToolOutput(content, budgetPlan.toolOutputCeiling);
+        if (capped.omitted > 0) {
+          content = capped.content;
+          deps.events.emit('tool.output_capped', {
+            tool: call.name,
+            omittedChars: capped.omitted,
+            ceilingTokens: budgetPlan.toolOutputCeiling,
+          });
         }
       }
       if (deps.deadlineMs && !isError) {
@@ -2030,9 +3201,9 @@ export async function runAgentLoop(
         continue;
       }
       if (deps.watchMode === 'nudge' && !forcedSummaryTurn) {
+        // Keep Slot 0 intact and lock toolChoice to 'none' next turn (see request
+        // building): clearing the tool list would bust the cached prefix.
         forcedSummaryTurn = true;
-        liveCtx = { ...liveCtx, tools: [] };
-        byName = new Map();
         messages.push({
           role: 'user',
           content: [

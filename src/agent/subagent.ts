@@ -1,9 +1,21 @@
+import { z } from 'zod';
 import { orderForStrategy, strategyFor, type Strategy } from '../config/routing.js';
 import { resolvePoolChain } from '../router/pool.js';
 import type { Run } from '../core/run.js';
+import { estimateTokens } from '../core/tokens.js';
 import type { ResolvedModel } from '../providers/pricing.js';
+import type { CompletionRequest, CompletionResponse } from '../providers/types.js';
 import { readOnlyTools, toolSpec } from '../tools/registry.js';
 import type { HelperCard, SubagentKind, Tool, ToolContext } from '../tools/types.js';
+import {
+  coerceSummary,
+  cycleSummarySchema,
+  ensureFacts,
+  factSummary,
+  transcriptFor,
+  type CompactionSettings,
+  type Summarize,
+} from './compaction.js';
 import { runAgentLoop, type LoopDeps } from './loop.js';
 
 /** Token budget for the structured result handed back to the parent (acceptance: <=500 tokens). */
@@ -75,6 +87,72 @@ export function safeSubagentTools(
   card: HelperCard | undefined,
 ): readonly Tool[] {
   return cardTools(tools, card).filter((t) => !DENIED.has(t.name));
+}
+
+const SUMMARY_MAX_TOKENS = 2_000;
+
+/**
+ * A compaction Summarize for helpers, over one completion call: the same structured summary
+ * the main loop folds with, minus the task framing. Falls back to the fact summary when the
+ * call fails or answers unusably, so a long helper run folds instead of re-reading its whole
+ * history every turn.
+ */
+export function helperSummarize(
+  complete: (
+    req: Omit<CompletionRequest, 'model' | 'route'>,
+  ) => Promise<CompletionResponse | undefined>,
+): Summarize {
+  return async (head, prior) => {
+    const prompt = [
+      'Compress this helper-agent transcript into a structured summary so the helper can',
+      'continue without it. Keep exact file paths, findings, and what is still open.',
+      ...(prior ? ['', `Prior summary to merge:\n${JSON.stringify(prior)}`] : []),
+      '',
+      transcriptFor(head),
+    ].join('\n');
+    const res = await complete({
+      system: [{ text: 'You compress a coding agent transcript into a structured summary.' }],
+      tools: [
+        {
+          name: 'answer',
+          description: 'Submit the summary',
+          inputSchema: z.toJSONSchema(cycleSummarySchema),
+        },
+      ],
+      toolChoice: { type: 'tool', name: 'answer' },
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      maxTokens: SUMMARY_MAX_TOKENS,
+      messageBreakpoints: [],
+    }).catch(() => undefined);
+    const call = res?.content.find((b) => b.type === 'tool_use');
+    return ensureFacts(
+      coerceSummary(call?.type === 'tool_use' ? call.input : undefined) ?? factSummary(head),
+      head,
+      [],
+    );
+  };
+}
+
+/**
+ * Compaction settings for a helper: the run's context thresholds, with the helper's own token
+ * limit as the history budget so folds trigger inside a helper's smaller window.
+ */
+export function helperCompactionSettings(
+  context: {
+    clear_tool_results_at: number;
+    keep_tool_results: number;
+    compact_at: number;
+    compact_keep_turns: number;
+  },
+  tokenLimit: number,
+): CompactionSettings {
+  return {
+    clearAt: context.clear_tool_results_at,
+    keepToolResults: context.keep_tool_results,
+    compactAt: context.compact_at,
+    keepTurns: context.compact_keep_turns,
+    budget: tokenLimit,
+  };
 }
 
 /**
@@ -166,13 +244,18 @@ export function helperRunner(
         {
           ...env.loop,
           purpose: 'subagent',
+          // Helpers of one kind share a system prompt; a stable cache key lets the provider
+          // route them to the same warm prefix (breakpoints ride turnRequest + pinPrefix).
+          cacheKey: `helper-${kind}${card ? `-${card.name}` : ''}`,
           models: chain,
           // least-busy only picks the lead; per call the chain behaves like fallback.
           strategy:
             env.strategy === 'random' || env.strategy === 'priority' ? env.strategy : 'fallback',
           tools,
           toolCtx: ctx,
-          compaction: {
+          // An env-provided compaction (the cycle wires helperSummarize + window-scaled
+          // settings) wins; main's fixed thresholds are the fallback when none is wired.
+          compaction: env.loop.compaction ?? {
             settings: {
               clearAt: 12_000,
               keepToolResults: 4,
@@ -294,6 +377,19 @@ export function subagentRunner(
           run.addSpend(u, usd, model, 'subagent', provider, meta),
         control: () => run.control(),
         signal: run.abort.signal,
+        // Long helper runs fold like the main loop instead of re-reading full history.
+        compaction: {
+          settings: helperCompactionSettings(cfg, cfg.subagent_max_tokens),
+          summarize: helperSummarize(async (req) => {
+            const done = await run.cheapComplete(req, {
+              estimatedInputTokens: estimateTokens(JSON.stringify(req.messages)) + 400,
+              maxOutputTokens: SUMMARY_MAX_TOKENS,
+              role: 'cheap',
+              purpose: 'compaction',
+            });
+            return done?.res;
+          }),
+        },
       },
     },
     parent,

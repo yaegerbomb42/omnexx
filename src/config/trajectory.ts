@@ -6,7 +6,7 @@ import { ConfigError } from '../errors.js';
 import {
   TRAJECTORY_MODEL_REF,
   TRAJECTORY_VALUES,
-  type TrajectoryFileConfig,
+  type TrajectoryFileInput,
 } from './sections/trajectory.js';
 
 /**
@@ -41,7 +41,7 @@ export interface TrajectoryInputs {
   flags?: TrajectoryChoice;
   env?: Readonly<Record<string, string | undefined>>;
   /** The parsed [trajectory] table. */
-  file?: TrajectoryFileConfig;
+  file?: TrajectoryFileInput;
 }
 
 /** The env var for a key: OMNEXX_TRAJECTORY_MODE, …, OMNEXX_TRAJECTORY_MICRO_MODEL. */

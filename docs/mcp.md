@@ -39,17 +39,6 @@ schema are sent with each one). `omnexx mcp list` starts each server and shows:
 - `omnexx mcp allow <name> 'browser_*' read_file`: only these tools reach the model;
   `omnexx mcp allow <name>` with no globs allows all again.
 
-### VS Code
-
-Settings (the gear) → **MCP servers**: each server with a status dot (green running, red failed,
-hollow disabled), its tool count and approximate tokens, an on/off switch, **Tools** (tick which
-tools the model sees, with the cost of each), **Logs**, **Sign in** for a remote server that needs
-it, and **Remove**. **Add server** opens a searchable gallery of popular servers plus a search of
-the official MCP registry (one click, then a short form for any required value), a command, a URL,
-or **Paste JSON** (an `mcpServers` block from Claude Desktop, Cursor, Windsurf or VS Code).
-**Import from Claude / Cursor / VS Code** lists what the other tools have and imports the ones you
-tick. Tokens always go to the private secrets file.
-
 `omnexx mcp add <name>` with no command looks the name up in the
 [official MCP registry](https://registry.modelcontextprotocol.io) and shows who publishes it, what
 will run (pinned to the listed version) and what it needs, then asks before writing anything

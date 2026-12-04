@@ -6,6 +6,7 @@ import {
   efficiency,
   IDLE_GAP_MS,
   readRunEvents,
+  rereadStats,
   type RunEvent,
 } from '../../../bench/efficiency.ts';
 import { efficiencyCells, summaryRow } from '../../../bench/results.ts';
@@ -90,6 +91,81 @@ describe('efficiency', () => {
   it('counts a quiet tail before the bench killed the run', () => {
     const e = efficiency([turn(1_000), tool(1_500, 'read')], { start: 0, end: 1_800_000 });
     expect(e?.idle_ms).toBe(1_800_000 - 1_500);
+  });
+});
+
+describe('rereadStats', () => {
+  const read = (ts: number, input: unknown, extra: Record<string, unknown> = {}) =>
+    ({
+      ts,
+      type: 'tool.call',
+      tool: 'read',
+      input: typeof input === 'string' ? input : JSON.stringify(input),
+      ...extra,
+    }) as RunEvent;
+  const edit = (ts: number, path: string) =>
+    ({
+      ts,
+      type: 'tool.call',
+      tool: 'str_replace',
+      input: JSON.stringify({ path }),
+    }) as RunEvent;
+
+  it('is zero for a run with no reads', () => {
+    expect(rereadStats([turn(0), tool(1, 'bash')])).toEqual({
+      reads: 0,
+      rereads: 0,
+      reread_rate: 0,
+      guard_saved_tokens: 0,
+    });
+  });
+
+  it('counts a repeat of the same slice as a re-read, a new slice not', () => {
+    const s = rereadStats([
+      read(0, { path: 'a.ts' }),
+      read(1, { path: 'a.ts', start: 10, end: 20 }),
+      read(2, { path: 'a.ts' }),
+      read(3, { path: 'b.ts' }),
+    ]);
+    expect(s).toMatchObject({ reads: 4, rereads: 1, reread_rate: 0.25 });
+  });
+
+  it('an edit to the path clears its slices; other paths stay remembered', () => {
+    const s = rereadStats([
+      read(0, { path: 'a.ts' }),
+      read(1, { path: 'b.ts' }),
+      edit(2, 'a.ts'),
+      read(3, { path: 'a.ts' }),
+      read(4, { path: 'b.ts' }),
+    ]);
+    expect(s).toMatchObject({ reads: 4, rereads: 1 });
+  });
+
+  it('bash clears every slice (it may have mutated anything)', () => {
+    const s = rereadStats([read(0, { path: 'a.ts' }), tool(1, 'bash'), read(2, { path: 'a.ts' })]);
+    expect(s).toMatchObject({ reads: 2, rereads: 0 });
+  });
+
+  it('counts batched reads per slice and sums guard savings', () => {
+    const s = rereadStats([
+      read(0, { files: [{ path: 'a.ts' }, { path: 'b.ts' }] }),
+      read(1, { files: [{ path: 'a.ts' }, { path: 'b.ts' }] }, { savedTokens: 900 }),
+    ]);
+    expect(s).toMatchObject({ reads: 4, rereads: 2, reread_rate: 0.5, guard_saved_tokens: 900 });
+  });
+
+  it('reads with no identifiable target count once and never as re-reads', () => {
+    const s = rereadStats([tool(0, 'read_file'), tool(1, 'read_file')]);
+    expect(s).toMatchObject({ reads: 2, rereads: 0 });
+  });
+
+  it('recovers the path from a truncated input summary', () => {
+    const s = rereadStats([
+      read(0, '{"path":"src/long.ts","start":1,"end":50,"pad":"xxxx…'),
+      read(1, { path: 'src/long.ts', start: 1, end: 50 }),
+    ]);
+    expect(s.reads).toBe(2);
+    expect(s.rereads).toBe(1); // path + slice bounds recovered from the truncated summary
   });
 });
 

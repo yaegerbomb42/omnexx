@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { PROJECT_CONFIG } from '../config/load.js';
 import { git } from '../git/git.js';
-import { renderProjectToml, type DetectedGate, type Detection } from './detect.js';
+import { renderProjectToml, type Detection } from './detect.js';
 
 /** Files an empty folder may already hold without counting as a project. */
 const IGNORABLE = new Set(['.git', '.DS_Store', 'Thumbs.db', '.gitignore']);
@@ -58,20 +58,6 @@ export const STARTER_DETECTION: Detection = {
       timeout: '20m',
     },
   ],
-};
-
-/**
- * Opens the app in a real browser once it has a `start` script: it must load, render
- * something and log no console errors. Skipped until then, so non-web projects never pay.
- */
-export const PAGE_GATE: DetectedGate = {
-  name: 'page',
-  run: 'npm start',
-  level: 'must-pass',
-  parser: 'generic',
-  timeout: '3m',
-  kind: 'browser',
-  requires_script: 'start',
 };
 
 const AGENTS_MD = `# Agent notes

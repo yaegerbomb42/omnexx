@@ -29,5 +29,4 @@ built-in, MCP and the skills catalog; your notes; the chat history with tool cal
 each with an id and its tokens, under a bar against the context budget. Change it with
 `/context show <id>`, `edit <id> <text>`, `hide <id>` (or `delete`), `restore <id>`, `pin <id>`
 (keeps a chat item as a note, so trimming and compaction can't drop it), `note <text>` (a note
-sent with every request) and `reset` (default system prompt and tools; notes stay). The VS Code
-context inspector does the same with buttons.
+sent with every request) and `reset` (default system prompt and tools; notes stay).

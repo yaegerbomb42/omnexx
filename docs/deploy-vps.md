@@ -55,4 +55,4 @@ omnexx service status
 omnexx service uninstall
 ```
 
-The fast judge does not run on the VPS; point `judge.nimble.url` at your Mac over Tailscale ([judge.md](judge.md)). Notifications: add `[notify.ntfy]` with a hard-to-guess topic ([config.md](config.md)).
+Check on it from anywhere with `omnexx status` and `omnexx report` over SSH or Tailscale.

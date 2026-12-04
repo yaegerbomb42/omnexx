@@ -157,14 +157,16 @@ export async function buildFullToolList(
 /**
  * The request_tools meta-tool.
  * Input: { groups?: string[], tools?: string[] }
- * Loads the requested groups/tools and returns confirmation.
+ * Activates the requested groups/tools and returns a slim ack. The activated tools do
+ * not rewrite Slot 0: the loop's ToolEpoch announces them (with signatures) in the next
+ * turn's terminal directive, callable by name or via call_capability.
  */
 export function createRequestToolsTool(state: LoadedToolsState): Tool {
   const schema = z.strictObject({
     groups: z
       .array(z.string())
       .optional()
-      .describe('Tool groups to load (e.g., "memory", "web")'),
+      .describe('Tool groups to load (e.g., "memory", "web", "task")'),
     tools: z
       .array(z.string())
       .optional()
@@ -174,7 +176,7 @@ export function createRequestToolsTool(state: LoadedToolsState): Tool {
   return {
     name: 'request_tools',
     description:
-      'Load full definitions for tool groups or specific tools. In lazy mode, only core tools are loaded by default. Call this to access specialized tools like memory, web, etc.',
+      'Activate tool groups or specific tools. In lazy mode, only core tools are active by default. Activated tools are announced with their signatures on the next turn and run by name or via call_capability({tool_name, arguments}).',
     schema,
     readOnly: true,
     run(input) {
@@ -206,6 +208,9 @@ export function createRequestToolsTool(state: LoadedToolsState): Tool {
       if (unknownGroups.length) message += `. Unknown groups: ${unknownGroups.join(', ')}`;
       if (unknownTools.length) message += `. Unknown tools: ${unknownTools.join(', ')}`;
       message += `. Currently loaded groups: ${[...state.loadedGroups].join(', ')}`;
+      if (uniqueLoaded.length)
+        message +=
+          '. They are announced under [kernel:mounted_capabilities] next turn; call them via call_capability({tool_name, arguments}).';
 
       return Promise.resolve(ok(message));
     },

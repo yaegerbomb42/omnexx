@@ -1,6 +1,6 @@
 # Worker backends
 
-Omnexx stays the single agent in charge: it owns the plan, the judge, git, budgets and memory. Worker backends let it hand one tightly scoped task to another coding harness you have installed (Aider, OpenCode, Cline, Claude Code, Codex, Gemini CLI, Qwen Code), using that tool's own quota. A worker's output is **only a candidate diff**, judged by the same gates, ratchet and anti-cheat as a native cycle, then committed (with an `Omnexx-Worker: <id>` trailer) or rolled back.
+Omnexx stays the single agent in charge: it owns the plan, the gates, git, budgets and memory. Worker backends let it hand one tightly scoped task to another coding harness you have installed (Aider, OpenCode, Cline, Claude Code, Codex, Gemini CLI, Qwen Code), using that tool's own quota. A worker's output is **only a candidate diff**, judged by the same gates, ratchet and anti-cheat as a native cycle, then committed (with an `Omnexx-Worker: <id>` trailer) or rolled back.
 
 ## ⚠ Terms of service and account risk
 
@@ -41,7 +41,7 @@ Adapters always construct pure argv arrays (never raw shell strings) and run exc
 6. **Output capture**: redacted stdout/stderr in `logs/worker-<id>-<cycle>.*`.
 7. **Ref-tamper check**: `git for-each-ref` before and after. Any ref change outside the worker's own branch rejects the result and disables that worker for the rest of the run.
 8. **Candidate diff**: everything the worker did (its commits plus uncommitted work, untracked files included) flattened into one patch against `lastGreen`, with credential files dropped, applied to the run's worktree.
-9. **Same judge**: VERIFY (gates, ratchet, anti-cheat, oscillation, task checks) → COMMIT or ROLLBACK (`rejected/<cycle>-<worker>.patch`) → RECORD.
+9. **Same gates**: VERIFY (gates, ratchet, anti-cheat, oscillation, task checks) → COMMIT or ROLLBACK (`rejected/<cycle>-<worker>.patch`) → RECORD.
 10. The worker worktree and branch are removed afterwards.
 
 Because the worker's own auto-approve means Omnexx's command policy doesn't apply inside it, `sandbox = "docker"` is recommended for unattended worker use.

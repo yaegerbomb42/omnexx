@@ -147,6 +147,27 @@ describe('cached review prefix', () => {
     });
   });
 
+  it('keeps the epoch-frozen tool specs (proxy in, mounted extras out), not the answer tool', async () => {
+    // The worker's last request sent the epoch specs: base tools + call_capability.
+    // A tool mounted after the freeze (extra_tool) was announced outside Slot 0, so it
+    // is not in the prefix; swapping in the reviewer's answer tool would miss it all.
+    const epochTools: ToolSpec[] = [
+      { name: 'call_capability', description: 'Run a mounted capability', inputSchema: { type: 'object' } },
+      { name: 'read', description: 'Read a file', inputSchema: { type: 'object' } },
+    ];
+    const epochWorker = { system: workerSystem, tools: epochTools, messages: workerMessages };
+    const { run, provider } = scriptedRun(undefined, [{ findings: [], summary: 'sound' }]);
+    const r = await reviewChange(run, task, 'ship sum', 'diff --git a/sum.ts', epochWorker);
+    expect(r).toEqual({ findings: [], summary: 'sound' });
+    const req = provider.requests[0];
+    expect(req?.tools).toEqual(epochTools);
+    expect(req?.tools.map((t) => t.name)).not.toContain('answer');
+    expect(req?.tools.map((t) => t.name)).not.toContain('extra_tool');
+    expect(req?.toolChoice).toEqual({ type: 'none' });
+    expect(req?.system).toBe(workerSystem);
+    expect(req?.messages.slice(0, -1)).toEqual(workerMessages);
+  });
+
   it('falls back to the standalone system prompt when the conversation exceeds the budget', async () => {
     const { run, provider, events } = scriptedRun(1, [{ findings: [], summary: '' }]);
     await reviewChange(run, task, 'ship sum', 'diff --git a/sum.ts', worker);

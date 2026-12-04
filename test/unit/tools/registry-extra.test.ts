@@ -37,11 +37,11 @@ describe('extra tool sources', () => {
   it('keeps core tools first, then extras sorted by name regardless of source order', async () => {
     const tools = await workerTools(config, undefined, {
       zeta: { load: () => [fake('web_fetch', true)] },
-      alpha: { load: () => Promise.resolve([fake('browser')]) },
+      alpha: { load: () => Promise.resolve([fake('aaa_probe')]) },
     });
     expect(tools.map((t) => t.name)).toEqual([
       ...WORKER_TOOLS.map((t) => t.name),
-      'browser',
+      'aaa_probe',
       'web_fetch',
     ]);
     const ro = await readOnlyTools(config, undefined, {

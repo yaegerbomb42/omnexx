@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { estimateTokens } from '../core/tokens.js';
+import type { Message } from '../providers/types.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { extractSymbols, renderOutline } from './outline.js';
@@ -42,11 +43,74 @@ const schema = z.strictObject({
   refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
 });
 
-interface ReadTarget {
+export interface ReadTarget {
   path: string;
   start?: number | undefined;
   end?: number | undefined;
   note?: string | undefined;
+}
+
+/**
+ * Every file (or range) one `read` call asks for: the `files` batch form, else the single
+ * `path` form. Empty for anything else. The pruning rules and the reads-cache rebuild share
+ * this so a batched read's targets are never half-seen.
+ */
+export function readTargets(input: unknown): ReadTarget[] {
+  if (typeof input !== 'object' || input === null) return [];
+  const o = input as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+  if (Array.isArray(o.files)) {
+    return o.files.flatMap((f: unknown) => {
+      if (typeof f !== 'object' || f === null) return [];
+      const { path, start, end } = f as Record<string, unknown>;
+      return typeof path === 'string'
+        ? [{ path, start: num(start), end: num(end) }]
+        : [];
+    });
+  }
+  return typeof o.path === 'string'
+    ? [{ path: o.path, start: num(o.start), end: num(o.end) }]
+    : [];
+}
+
+/** A read result's numbered rows (`    2  two`): the lines actually shown, per section. */
+const ROW = /^ {0,4}(\d+) /gm;
+const HEADING = /^== (.+?)(?: \(lines \d+-(?:\d+|end)\))? ==$/gm;
+
+function rowRange(text: string): [number, number] | undefined {
+  let lo = Infinity;
+  let hi = 0;
+  for (const m of text.matchAll(ROW)) {
+    const n = Number(m[1]);
+    if (n < lo) lo = n;
+    if (n > hi) hi = n;
+  }
+  return hi ? [lo, hi] : undefined;
+}
+
+/**
+ * The targets a read result still shows bytes for, with the line range on display. A stubbed,
+ * dedup-note, outline-fallback, or not-read section carries no numbered rows, so it drops out —
+ * that is what makes this safe for deciding what the model can still see.
+ */
+export function shownReadTargets(
+  content: string,
+  targets: readonly ReadTarget[],
+): { path: string; start: number; end: number }[] {
+  if (targets.length <= 1) {
+    const t = targets[0];
+    const r = t ? rowRange(content) : undefined;
+    return t && r ? [{ path: t.path, start: r[0], end: r[1] }] : [];
+  }
+  const out: { path: string; start: number; end: number }[] = [];
+  const heads = [...content.matchAll(HEADING)];
+  heads.forEach((h, i) => {
+    const from = h.index + h[0].length;
+    const to = heads[i + 1]?.index ?? content.length;
+    const r = rowRange(content.slice(from, to));
+    if (r && h[1]) out.push({ path: h[1], start: r[0], end: r[1] });
+  });
+  return out;
 }
 
 function clipLine(l: string): string {
@@ -281,6 +345,63 @@ const covers = (ranges: readonly [number, number][], start: number, end: number)
   for (let n = start; n <= end; n++) if (!ranges.some(([a, b]) => n >= a && n <= b)) return false;
   return true;
 };
+
+/** Overlapping or adjacent ranges merged, so a rebuilt entry stays small. */
+function mergeRanges(ranges: readonly [number, number][]): [number, number][] {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: [number, number][] = [];
+  for (const [a, b] of sorted) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * After compaction rewrites the history, rebuild the reads cache from what the kept messages
+ * still show instead of clearing it: a file whose read result survived in the tail still
+ * dedups (its bytes are in context), and a file whose result was folded or stubbed drops out
+ * (its bytes are gone, so the next read must return them). Ranges come from the surviving
+ * results' numbered rows; the hash, note and text of a surviving entry stay — they describe
+ * the file's bytes, and dedup only fires when they still match the disk. A surviving read
+ * with no cache entry is skipped: its hash can't be reconstructed from shown rows.
+ */
+export function rebuildReadsCache(reads: Map<string, string>, messages: readonly Message[]): void {
+  const calls = new Map<string, { input: unknown; anchors: boolean }>();
+  for (const m of messages)
+    for (const b of m.content)
+      if (b.type === 'tool_use' && b.name === 'read') {
+        const input =
+          typeof b.input === 'object' && b.input !== null
+            ? (b.input as Record<string, unknown>)
+            : {};
+        calls.set(b.id, { input, anchors: input.anchors === true });
+      }
+  const surviving = new Map<string, [number, number][]>();
+  for (const m of messages)
+    for (const b of m.content) {
+      if (b.type !== 'tool_result' || b.isError) continue;
+      const call = calls.get(b.toolUseId);
+      if (!call) continue;
+      for (const t of shownReadTargets(b.content, readTargets(call.input))) {
+        const key = `cov:${t.path}${call.anchors ? ':a' : ''}`;
+        const ranges = surviving.get(key) ?? [];
+        ranges.push([t.start, t.end]);
+        surviving.set(key, ranges);
+      }
+    }
+  for (const key of [...reads.keys()]) {
+    if (!key.startsWith('cov:')) continue;
+    const ranges = surviving.get(key);
+    const seen = ranges?.length ? parseCoverage(reads.get(key)) : undefined;
+    if (!ranges?.length || !seen?.hash) {
+      reads.delete(key);
+      continue;
+    }
+    reads.set(key, JSON.stringify({ ...seen, ranges: mergeRanges(ranges) }));
+  }
+}
 
 const clip = (s: string, n: number): string => {
   const one = s.replace(/\s+/g, ' ').trim();

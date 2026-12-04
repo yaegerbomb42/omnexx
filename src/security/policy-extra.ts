@@ -8,26 +8,9 @@ export interface ExtraPolicyVerdict {
 
 /**
  * Checks policy rules for tools:
- * 1. Browser eval / javascript execution is off by default.
- * 2. MCP tools tagged destructive require policy approval (or are denied).
- * 3. Workers must execute strictly inside an isolated worktree.
+ * 1. MCP tools tagged destructive require policy approval (or are denied).
+ * 2. Workers must execute strictly inside an isolated worktree.
  */
-export function checkBrowserToolPolicy(
-  action: string,
-  options: { readonly allowEval?: boolean } = {},
-): ExtraPolicyVerdict {
-  if (action === 'evaluate' || action === 'eval' || action === 'execute_script') {
-    if (!options.allowEval) {
-      return {
-        allowed: false,
-        rule: 'browser-eval-disabled',
-        reason: 'browser JavaScript evaluation is disabled by default for safety',
-      };
-    }
-  }
-  return { allowed: true };
-}
-
 export function checkMcpToolPolicy(
   toolName: string,
   toolMeta: {

@@ -264,11 +264,10 @@ loop_related_tests` (on by default).
 ### 12. Conditional native tools
 
 - **Why:** lazy MCP mounting landed (#187); native tools are still all-on. `task`, `recall`,
-  `context`, `read_log` and the browser tools cost schema tokens on every call and invite
-  needless turns.
+  `context` and `read_log` cost schema tokens on every call and invite needless turns.
 - **Change:** expose `task` only when `[context] subagents = true`; `read_log` only after a cut
-  output exists; `recall` only when the lessons file is non-empty; browser tools only when a
-  browser gate or a web task is detected. The system prompt lists only exposed tools.
+  output exists; `recall` only when the lessons file is non-empty. The system prompt lists only
+  exposed tools.
 - **Files:** `src/tools/registry.ts`, `src/agent/context.ts`.
 - **Verify:** schema tokens on a fresh repo −35 %; existing tool tests pass with explicit opt-in.
 - **Status (2026-10-17):** shipped in #213 (`recall` only with history) and #215 (`skill` only with skills, `integrations_*` only under `auto_approve`).

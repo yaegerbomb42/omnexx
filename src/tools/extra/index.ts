@@ -1,6 +1,6 @@
 /**
  * Extra tool sources, one export line per workstream:
- *   export { source as browser } from './browser.js';
+ *   export { source as web_fetch } from './web_fetch.js';
  * Each export must be a ToolSource (see ./types.ts). Keep lines sorted by export name.
  */
 export { source as agent } from './agent.js';

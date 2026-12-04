@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { CHARS_PER_TOKEN } from '../../../src/core/tokens.js';
 import {
+  capToolOutput,
   computeTurnBudgetPlan,
   parseTokensPerTurn,
   TurnBudgetAllocator,
@@ -86,6 +88,24 @@ describe('TurnBudgetAllocator', () => {
     expect(roomy.heavy).toBe(false);
     expect(roomy.sections.codemap).toBe('pinned');
     expect(roomy.sections.lessons).toBe('pinned');
+  });
+});
+
+describe('capToolOutput', () => {
+  it('passes results at or under the ceiling through untouched', () => {
+    const small = 'x'.repeat(1_200 * CHARS_PER_TOKEN);
+    expect(capToolOutput(small, 1_200)).toEqual({ content: small, omitted: 0 });
+  });
+
+  it('cuts the middle with a note, keeping head and tail within the ceiling', () => {
+    const big = `HEAD${'a'.repeat(10_000)}MIDDLE${'b'.repeat(10_000)}TAIL`;
+    const { content, omitted } = capToolOutput(big, 1_200);
+    expect(content.length).toBeLessThanOrEqual(1_200 * CHARS_PER_TOKEN);
+    expect(content.startsWith('HEAD')).toBe(true);
+    expect(content.endsWith('TAIL')).toBe(true);
+    expect(content).toContain('1200-token per-tool ceiling');
+    expect(content).not.toContain('MIDDLE');
+    expect(omitted).toBeGreaterThan(0);
   });
 });
 

@@ -65,22 +65,20 @@ The container runs as your uid/gid with `--cap-drop ALL`, `no-new-privileges`, a
 | Key               | Default                      | Meaning                                                                                                                                                                                                                                                          |
 | ----------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`            | required                     | Letters, digits, `_ . -`                                                                                                                                                                                                                                         |
-| `run`             | required                     | Shell command, run in the worktree with a scrubbed env                                                                                                                                                                                                           |
+| `run`             | required for `command` gates | Shell command, run in the worktree with a scrubbed env; unused (may be empty) for `exists` gates                                                                                                                                                                                                           |
 | `timeout`         | `"10m"`                      | Capped by `budget.max_cmd_timeout`                                                                                                                                                                                                                               |
 | `level`           | `"ratchet"`                  | `"must-pass"`: exit 0. `"ratchet"`: no new failure ids and no more failures than the baseline                                                                                                                                                                    |
 | `parser`          | `"generic"`                  | `vitest` (`--reporter=json --outputFile=/dev/stdout`), `jest` (`--json`), `node-test` (`--test-reporter=tap`), `tsc`, `eslint` (`-f json` or default output), `pytest` (`-rf`), `gotest` (`-json`), `cargo` (default `cargo test` output), `generic` (exit code) |
 | `flaky_reruns`    | `1`                          | `0`–`3`. When the gate shows new failures the parser can name, run the whole gate again; ids that then pass are flaky (event `verify.flaky`, a `flaky` lesson, a line in the report) and don't fail the cycle. Timeouts and `generic` gates are never re-run     |
-| `kind`            | `"openai"`                   | `openai` (Chat Completions), `responses`, `gemini` or `anthropic` (Anthropic-compatible Messages API)                                                                                                                                                            |
-| `url`             | `"http://localhost:${PORT}"` | Browser gates: the page to check                                                                                                                                                                                                                                 |
-| `script`          | –                            | Browser gates: a YAML/TOML steps file. Without one: open, wait, the page must render content and log no console errors or uncaught exceptions                                                                                                                    |
-| `requires_script` | –                            | Pass without running while `package.json` has no script of this name. The empty-folder starter uses `"start"` so non-web projects never pay                                                                                                                      |
+| `kind`            | `"command"`                  | `"command"`: run `run` and parse its output. `"exists"`: run nothing; pass when `path` exists in the workspace (an artifact check for work with no test suite) |
+| `path`            | –                            | For `kind = "exists"`: the workspace-relative file or directory that must exist |
 
 ## `[budget]` (24 h defaults, plan §14.5)
 
 | Key                    | Default  | Meaning                                                                                                                                                                                                                                     |
 | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `max_usd`              | `50`     | Run total. The pre-flight check before every call keeps spend under it. Hitting it → `expired` (exit 3), resumable after raising it.                                                                                                        |
-| `max_usd_per_day`      | `50`     | Rolling 24 h cap. Each call is pre-flighted against it; at 90%, or when a call is refused, the run pauses (status `paused`, ntfy `budget`) until half the cap is free, then resumes on its own. The wait does not count toward `max_hours`. |
+| `max_usd_per_day`      | `50`     | Rolling 24 h cap. Each call is pre-flighted against it; at 90%, or when a call is refused, the run pauses (status `paused`) until half the cap is free, then resumes on its own. The wait does not count toward `max_hours`. |
 | `max_hours`            | `24`     | Active wall-clock across restarts. Flag: `--hours` (bare hours or a duration, e.g. `30m`). Hitting it → `expired` (exit 3).                                                                                                                 |
 | `max_cycles`           | `300`    |                                                                                                                                                                                                                                             |
 | `max_turns`            | unset    | Run-level turn cap (worker + planner turns). Flag: `--max-turns`. Hitting it → `expired` (exit 3), resumable after raising it.                                                                                                              |
@@ -89,7 +87,7 @@ The container runs as your uid/gid with `--cap-drop ALL`, `no-new-privileges`, a
 | `task_max_tokens`      | unset    | Per-task input + output. The pre-flight check parks the task (checkpoint to `checkpoints/task-*.json`, `expired`) before it can cross 100%; warns once at `warn_at`.                                                                        |
 | `task_max_usd`         | unset    | Per-task dollars, same parking path. Kept separate from `max_usd` so one runaway task cannot drain a healthy run's budget.                                                                                                                  |
 | `max_cmd_timeout`      | `"30m"`  | Upper bound for every gate, check and `bash` call.                                                                                                                                                                                          |
-| `warn_at`              | `0.8`    | ntfy `budget` warning at this fraction of the tightest of USD / hours / cycles / turns.                                                                                                                                                     |
+| `warn_at`              | `0.8`    | Warn at this fraction of the tightest of USD / hours / cycles / turns.                                                                                                                                                     |
 | `wrapup_reserve`       | `0.08`   | In the last 8%: no new task, verify `lastGreen`, report, stop. `0` disables.                                                                                                                                                                |
 
 ## `[models]` and `[pricing.<alias>]`
@@ -98,7 +96,7 @@ The container runs as your uid/gid with `--cap-drop ALL`, `no-new-privileges`, a
 | --------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `planner` | `"anthropic:opus"` → `claude-opus-5-5`                                                                                      |
 | `worker`  | `"anthropic:sonnet"` → `claude-sonnet-5-5`                                                                                  |
-| `cheap`   | `"anthropic:haiku"` → `claude-haiku-4-5-20251001` (codemap purposes, notes consolidation, `llm` judge)                      |
+| `cheap`   | `"anthropic:haiku"` → `claude-haiku-4-5-20251001` (codemap purposes, notes consolidation, compaction summaries)                      |
 | `chat`    | unset → the `worker` chain. The model chat mode talks to, e.g. `"pool:kimi-k2.7-code"`; `/model` overrides it for a session |
 
 Prices live in `src/providers/pricing.ts` (USD per MTok, checked 2026-10-03). Override or add one:
@@ -177,44 +175,8 @@ No endpoints are built in: any OpenAI-compatible server (OpenAI, OpenRouter, Gro
 | --------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `push`    | `"none"`       | `"branch"` pushes `omnexx/<runId>` (never force) after each checkpoint                                                                                                                 |
 | `remote`  | `"origin"`     |                                                                                                                                                                                        |
-| `open_pr` | `false`        | At the end of a run with commits: push the branch and open a PR with `gh` (title from the goal, the report as body); the link goes into the finish notification. Needs `gh auth login` |
+| `open_pr` | `false`        | At the end of a run with commits: push the branch and open a PR with `gh` (title from the goal, the report as body); the link goes into the report. Needs `gh auth login` |
 | `pr_base` | current branch | The PR's base branch                                                                                                                                                                   |
-
-## `[notify.webhook]` (optional)
-
-| Key          | Default                                        | Meaning                                                                 |
-| ------------ | ---------------------------------------------- | ----------------------------------------------------------------------- |
-| `url_env`    | required                                       | Env var holding a Slack or Discord incoming-webhook URL (it's a secret) |
-| `events`     | `finished, needs-human, budget, crash, outage` | Which events post                                                       |
-| `timeout_ms` | `5000`                                         |                                                                         |
-
-## `[notify.ntfy]` (optional)
-
-| Key          | Default                                                 | Meaning                                                                          |
-| ------------ | ------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `server`     | `"https://ntfy.sh"`                                     |                                                                                  |
-| `topic`      | required                                                | Public topics on ntfy.sh are guessable; use a random suffix or a protected topic |
-| `token_env`  | unset                                                   | Name of an env var holding a bearer token                                        |
-| `events`     | `started, finished, needs-human, budget, crash, outage` | Also `stopped`                                                                   |
-| `timeout_ms` | `5000`                                                  |                                                                                  |
-
-Pushes carry only the run id, repo name, status, a task title, counts and dollar amounts, redacted.
-
-## `[judge]` and `[judge.nimble]` (see [judge.md](judge.md))
-
-| Key                       | Default                                                       |
-| ------------------------- | ------------------------------------------------------------- |
-| `kind`                    | `"none"` (`none`, `nimble`, `llm`)                            |
-| `fallback`                | `"none"` (`none`, `llm`)                                      |
-| `mode`                    | `"advise"` (`advise`, `steer`)                                |
-| `steer_min_probability`   | `0.6`                                                         |
-| `uses`                    | `["next_move", "drift", "failure_similarity", "tool_safety"]` |
-| `nimble.url`              | `"http://localhost:11434"`                                    |
-| `nimble.model`            | `"nimble"`                                                    |
-| `nimble.timeout_ms`       | `3000`                                                        |
-| `nimble.keep_alive`       | `"30m"`                                                       |
-| `nimble.breaker_failures` | `3`                                                           |
-| `nimble.breaker_reprobe`  | `"10m"`                                                       |
 
 ## `[stuck]`
 
@@ -237,8 +199,7 @@ Separately, the run-level idle detector counts verify outcomes: a cycle rejected
 
 ## `[agent]`: the five settings the agent manages itself by
 
-Set them with `/settings` in the terminal (Tab moves, ←→ change, Enter saves) or the **Agent** card
-in the VS Code panel; both save to `agent-settings.json` in your config folder. A project can pin
+Set them with `/settings` in the terminal (Tab moves, ←→ change, Enter saves); they save to `agent-settings.json` in your config folder. A project can pin
 them here. Unset levels change nothing; set ones derive the keys below, above your `config.toml`
 and below a project's `omnexx.toml` and CLI flags (so `--for 8h` still wins).
 
@@ -250,7 +211,7 @@ and below a project's `omnexx.toml` and CLI flags (so `--for 8h` still wins).
 | `time`                | unset   | `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h` or `unlimited`: `budget.max_hours`, and the agent sizes its plan to it                                                                                                                                                                                                                                                                                                           |
 | `max_tokens_per_turn` | unset   | Output cap per call: `providers.anthropic.max_tokens`                                                                                                                                                                                                                                                                                                                                                                       |
 | `tokens_per_turn`     | unset   | Per-turn **input** context budget, 1k–256k tokens (`--tokens-per-turn 16k`). Distinct from the output cap. When set, a cache-preserving allocator sizes the frozen prefix (heavy sections go on-demand at tight budgets), the number of mounted kernel capabilities, per-tool output caps, and when history compacts to match the target. Unset preserves existing behavior.                                                |
-| `ask_on_start`        | `true`  | Offer these at every launch (terminal and VS Code panel); "keep, don't ask again" turns it off                                                                                                                                                                                                                                                                                                                              |
+| `ask_on_start`        | `true`  | Offer these at every launch; "keep, don't ask again" turns it off                                                                                                                                                                                                                                                                                                                              |
 
 ## `[plan]`: how much planning a run gets
 
@@ -268,7 +229,7 @@ and below a project's `omnexx.toml` and CLI flags (so `--for 8h` still wins).
 | `loop_flaky_reruns`   | `2`      | Re-runs of a loop check's new test failures; a test that then passes is flaky and quarantined for the run                                                                                                                                                                                                                |
 | `loop_related_tests`  | `true`   | Loop checks run the tests related to the changed files first (`vitest related`, `jest --findRelatedTests`, the changed pytest files, the changed go packages; `npm test` is read through to its script). A red there ends the round; otherwise the full gates run, so a round is only green on the whole suite           |
 | `loop_think_turns`    | `8`      | Turns a think step may explore before it must write its analysis                                                                                                                                                                                                                                                         |
-| `speculative_checks`  | `true`   | In a loop session, start the gates (except browser gates) in the background 1.5 s after the last edit, cancelling and restarting on further edits, one run at a time. A check reuses that result only when the working tree hashes exactly the same; otherwise it runs the gates as usual. Flaky re-runs always run live |
+| `speculative_checks`  | `true`   | In a loop session, start the gates in the background 1.5 s after the last edit, cancelling and restarting on further edits, one run at a time. A check reuses that result only when the working tree hashes exactly the same; otherwise it runs the gates as usual. Flaky re-runs always run live |
 | `milestones`          | unset    | At most this many milestones in the first plan (the planner is told, and a bigger plan is rejected). Setting it makes `auto` plan first                                                                                                                                                                                  |
 
 The fast path is one worker cycle with the whole goal as its task, done when every gate passes, reviewed and audited like any other cycle; it must change code to count. On the jimmy10 bench, planning first cost 3-5x a single pass on small goals. Flags: `omnexx run --plan fast|auto|full --plan-helpers N --plan-milestones N`. Autonomous runs (`--for`) always plan.
@@ -279,17 +240,17 @@ The fast path is one worker cycle with the whole goal as its task, done when eve
 
 ## `[execution]`: plan/loop presets
 
-One knob for how hard the agent tries per task. It is experimental: the posture pill in the VS Code panel only shows when experimental mode is on (`--experimental`, `OMNEXX_EXPERIMENTAL=1`, or `experimental = true` in the user config). It picks a preset that fills in `[plan]` keys you do not set yourself; anything you set explicitly anywhere still wins. Set it in `omnexx.toml` (`[execution] mode = "efficient"`) or with the `OMNEXX_EXECUTION_MODE` env var (flags > env > project file).
+One knob for how hard the agent tries per task. It is experimental: it only takes effect when experimental mode is on (`--experimental`, `OMNEXX_EXPERIMENTAL=1`, or `experimental = true` in the user config). It picks a preset that fills in `[plan]` keys you do not set yourself; anything you set explicitly anywhere still wins. Set it in `omnexx.toml` (`[execution] mode = "efficient"`) or with the `OMNEXX_EXECUTION_MODE` env var (flags > env > project file).
 
 | Key    | Default    | Meaning                                                                                                                                                                                                                                                                                                                         |
 | ------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mode` | `"normal"` | `"normal"`: today's defaults, byte-identical. `"efficient"`: cheaper and faster — always tries the fast path first (`mode = "fast"`), one fast attempt, 4 think turns, 4 rounds, 1 re-think, 1 rewind, 1 flaky rerun. `"extreme"`: deeper — 3 fast attempts, 16 think turns, 10 rounds, 4 re-thinks, 3 rewinds, 3 flaky reruns. |
 
-The preset never overwrites a `[plan]` key you set yourself (for example `loop_rounds`). Switching the mode mid-run applies at the next cycle boundary without a restart: the supervisor re-reads `omnexx.toml` and the environment each cycle, records the mode in the run state, and emits an `execution.mode_change` event with the old and new modes (no event when nothing changed). The re-read config applies as if the run had just restarted — plan/loop presets, budget, gates and review hot-apply; model chains and the judge are fixed for the run. A project file that fails to parse mid-run is ignored: the run keeps the previous config and emits `config.reload_failed`.
+The preset never overwrites a `[plan]` key you set yourself (for example `loop_rounds`). Switching the mode mid-run applies at the next cycle boundary without a restart: the supervisor re-reads `omnexx.toml` and the environment each cycle, records the mode in the run state, and emits an `execution.mode_change` event with the old and new modes (no event when nothing changed). The re-read config applies as if the run had just restarted — plan/loop presets, budget, gates and review hot-apply; model chains are fixed for the run. A project file that fails to parse mid-run is ignored: the run keeps the previous config and emits `config.reload_failed`.
 
 ### `[execution] domain`: the work domain
 
-A second, independent knob: what kind of work the run does. It is experimental: set it with `omnexx run --mode <swe|general>` (needs `--experimental`), `omnexx init --mode general`, the `OMNEXX_EXECUTION_DOMAIN` env var, `[execution] domain` in `omnexx.toml`, or the Work Mode selector in the VS Code panel under Settings → Advanced (same precedence as everything else: flags > env > project file > user file). Switching it mid-run applies at the next cycle boundary like the posture, records `workDomain` in the run state, and emits an `execution.domain_change` event.
+A second, independent knob: what kind of work the run does. It is experimental: set it with `omnexx run --mode <swe|general>` (needs `--experimental`), `omnexx init --mode general`, the `OMNEXX_EXECUTION_DOMAIN` env var, or `[execution] domain` in `omnexx.toml` (same precedence as everything else: flags > env > project file > user file). Switching it mid-run applies at the next cycle boundary like the posture, records `workDomain` in the run state, and emits an `execution.domain_change` event.
 
 | Key      | Default | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -315,7 +276,7 @@ In the general domain, gates keep their usual meaning with one addition: `kind =
 | `budget_tokens`         | unset (no cap); set by `context_level`: history is never sent above it                                                          |
 | `subagents`             | `false`: run agents get no `task` tool (one agent reads for itself)                                                             |
 
-In-cycle context control runs before each turn and works on every provider (details and measured costs: [architecture.md](architecture.md#working-state-context-within-a-cycle-and-a-chat)). Superseded material (re-reads, reads made stale by an edit, failed edits and commands later fixed, searches whose files were read, old narration) is pruned as soon as at least 4k tokens would go, and always past `clear_tool_results_at`, where old large tool results also become a one-line note telling the model how to get them back. With the default `memory = "rolling"`, every `memory_condense_every` turns (7) the working memory is rewritten into a compact **memory note** — current goal, active work (newest first, in detail), decisions and why, facts (file paths with content hashes), open threads (older work, one line each, fading with age), failed attempts — and only the last `memory_keep_turns` turns (2) stay raw, so the prompt stays roughly flat over a long run. The folded turns are appended to the raw transcript in `logs/transcript.md` first, and `recall("<query>")` pulls any trimmed detail back. The note is also written to `memory.md` in the run directory, and the VS Code panel shows it under "What I remember". Events: `context.condensed`. With `memory = "full"` there is no rolling note: past `compact_at`, the cheap chain folds the older turns into the **working state** (done, decisions, what didn't work, open todos, key files, in progress, last error, next step), merged with the previous one; the think phase's analysis and the doom-loop tombstones are kept word for word, and the last `compact_keep_turns` turns verbatim. At least two older turns are needed, so it never re-folds on consecutive turns. With `budget_tokens` set, the kept tail is settled to 40% of it after a fold, and if the context is still over the budget the largest blocks become digests (head and tail lines, plus the `read_log` id). A failed or budget-refused fold leaves the context as is (then the digests keep it in budget), and `max_tokens_per_cycle` still ends a cycle that outgrows both. Events: `context.pruned`, `context.cleared`, `context.compacted`, `context.compact_failed`, `context.digested`. Keep `compact_at` under the smallest context window in your worker chain. When the provider's prompt cache keeps missing (a `cache.miss` event: a turn read under 80% of the previous prompt from cache), both `clear_tool_results_at` and `compact_at` scale down with the observed miss rate, to no less than half, because every miss re-sends the whole prompt. A command run again supersedes its older output. `lazy_tools` keeps five rarely called tool schemas out of the cached prefix (about 15% of the tool definitions); it is a legacy option that only applies with `[tools] discovery = "full"`; the default lazy discovery replaces it.
+In-cycle context control runs before each turn and works on every provider (details and measured costs: [architecture.md](architecture.md#working-state-context-within-a-cycle-and-a-chat)). Superseded material (re-reads, reads made stale by an edit, failed edits and commands later fixed, searches whose files were read, old narration) is pruned as soon as at least 4k tokens would go, and always past `clear_tool_results_at`, where old large tool results also become a one-line note telling the model how to get them back. With the default `memory = "rolling"`, every `memory_condense_every` turns (7) the working memory is rewritten into a compact **memory note** — current goal, active work (newest first, in detail), decisions and why, facts (file paths with content hashes), open threads (older work, one line each, fading with age), failed attempts — and only the last `memory_keep_turns` turns (2) stay raw, so the prompt stays roughly flat over a long run. The folded turns are appended to the raw transcript in `logs/transcript.md` first, and `recall("<query>")` pulls any trimmed detail back. The note is also written to `memory.md` in the run directory. Events: `context.condensed`. With `memory = "full"` there is no rolling note: past `compact_at`, the cheap chain folds the older turns into the **working state** (done, decisions, what didn't work, open todos, key files, in progress, last error, next step), merged with the previous one; the think phase's analysis and the doom-loop tombstones are kept word for word, and the last `compact_keep_turns` turns verbatim. At least two older turns are needed, so it never re-folds on consecutive turns. With `budget_tokens` set, the kept tail is settled to 40% of it after a fold, and if the context is still over the budget the largest blocks become digests (head and tail lines, plus the `read_log` id). A failed or budget-refused fold leaves the context as is (then the digests keep it in budget), and `max_tokens_per_cycle` still ends a cycle that outgrows both. Events: `context.pruned`, `context.cleared`, `context.compacted`, `context.compact_failed`, `context.digested`. Keep `compact_at` under the smallest context window in your worker chain. When the provider's prompt cache keeps missing (a `cache.miss` event: a turn read under 80% of the previous prompt from cache), both `clear_tool_results_at` and `compact_at` scale down with the observed miss rate, to no less than half, because every miss re-sends the whole prompt. A command run again supersedes its older output. `lazy_tools` keeps five rarely called tool schemas out of the cached prefix (about 15% of the tool definitions); it is a legacy option that only applies with `[tools] discovery = "full"`; the default lazy discovery replaces it.
 
 ## `[policy]`
 
@@ -350,7 +311,7 @@ In-cycle context control runs before each turn and works on every provider (deta
 
 ## Environment variables
 
-`OMNEXX_HOME` (state, default `~/.omnexx`), `OMNEXX_CONFIG_HOME` (default `~/.config/omnexx`), `OMNEXX_ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY`, and overrides: `OMNEXX_SANDBOX`, `OMNEXX_BUDGET_MAX_USD`, `OMNEXX_BUDGET_MAX_USD_PER_DAY`, `OMNEXX_BUDGET_MAX_HOURS`, `OMNEXX_BUDGET_MAX_CYCLES`, `OMNEXX_BUDGET_MAX_TURNS_PER_CYCLE`, `OMNEXX_MODELS_PLANNER`, `OMNEXX_MODELS_WORKER`, `OMNEXX_MODELS_CHEAP`, `OMNEXX_GIT_PUSH`, `OMNEXX_EXECUTION_MODE`, `OMNEXX_EXECUTION_DOMAIN`, `OMNEXX_EXPERIMENTAL`, `OMNEXX_JUDGE_KIND`, `OMNEXX_JUDGE_MODE`, `OMNEXX_JUDGE_NIMBLE_URL`, `OMNEXX_NTFY_SERVER`, `OMNEXX_NTFY_TOPIC`, `OMNEXX_SYSTEM_ONE`, `OMNEXX_SYSTEM_ONE_BACKEND`, `OMNEXX_SYSTEM_ONE_MODEL`, `OMNEXX_SYSTEM_ONE_BASE_URL` (System-1 keys: `TYPESAFE_API_KEY` / `JEV_API_KEY`).
+`OMNEXX_HOME` (state, default `~/.omnexx`), `OMNEXX_CONFIG_HOME` (default `~/.config/omnexx`), `OMNEXX_ANTHROPIC_API_KEY` / `ANTHROPIC_API_KEY`, and overrides: `OMNEXX_SANDBOX`, `OMNEXX_BUDGET_MAX_USD`, `OMNEXX_BUDGET_MAX_USD_PER_DAY`, `OMNEXX_BUDGET_MAX_HOURS`, `OMNEXX_BUDGET_MAX_CYCLES`, `OMNEXX_BUDGET_MAX_TURNS_PER_CYCLE`, `OMNEXX_MODELS_PLANNER`, `OMNEXX_MODELS_WORKER`, `OMNEXX_MODELS_CHEAP`, `OMNEXX_GIT_PUSH`, `OMNEXX_EXECUTION_MODE`, `OMNEXX_EXECUTION_DOMAIN`, `OMNEXX_EXPERIMENTAL`, `OMNEXX_TRAJECTORY_ENABLED`, `OMNEXX_TRAJECTORY_MODE`, `OMNEXX_TRAJECTORY_PRIORITY`, `OMNEXX_TRAJECTORY_CONTEXT`, `OMNEXX_TRAJECTORY_VERIFY`, `OMNEXX_TRAJECTORY_AUTONOMY`, `OMNEXX_TRAJECTORY_MICRO_MODELS` (comma-separated), `OMNEXX_TRAJECTORY_MICRO_MAX_TURNS`, `OMNEXX_TRAJECTORY_MICRO_CONTEXT_BUDGET`.
 
 ## `[search]`
 
@@ -417,28 +378,27 @@ Earned done. On by default; each part costs model calls, so tune it to your budg
 | `spec_tests_max_cycles` | `3`         | Cycles one fix round may take before it is cut off                                                                                                                                                                                                                                                                                                                                                                                   |
 | `max_diff_chars`        | `40000`     | Larger diffs are cut (head and tail kept) before review                                                                                                                                                                                                                                                                                                                                                                              |
 
-## `[system_one]`: System-1 decision gates (TypeSafe Jev)
+## `[trajectory]`: Two-Mode Trajectory Router
 
-Fast System-1 decision models (`noul`, `choice`, `score` on `POST /v1/systemone`) run as
-interceptor gates around the agent loop, so the frontier model is not spent on micro-decisions.
-On by default and works with no setup: with no key and no local Ollama, calibrated local feature
-models answer in well under a millisecond.
+Each turn routes between the big-context planner and a stateless micro executor. A micro
+segment runs one scoped packet (up to 4 target files from the previous cycle's changes and
+the task's evidence, plus a verify command) inside a small token budget on a fast model,
+then leaves a one-line outcome note for the planner. Two consecutive micro failures
+escalate the task to the planner; a passed verify resets the counter. Routing applies to
+run cycles, think-loop work segments (think segments stay on the planner), and chat work
+messages (targets: paths the message names, then recently edited files; the outcome shows
+in the transcript). Off by default until the bench/eval A/B gate passes (tokens/task down,
+pass rate held, re-read rate not worse).
+`OMNEXX_TRAJECTORY_*` env vars override every key (`MICRO_MODELS` is comma-separated).
 
-| Key                                                                               | Default                                | Meaning                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`                                                                         | `true`                                 | Turn every gate off with `false`, `--no-system-one`, or `OMNEXX_SYSTEM_ONE=0`.                                                                                                             |
-| `backend`                                                                         | `"auto"`                               | `auto`: Jev when a key or custom `base_url` is set, else local Ollama, else calibrated-local. `typesafe`, `ollama`, `local` force one tier (each falls back to calibrated-local on error). |
-| `base_url`                                                                        | `https://api.typesafe.ai/v1/systemone` | Any System-1 endpoint (a local Kev / Clef / OpenRouter server needs no key).                                                                                                               |
-| `model`                                                                           | `"jev-latest"`                         | `OMNEXX_SYSTEM_ONE_MODEL` or `TYPESAFE_DEFAULT_MODEL` override it.                                                                                                                         |
-| `api_key_env`                                                                     | `"TYPESAFE_API_KEY"`                   | Env var with the key (`JEV_API_KEY` is also read).                                                                                                                                         |
-| `ollama_url` / `ollama_model`                                                     | `[kernel] ollama_url` / `"qwen2.5:3b"` | Local tier; `kev:4b` is used when installed. Offline Ollama is skipped for 60 s.                                                                                                           |
-| `timeout_ms`                                                                      | `600`                                  | Per-request budget for the HTTP tier before falling back.                                                                                                                                  |
-| `destructive_threshold`                                                           | `0.85`                                 | Gate 1: a `bash` command above this needs approval in chat and is blocked in unattended runs.                                                                                              |
-| `early_stop_threshold`                                                            | `0.90`                                 | Gate 2: ends the loop when the request is verified done and the agent is only re-inspecting.                                                                                               |
-| `speculative_threshold`                                                           | `0.80`                                 | Gate 4: intent confidence needed to pre-fetch a search / git state before the first turn.                                                                                                  |
-| `patch_placeholder_threshold`                                                     | `0.85`                                 | Gate 5: rejects edits that replace real code with `// ... existing code ...` placeholders.                                                                                                 |
-| `guardrail`, `early_stop`, `output_triage`, `speculative_routing`, `patch_sanity` | `true`                                 | Per-gate switches. Gate 3 (`output_triage`) collapses warnings and prunes noise in long `bash` output, keeping error traces verbatim.                                                      |
-
-`omnexx system1` (alias `omnexx jev`) shows the active backend and the latest run's per-gate
-telemetry; `omnexx system1 eval "<command or prompt>"` (or `--check`) runs a live self-check.
-In VS Code, `omnexx.systemOne.enabled`, `.backend`, `.model` and `.baseUrl` map to this section.
+| Key                    | Default       | Meaning                                                                 |
+| ---------------------- | ------------- | ----------------------------------------------------------------------- |
+| `enabled`              | `false`       | Route turns between planner and micro executor                          |
+| `mode`                 | `"auto"`      | `auto` routes per turn; `planner` / `micro` pin every turn              |
+| `priority`             | `"speed"`     | `speed`, `quality`, or `cost` routing bias                              |
+| `context`              | `"pinned"`    | `pinned`: micro sees the state header + packet only; `full` adds the planner history tail |
+| `verify`               | `"every-turn"` | Run the packet's verify command after each edit turn, `end-only`, or `off` |
+| `autonomy`             | `"full"`      | `checkpoint`: the planner reviews after every micro segment              |
+| `micro_models`         | `[]`          | Micro failover chain (`provider:model` refs); empty uses `[models] cheap` |
+| `micro_max_turns`      | `6`           | Model turns one micro segment may use before escalating                 |
+| `micro_context_budget` | `8000`        | Token budget for one micro prompt, output reserve included              |

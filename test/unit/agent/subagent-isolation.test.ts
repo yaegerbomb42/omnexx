@@ -3,7 +3,9 @@ import { EventEmitter } from 'node:events';
 import {
   DENIED,
   formatSubagentResult,
+  helperCompactionSettings,
   helperRunner,
+  helperSummarize,
   RESULT_MAX_CHARS,
   safeSubagentTools,
   type HelperEnv,
@@ -303,6 +305,121 @@ describe('Subagent Isolation & Research Sandbox', () => {
       expect(res.content).toContain('Analyzed Explore system integrity under explore mode');
       expect(res.content).toContain('Key Files:\n- src/index.ts:1');
       expect(res.content).toContain('Confidence: 99%');
+    });
+  });
+
+  describe('Helper compaction', () => {
+    it('helperSummarize coerces the answer call and falls back to facts without one', async () => {
+      const head = [
+        { role: 'user' as const, content: [{ type: 'text' as const, text: 'go' }] },
+        {
+          role: 'assistant' as const,
+          content: [{ type: 'tool_use' as const, id: 't1', name: 'read', input: { path: 'a.ts' } }],
+        },
+      ];
+      const answered = helperSummarize(() =>
+        Promise.resolve({
+          content: [
+            {
+              type: 'tool_use' as const,
+              id: 's1',
+              name: 'answer',
+              input: {
+                done: ['read a.ts'],
+                inProgress: 'checking',
+                filesTouched: [],
+                nextStep: 'finish',
+              },
+            },
+          ],
+          stopReason: 'tool_use' as const,
+          usage: { uncached: 1, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 1 },
+          model: 'mock',
+        }),
+      );
+      expect((await answered(head))?.done).toContain('read a.ts');
+      const silent = helperSummarize(() => Promise.resolve(undefined));
+      expect((await silent(head))?.done.length).toBeGreaterThan(0);
+    });
+
+    it('a long helper run folds its history instead of re-reading it whole', async () => {
+      const events = new EventEmitter();
+      const kinds: string[] = [];
+      events.on('context.compacted', () => kinds.push('compacted'));
+      let turn = 0;
+      const bigTool: Tool = {
+        name: 'read',
+        description: 'read',
+        schema: z.object({}),
+        readOnly: true,
+        run: () => Promise.resolve(ok(`evidence ${'x'.repeat(4_000)}`)),
+      };
+      const env: HelperEnv = {
+        tools: () => Promise.resolve([bigTool]),
+        models: () => Promise.resolve([mockModel]),
+        maxTokens: 1000,
+        limits: { tokens: 100000, turns: 10 },
+        loop: {
+          provider: {
+            name: 'mock',
+            complete() {
+              turn++;
+              const usage = { uncached: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 20 };
+              return Promise.resolve(
+                turn <= 4
+                  ? {
+                      content: [
+                        { type: 'tool_use' as const, id: `t${String(turn)}`, name: 'read', input: {} },
+                      ],
+                      stopReason: 'tool_use' as const,
+                      usage,
+                      model: 'mock',
+                    }
+                  : {
+                      content: [{ type: 'text' as const, text: 'done. Confidence: 90%' }],
+                      stopReason: 'end_turn' as const,
+                      usage,
+                      model: 'mock',
+                    },
+              );
+            },
+          },
+          providerBlocked: () => undefined,
+          modelExhausted: () => false,
+          markExhausted: () => undefined,
+          markRateLimited: () => undefined,
+          coolProvider: () => undefined,
+          budget: { ...mockBudget, max_turns_per_cycle: 10 },
+          clock: { now: () => Date.now(), sleep: () => Promise.resolve() },
+          events: events as unknown as EventLog,
+          spentUsd: () => 0,
+          onUsage: () => Promise.resolve(),
+          control: () => Promise.resolve('continue'),
+          signal: new AbortController().signal,
+          compaction: {
+            settings: helperCompactionSettings(
+              {
+                clear_tool_results_at: 1,
+                keep_tool_results: 1,
+                compact_at: 1,
+                compact_keep_turns: 1,
+              },
+              3_000,
+            ),
+            summarize: helperSummarize(() => Promise.resolve(undefined)),
+          },
+        },
+      };
+      const parentCtx = {
+        jail: { root: '/repo' } as unknown as PathJail,
+        env: {},
+        edited: new Set(),
+        reads: new Map(),
+        nextCommandId: () => 'cmd-1',
+      } as unknown as ToolContext;
+      const result = await helperRunner(env, parentCtx)('Explore the repo', 'explore');
+      expect(result.findings).toContain('done');
+      expect(kinds).toContain('compacted');
     });
   });
 });

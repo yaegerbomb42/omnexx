@@ -43,7 +43,7 @@ export interface LoadedConfig {
 
 export const PROJECT_CONFIG = 'omnexx.toml';
 
-type EnvKind = 'string' | 'number' | 'boolean';
+type EnvKind = 'string' | 'number' | 'boolean' | 'list';
 /** Explicit env mapping. A generic OMNEXX_A_B_C scheme is ambiguous with snake_case keys. */
 const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_SANDBOX', ['sandbox'], 'string'],
@@ -68,6 +68,15 @@ const ENV_MAP: readonly (readonly [string, readonly string[], EnvKind])[] = [
   ['OMNEXX_KERNEL_REGISTRY', ['kernel', 'registry'], 'boolean'],
   ['OMNEXX_KERNEL_LOCAL_DISCOVERY', ['kernel', 'local_discovery'], 'boolean'],
   ['OMNEXX_KERNEL_PUBLIC_SKILLS', ['kernel', 'public_skills'], 'boolean'],
+  // Trajectory toggle env (MODE/PRIORITY/…) resolves in config/trajectory.ts, not here;
+  // only the micro-segment keys map through ENV_MAP.
+  ['OMNEXX_TRAJECTORY_ENABLED', ['trajectory', 'enabled'], 'boolean'],
+  ['OMNEXX_TRAJECTORY_MICRO_MODELS', ['trajectory', 'micro_models'], 'list'],
+  ['OMNEXX_TRAJECTORY_MICRO_MAX_TURNS', ['trajectory', 'micro_max_turns'], 'number'],
+  ['OMNEXX_TRAJECTORY_MICRO_CONTEXT_BUDGET', ['trajectory', 'micro_context_budget'], 'number'],
+  ['OMNEXX_TRAJECTORY_MICRO_CONTEXT', ['trajectory', 'micro_context'], 'string'],
+  ['OMNEXX_TRAJECTORY_MICRO_VERIFY', ['trajectory', 'micro_verify'], 'string'],
+  ['OMNEXX_TRAJECTORY_MICRO_AUTONOMY', ['trajectory', 'micro_autonomy'], 'string'],
 ];
 
 /** Top-level config sections removed in P0/P1 prunes; silently ignored so existing configs keep loading. */
@@ -158,6 +167,11 @@ export function envLayer(env: NodeJS.ProcessEnv): Plain {
     } else if (kind === 'boolean') {
       const lower = raw.trim().toLowerCase();
       value = lower === '1' || lower === 'true' || lower === 'yes' || lower === 'on';
+    } else if (kind === 'list') {
+      value = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
     }
     setPath(data, path, value);
   }
