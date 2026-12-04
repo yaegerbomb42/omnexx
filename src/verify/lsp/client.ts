@@ -62,6 +62,7 @@ export class PersistentLspClient {
   private pending = new Map<number, PendingRequest>();
   private diagnosticsByUri = new Map<string, Diagnostic[]>();
   private onDiagnosticsCallback: ((uri: string, diagnostics: Diagnostic[]) => void) | undefined;
+  private startPromise: Promise<void> | null = null;
   private started = false;
   private closed = false;
 
@@ -89,8 +90,28 @@ export class PersistentLspClient {
     this.onDiagnosticsCallback = cb;
   }
 
+  /** Mark the client unusable and reject all in-flight requests immediately. */
+  private failClosed(reason: string): void {
+    this.closed = true;
+    this.output = null;
+    this.input = null;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+
   async start(): Promise<void> {
-    if (this.started) return;
+    if (this.started || this.closed) return;
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.doStart().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async doStart(): Promise<void> {
     if (!this.input || !this.output) {
       if (!this.command) {
         throw new Error(`No command configured for ${this.language} LSP client`);
@@ -117,26 +138,20 @@ export class PersistentLspClient {
       }
       child.on('close', () => {
         if (child.pid !== undefined) unregisterChild(child.pid);
-        this.closed = true;
+        this.failClosed(`LSP server ${this.command} closed`);
       });
       // A missing server binary (ENOENT) emits 'error', not 'close' — without a
       // listener Node throws it as an uncaught exception. Diagnostics are
-      // best-effort: mark closed and settle anything pending.
+      // best-effort: mark closed and settle anything pending immediately.
       child.on('error', () => {
         if (child.pid !== undefined) unregisterChild(child.pid);
-        this.closed = true;
-        for (const pending of this.pending.values()) {
-          clearTimeout(pending.timer);
-          pending.reject(new Error(`LSP server ${this.command} failed to start`));
-        }
-        this.pending.clear();
+        this.failClosed(`LSP server ${this.command} failed to start`);
       });
       child.stdin?.on('error', () => {
-        this.closed = true;
+        this.failClosed(`LSP server ${this.command} stdin error`);
       });
     }
     if (this.input) this.attachInput(this.input);
-    this.started = true;
     try {
       await this.request('initialize', {
         processId: process.pid,
@@ -147,6 +162,7 @@ export class PersistentLspClient {
     } catch {
       // Best effort.
     }
+    if (!this.closed) this.started = true;
   }
 
   private attachInput(stream: Readable): void {
@@ -212,6 +228,10 @@ export class PersistentLspClient {
   }
 
   request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
+    const out = this.output;
+    if (this.closed || !out) {
+      return Promise.reject(new Error('LSP client closed'));
+    }
     const id = this.nextId++;
     const timeout = timeoutMs ?? this.timeoutMs;
     return new Promise((resolve, reject) => {
@@ -222,20 +242,15 @@ export class PersistentLspClient {
       this.pending.set(id, { resolve, reject, timer, method });
       const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
       const frame = `Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`;
-      if (!this.output) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(new Error('LSP client not started'));
-        return;
-      }
-      this.output.write(frame);
+      out.write(frame);
     });
   }
 
   notify(method: string, params: unknown): void {
+    if (this.closed || !this.output) return;
     const payload = JSON.stringify({ jsonrpc: '2.0', method, params });
     const frame = `Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`;
-    this.output?.write(frame);
+    this.output.write(frame);
   }
 
   async diagnostics(uri: string, timeoutMs?: number): Promise<Diagnostic[]> {

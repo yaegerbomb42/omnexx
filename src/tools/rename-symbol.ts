@@ -246,18 +246,26 @@ async function commitPlan(ctx: ToolContext, plan: RenamePlan): Promise<CommitRes
       return { ok: false, error: `${base}; ${rollback}` };
     }
   }
-  const tails: string[] = [];
   for (const f of plan.files) {
     recordEdit(ctx, f.abs);
-    const pre = await runPreflight({
-      root: ctx.jail.root,
-      file: f.abs,
-      before: f.before,
-      after: f.after,
-      operation: 'rename_symbol',
-      ctx,
-    });
-    if (pre.tailNote) tails.push(`${f.rel}: ${pre.tailNote}`);
+  }
+  const preResults = await Promise.all(
+    plan.files.map((f) =>
+      runPreflight({
+        root: ctx.jail.root,
+        file: f.abs,
+        before: f.before,
+        after: f.after,
+        operation: 'rename_symbol',
+        ctx,
+      }),
+    ),
+  );
+  const tails: string[] = [];
+  for (let i = 0; i < plan.files.length; i++) {
+    const f = plan.files[i];
+    const pre = preResults[i];
+    if (f && pre?.tailNote) tails.push(`${f.rel}: ${pre.tailNote}`);
   }
   return { ok: true, tails };
 }
