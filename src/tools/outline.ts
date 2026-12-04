@@ -150,7 +150,7 @@ const schema = z.strictObject({
   path: z
     .string()
     .optional()
-    .describe('File or directory; a directory returns its codebase-map slice'),
+    .describe('File or directory'),
   paths: z
     .array(z.string())
     .min(1)
@@ -329,7 +329,7 @@ async function outlineTarget(path: string, ctx: ToolContext): Promise<ToolOutput
 export const outlineTool: Tool<typeof schema> = {
   name: 'outline',
   description:
-    "A file's symbols with line numbers, or a directory's codebase-map slice. Use before reading large files.",
+    "A file's symbols with line numbers, or a directory's map slice.",
   schema,
   readOnly: true,
   concurrent: true,

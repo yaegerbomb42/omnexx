@@ -7,7 +7,7 @@ const inputSchema = z.object({
   input: z
     .unknown()
     .optional()
-    .describe('Optional input object/array provided to the script as the `input` global variable.'),
+    .describe('Optional input object/array, exposed as the `input` global.'),
   timeoutMs: z
     .number()
     .int()
@@ -22,7 +22,7 @@ type Input = z.infer<typeof inputSchema>;
 export const replProjectionTool: Tool<typeof inputSchema> = {
   name: 'repl_projection',
   description:
-    'Evaluate pure JS transformation and filtering (map, filter, reduce, regex) in an isolated sandbox. Keeps prompt context strictly append-only.',
+    'Evaluate pure JS transforms (map/filter/reduce/regex) in an isolated sandbox.',
   readOnly: true,
   schema: inputSchema,
   run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

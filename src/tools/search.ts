@@ -165,7 +165,7 @@ async function viaJs(
 
 export const searchTool: Tool<typeof schema> = {
   name: 'search',
-  description: `Regex search (ripgrep) over file contents, grouped by file; over ${LIST_MAX} files gives counts. Scope it with path and glob.`,
+  description: `Regex search (ripgrep) over file contents, grouped by file. Scope with path and glob.`,
   schema,
   readOnly: true,
   concurrent: true,

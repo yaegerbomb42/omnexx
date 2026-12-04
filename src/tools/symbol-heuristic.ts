@@ -231,6 +231,29 @@ function suggestions(files: readonly IndexedFile[], name: string): string[] {
     .map(({ n }) => n);
 }
 
+export interface HeuristicDef {
+  file: string;
+  line: number;
+  kind: string;
+  text: string;
+}
+
+/**
+ * Definitions of `name` by the same outline rules read_symbol uses, so rename_symbol's
+ * heuristic path finds exactly the definitions read_symbol would report.
+ */
+export async function findHeuristicDefs(
+  root: string,
+  name: string,
+  path?: string,
+): Promise<{ defs: HeuristicDef[]; suggestions: string[] }> {
+  const files = await indexRepo(root);
+  const defs = definitions(files, name)
+    .filter(({ f }) => inPath(f.file, path))
+    .map(({ f, s }) => ({ file: f.file, line: s.line, kind: s.kind, text: refOf(f, s.line).text }));
+  return { defs, suggestions: defs.length ? [] : suggestions(files, name) };
+}
+
 export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
   const files = await indexRepo(root);
   const found = definitions(files, q.symbol).filter(({ f }) => inPath(f.file, q.path));
