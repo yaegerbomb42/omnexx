@@ -114,7 +114,11 @@ describe('whitespace-tolerant str_replace', () => {
   });
 
   it('reports every place when the loose match is ambiguous', () => {
-    expect(fuzzyReplace('  x\ny\n x\n', 'x', 'z')).toEqual({ found: 'many', lines: [1, 3], total: 2 });
+    expect(fuzzyReplace('  x\ny\n x\n', 'x', 'z')).toEqual({
+      found: 'many',
+      lines: [1, 3],
+      total: 2,
+    });
     expect(fuzzyReplace('a\n', 'nope', 'z')).toEqual({ found: 0 });
     expect(fuzzyReplace('a\n', '\n\n', 'z')).toEqual({ found: 0 });
   });
@@ -221,7 +225,9 @@ describe('post-edit diagnostics', () => {
       file: `src/module-${String(i)}/file.ts`,
       line: 100 + i,
       code: 'TS2345',
-      message: "Argument of type 'string' is not assignable to parameter of type 'number'. ".repeat(6),
+      message: "Argument of type 'string' is not assignable to parameter of type 'number'. ".repeat(
+        6,
+      ),
     }));
     const payload = renderDiags(fifty);
     expect(payload.length).toBeLessThanOrEqual(600);

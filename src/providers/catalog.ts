@@ -20,6 +20,14 @@ export type { ApiFlavor, AuthStyle, CatalogEntry, CatalogField } from './catalog
 
 export const PROVIDER_CATALOG: readonly CatalogEntry[] = [
   hosted(
+    'anthropic',
+    'Anthropic (Claude)',
+    'https://api.anthropic.com',
+    'ANTHROPIC_API_KEY',
+    'https://console.anthropic.com/settings/keys',
+    { keyPrefix: 'sk-ant-', flavor: 'anthropic', auth: 'x-api-key', modelsPath: 'v1/models' },
+  ),
+  hosted(
     'omnexx-free',
     'Omnexx Free Hosted Trial',
     'https://api.omnexx.org/v1',
@@ -30,14 +38,6 @@ export const PROVIDER_CATALOG: readonly CatalogEntry[] = [
       auth: 'none',
       note: 'Zero-config hosted trial (100k micro + 10k planner tokens/day); no API key required',
     },
-  ),
-  hosted(
-    'anthropic',
-    'Anthropic (Claude)',
-    'https://api.anthropic.com',
-    'ANTHROPIC_API_KEY',
-    'https://console.anthropic.com/settings/keys',
-    { keyPrefix: 'sk-ant-', flavor: 'anthropic', auth: 'x-api-key', modelsPath: 'v1/models' },
   ),
   hosted(
     'openai',

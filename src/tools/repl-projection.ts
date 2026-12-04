@@ -4,25 +4,15 @@ import { ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 const inputSchema = z.object({
   code: z.string().describe('JS to evaluate in the sandbox'),
-  input: z
-    .unknown()
-    .optional()
-    .describe('Script input'),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(100)
-    .max(10_000)
-    .default(3_000)
-    .describe('Max runtime, ms'),
+  input: z.unknown().optional().describe('Script input'),
+  timeoutMs: z.number().int().min(100).max(10_000).default(3_000).describe('Max runtime, ms'),
 });
 
 type Input = z.infer<typeof inputSchema>;
 
 export const replProjectionTool: Tool<typeof inputSchema> = {
   name: 'repl_projection',
-  description:
-    'Evaluate pure JS transforms in an isolated sandbox.',
+  description: 'Evaluate pure JS transforms in an isolated sandbox.',
   readOnly: true,
   schema: inputSchema,
   run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

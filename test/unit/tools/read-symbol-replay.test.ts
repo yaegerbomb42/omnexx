@@ -26,7 +26,12 @@ const PRICE = [
   '',
 ].join('\n');
 
-const MODELS = ['class Order:', '    def __init__(self, items):', '        self.items = items', ''].join('\n');
+const MODELS = [
+  'class Order:',
+  '    def __init__(self, items):',
+  '        self.items = items',
+  '',
+].join('\n');
 
 async function repo(files: Record<string, string>) {
   const root = await tempDir();

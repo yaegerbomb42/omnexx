@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { GateResult } from '../verify/gates.js';
@@ -176,12 +176,13 @@ export async function workingTreeHash(
       return undefined;
     }
   };
-  const status = await git(['status', '--porcelain=v1']);
+  const status = await git(['status', '--porcelain=v1', '-uall']);
   if (status === undefined) return undefined;
   const diff = await git(['diff', '--no-color', 'HEAD']);
   const hash = createHash('sha256');
   // Porcelain lines only: wrappers and hooks may print one-time notices around git
-  // output, and a notice must not read as a tree change.
+  // output, and a notice must not read as a tree change. `-uall` lists every untracked
+  // file individually so edits inside new untracked directories change the hash too.
   const porcelain = status.split('\n').filter((l) => /^[ MADRCU?!][ MADRCU?!] /.test(l));
   hash.update(porcelain.join('\n'));
   hash.update('\n');
@@ -192,8 +193,14 @@ export async function workingTreeHash(
     .slice(0, UNTRACKED_CAP);
   for (const rel of untracked) {
     try {
-      const st = statSync(join(cwd, rel));
-      hash.update(`\n${rel}:${st.size}:${Math.round(st.mtimeMs)}`);
+      const abs = join(cwd, rel);
+      const st = statSync(abs);
+      if (st.isFile() && st.size <= 65_536) {
+        hash.update(`\n${rel}:${st.size}:`);
+        hash.update(readFileSync(abs));
+      } else {
+        hash.update(`\n${rel}:${st.size}:${st.mtimeMs}`);
+      }
     } catch {
       hash.update(`\n${rel}:gone`);
     }

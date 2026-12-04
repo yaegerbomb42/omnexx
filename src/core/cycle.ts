@@ -454,19 +454,23 @@ export async function stepAct(run: Run): Promise<void> {
   const trajCfg = trajectoryConfigFromEnv(run.deps.env);
   const hasExplicitTraj = Boolean(
     run.deps.env.OMNEXX_TRAJECTORY_MODE ??
-      run.deps.env.OMNEXX_TRAJECTORY_PRIORITY ??
-      run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
-      run.deps.env.OMNEXX_TRAJECTORY_VERIFY ??
-      run.deps.env.OMNEXX_TRAJECTORY_AUTONOMY ??
-      run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
+    run.deps.env.OMNEXX_TRAJECTORY_PRIORITY ??
+    run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
+    run.deps.env.OMNEXX_TRAJECTORY_VERIFY ??
+    run.deps.env.OMNEXX_TRAJECTORY_AUTONOMY ??
+    run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
+  const autoTrajectory =
+    hasExplicitTraj ||
+    Boolean(trajCfg.microModel) ||
+    run.config.trajectory.mode !== undefined ||
+    run.config.trajectory.micro_model !== undefined ||
+    route.chain.some((m) => m.provider === 'omnexx-free');
   const rawWeights = inferPromptIntent(goal.text);
   const intentWeights = run.deps.env.OMNEXX_TRAJECTORY_PRIORITY
     ? applyPriorityToWeights(rawWeights, trajCfg.toggles.priority)
     : rawWeights;
-  const inferredToggles = hasExplicitTraj
-    ? trajCfg.toggles
-    : togglesFromIntent(intentWeights);
+  const inferredToggles = hasExplicitTraj ? trajCfg.toggles : togglesFromIntent(intentWeights);
   const trajState: TrajectoryState = {
     goal: goal.text.slice(0, 240),
     phase: 'execute',
@@ -497,17 +501,20 @@ export async function stepAct(run: Run): Promise<void> {
   const microChain = dedupeModels([...customMicroChain, ...run.chains.cheap, ...route.chain]);
   const plannerChain = dedupeModels([...run.chains.planner, ...route.chain]);
   const lockPlanner =
-    trajCfg.toggles.mode === 'planner' ||
-    (!hasExplicitTraj &&
-      (task.size === 'L' ||
-        task.consecutiveRejections >= 1 ||
-        inferredToggles.mode === 'planner'));
-  const lockMicro = trajCfg.toggles.mode === 'micro';
-  const effectiveChain: readonly ResolvedModel[] = lockPlanner
-    ? plannerChain
-    : lockMicro || trajDecision.target === 'micro'
-      ? microChain
-      : route.chain;
+    autoTrajectory &&
+    (trajCfg.toggles.mode === 'planner' ||
+      (!hasExplicitTraj &&
+        (task.size === 'L' ||
+          task.consecutiveRejections >= 1 ||
+          inferredToggles.mode === 'planner')));
+  const lockMicro = autoTrajectory && trajCfg.toggles.mode === 'micro';
+  const effectiveChain: readonly ResolvedModel[] = !autoTrajectory
+    ? route.chain
+    : lockPlanner
+      ? plannerChain
+      : lockMicro || trajDecision.target === 'micro'
+        ? microChain
+        : route.chain;
   const shownNotes = task.id === FAST_TASK ? keepNewestNotes(notes, FAST_NOTES_TOKENS) : notes;
 
   // Build tool index for lazy mode with available tool names
@@ -525,8 +532,7 @@ export async function stepAct(run: Run): Promise<void> {
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
   const rawTokensPerTurn = tokensPerTurnOf(run.config);
   const tokensPerTurn =
-    hasExplicitTraj &&
-    (trajCfg.toggles.context === 'tight' || trajDecision.target === 'micro')
+    hasExplicitTraj && (trajCfg.toggles.context === 'tight' || trajDecision.target === 'micro')
       ? Math.min(rawTokensPerTurn ?? MICRO_TOKEN_CEILING, MICRO_TOKEN_CEILING)
       : rawTokensPerTurn;
   const budgetPlan =
@@ -712,8 +718,8 @@ export async function stepAct(run: Run): Promise<void> {
         weights: intentWeights,
         failingChecks: task.evidence.length > 0 ? 1 : 0,
         openTasks: task.size === 'L' ? 3 : 1,
-        microModels: lockPlanner ? plannerChain : microChain,
-        plannerModels: lockMicro ? microChain : plannerChain,
+        microModels: !autoTrajectory ? route.chain : lockPlanner ? plannerChain : microChain,
+        plannerModels: !autoTrajectory ? route.chain : lockMicro ? microChain : plannerChain,
       },
       contextWindow: maxWindow,
       compaction: {

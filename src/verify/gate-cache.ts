@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { GateConfig } from '../config/schema.js';
 import { workingTreeHash } from '../git/repo.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 import type { Failure, TestCounts } from './parsers/types.js';
 
 /**
@@ -70,7 +71,7 @@ function sha256(parts: readonly string[]): string {
 export function gateDefHash(gate: GateConfig, env: Record<string, string>): string {
   const envDigest = sha256(
     Object.keys(env)
-      .sort()
+      .sort(compareCodeUnits)
       .map((k) => `${k}=${env[k]}`),
   );
   return sha256([

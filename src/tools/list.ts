@@ -310,8 +310,7 @@ export async function listTree(
 
 export const listTool: Tool<typeof schema> = {
   name: 'list',
-  description:
-    'List folder tree with sizes/lines (deps collapsed). Prefer outline for symbols.',
+  description: 'List folder tree with sizes/lines (deps collapsed). Prefer outline for symbols.',
   schema,
   readOnly: true,
   concurrent: true,

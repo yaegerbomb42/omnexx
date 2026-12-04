@@ -38,7 +38,10 @@ describe('outline replay', () => {
   it('re-executes after an edit and serves the new map', async () => {
     const { root, ctx } = await repo({ 'src/a.ts': A });
     await outlineTool.run({ path: 'src/a.ts' }, ctx);
-    await writeFile(join(root, 'src/a.ts'), `${A}\nexport function mul(a: number, b: number) {\n  return a * b;\n}\n`);
+    await writeFile(
+      join(root, 'src/a.ts'),
+      `${A}\nexport function mul(a: number, b: number) {\n  return a * b;\n}\n`,
+    );
     const after = await outlineTool.run({ path: 'src/a.ts' }, ctx);
     expect(after.content).toContain('function mul');
     expect(after.content).not.toContain('[cached:');
@@ -63,7 +66,10 @@ describe('outline replay', () => {
     const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
     await outlineTool.run({ paths }, ctx);
     expect(_internal.executions()).toBe(3);
-    await writeFile(join(root, 'src/b.ts'), `${B}\nexport function neg(a: number) {\n  return -a;\n}\n`);
+    await writeFile(
+      join(root, 'src/b.ts'),
+      `${B}\nexport function neg(a: number) {\n  return -a;\n}\n`,
+    );
     const second = await outlineTool.run({ paths }, ctx);
     expect(_internal.executions()).toBe(4);
     expect(second.content).toContain('function neg');

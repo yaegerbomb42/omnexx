@@ -7,10 +7,7 @@ import { fail, ok, type Tool } from './types.js';
  * tool accepts one flat shape and the per-action rules are checked by `rememberInputSchema`.
  */
 const schema = z.strictObject({
-  action: z
-    .enum(['add', 'replace', 'remove'])
-    .optional()
-    .describe('Default "add"'),
+  action: z.enum(['add', 'replace', 'remove']).optional().describe('Default "add"'),
   id: z.string().optional().describe('Lesson id, e.g. "N3"'),
   type: z.enum(NOTE_TYPES).optional().describe('Category'),
   text: z.string().min(1).max(400).optional().describe('For add/replace'),
@@ -83,8 +80,7 @@ function normalizeRemember(input: unknown): unknown {
 
 export const rememberTool: Tool<typeof schema> = {
   name: 'remember',
-  description:
-    'Record a durable repo lesson for later cycles.',
+  description: 'Record a durable repo lesson for later cycles.',
   schema,
   readOnly: true,
   normalize: normalizeRemember,

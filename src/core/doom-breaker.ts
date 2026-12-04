@@ -216,7 +216,7 @@ function stableStringify(val: unknown): string {
   }
   if (Array.isArray(val)) return `[${val.map(stableStringify).join(',')}]`;
   const rec = val as Record<string, unknown>;
-  const keys = Object.keys(rec).sort();
+  const keys = Object.keys(rec).sort(compareCodeUnits);
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`).join(',')}}`;
 }
 

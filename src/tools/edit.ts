@@ -220,8 +220,18 @@ async function applyEdits(
   const before = text;
   const applied = applyEditsToText(path, text, edits);
   if ('error' in applied) {
-    recordRepeatFailure(guard, toolName, abs, hash, fingerprint, applied.error, applied.miss === true);
-    return applied.miss ? { content: applied.error, isError: true, miss: true } : fail(applied.error);
+    recordRepeatFailure(
+      guard,
+      toolName,
+      abs,
+      hash,
+      fingerprint,
+      applied.error,
+      applied.miss === true,
+    );
+    return applied.miss
+      ? { content: applied.error, isError: true, miss: true }
+      : fail(applied.error);
   }
   text = applied.text;
   const notes = applied.notes;
@@ -491,7 +501,9 @@ async function applyMultiFileEdits(
     const { hash, fingerprint } = workKey(w);
     const repeat = checkRepeat(guard, 'multi_edit', w.abs, hash, fingerprint, w.path);
     if (repeat)
-      return repeat.miss ? { content: repeat.content, isError: true, miss: true } : fail(repeat.content);
+      return repeat.miss
+        ? { content: repeat.content, isError: true, miss: true }
+        : fail(repeat.content);
   }
   const recordSetFailure = (error: string, miss: boolean): void => {
     for (const w of works) {
@@ -538,7 +550,10 @@ async function applyMultiFileEdits(
   );
   const wouldChange = changed.map((w) => w.path);
   if (failures.length) {
-    recordSetFailure(failures[0]?.error ?? 'multi-file edit failed', failures.some((f) => f.miss));
+    recordSetFailure(
+      failures[0]?.error ?? 'multi-file edit failed',
+      failures.some((f) => f.miss),
+    );
     return multiFailureResult(failures, wouldChange, groups.size);
   }
 
@@ -785,10 +800,7 @@ export async function runCandidateTournament(
 
 const strReplaceSchema = z.strictObject({
   path: z.string(),
-  old_str: z
-    .string()
-    .min(1)
-    .describe('Exact unique text'),
+  old_str: z.string().min(1).describe('Exact unique text'),
   new_str: z.string(),
   alternatives: z
     .array(z.string())

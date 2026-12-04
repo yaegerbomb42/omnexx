@@ -256,7 +256,10 @@ function hitFor(
   if (READ_TOOLS.has(r.name) && !r.isError && !r.refFiles.length) {
     const shown = r.shown;
     if (shown.length > 0 && shown.every((t) => (newest.get(t.path) ?? -1) > k)) {
-      const stub = evictedStub(r, shown.map((t) => t.path));
+      const stub = evictedStub(
+        r,
+        shown.map((t) => t.path),
+      );
       const saved = r.content.length - stub.length;
       if (saved > 0) return { rule: 'stale_read_evict', stub, saved };
     }

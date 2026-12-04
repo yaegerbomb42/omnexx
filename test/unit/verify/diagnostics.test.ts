@@ -106,5 +106,4 @@ describe('diagnostics normalization and preflight types', () => {
     expect(fingerprintDiagnostic(d1)).toBe(fingerprintDiagnostic(d2));
     expect(fingerprintDiagnostic(d1)).toBe("src/main.ts:TS2304:5:2:Cannot find name 'foo'.");
   });
-
 });

@@ -103,9 +103,7 @@ function narrowWithSelection(
   const isJsRunner = VITEST.test(cmd) || JEST.test(cmd) || NODE_TEST.test(cmd);
   const isPyRunner = PYTEST.test(cmd);
   const isGoRunner = GO_TEST.test(cmd);
-  const cwd =
-    opts.cwd ??
-    (cwdRootsChanges(process.cwd(), files) ? process.cwd() : undefined);
+  const cwd = opts.cwd ?? (cwdRootsChanges(process.cwd(), files) ? process.cwd() : undefined);
 
   if (isJsRunner || isPyRunner || isGoRunner) {
     if (cwd) {
@@ -133,12 +131,16 @@ function narrowWithSelection(
   let m = VITEST.exec(cmd);
   if (m) {
     if (!js.length) return {};
-    return { command: `${m[1] ?? ''} related --run --passWithNoTests${m[2] ?? ''} ${js.map(quote).join(' ')}` };
+    return {
+      command: `${m[1] ?? ''} related --run --passWithNoTests${m[2] ?? ''} ${js.map(quote).join(' ')}`,
+    };
   }
   m = JEST.exec(cmd);
   if (m) {
     if (!js.length) return {};
-    return { command: `${m[1] ?? ''}${m[2] ?? ''} --passWithNoTests --findRelatedTests ${js.map(quote).join(' ')}` };
+    return {
+      command: `${m[1] ?? ''}${m[2] ?? ''} --passWithNoTests --findRelatedTests ${js.map(quote).join(' ')}`,
+    };
   }
   m = PYTEST.exec(cmd);
   if (m) {
@@ -194,11 +196,9 @@ function narrowCargo(
     if (!pkg) return undefined;
     pkgs.add(pkg);
   }
-  return [
-    head,
-    ...[...pkgs].sort(compareCodeUnits).flatMap((p) => ['-p', quote(p)]),
-    ...opts,
-  ].join(' ');
+  return [head, ...[...pkgs].sort(compareCodeUnits).flatMap((p) => ['-p', quote(p)]), ...opts].join(
+    ' ',
+  );
 }
 
 const PACKAGE_NAME = /^\[package\][^[]*?^\s*name\s*=\s*["']([^"']+)["']/ms;

@@ -2,11 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
 import { z } from 'zod';
-import {
-  createSymbolLease,
-  packSymbolContext,
-  packerHostForRoot,
-} from '../agent/ast-context.js';
+import { createSymbolLease, packSymbolContext, packerHostForRoot } from '../agent/ast-context.js';
 import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
@@ -78,14 +74,10 @@ export function readTargets(input: unknown): ReadTarget[] {
     return o.files.flatMap((f: unknown) => {
       if (typeof f !== 'object' || f === null) return [];
       const { path, start, end } = f as Record<string, unknown>;
-      return typeof path === 'string'
-        ? [{ path, start: num(start), end: num(end) }]
-        : [];
+      return typeof path === 'string' ? [{ path, start: num(start), end: num(end) }] : [];
     });
   }
-  return typeof o.path === 'string'
-    ? [{ path: o.path, start: num(o.start), end: num(o.end) }]
-    : [];
+  return typeof o.path === 'string' ? [{ path: o.path, start: num(o.start), end: num(o.end) }] : [];
 }
 
 /** A read result's numbered rows (`    2  two`): the lines actually shown, per section. */

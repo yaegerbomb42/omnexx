@@ -248,8 +248,7 @@ function parsePytestDigest(output: string, cwd?: string): DigestFailure[] | unde
     const section = pytestSection(output, f.id);
     const fromSection = section ? parts(section, cwd) : undefined;
     const fromMessage = parts(f.message, cwd);
-    const chosen =
-      fromSection && fromSection.assertion !== 'failed' ? fromSection : fromMessage;
+    const chosen = fromSection && fromSection.assertion !== 'failed' ? fromSection : fromMessage;
     const frame = chosen.frame ?? fromSection?.frame ?? fromMessage.frame;
     const sourceLine = chosen.sourceLine ?? fromSection?.sourceLine ?? fromMessage.sourceLine;
     return {

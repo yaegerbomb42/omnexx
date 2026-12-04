@@ -6,14 +6,8 @@ const schema = z.strictObject({
   action: z.enum(['read', 'update']),
   scope: z
     .enum(SCOPES)
-    .describe(
-      'general: goal/lessons · repo: map · heat: hot files · recent: running context',
-    ),
-  notes: z
-    .string()
-    .max(notesCap('repo'))
-    .optional()
-    .describe('update: replacement notes'),
+    .describe('general: goal/lessons · repo: map · heat: hot files · recent: running context'),
+  notes: z.string().max(notesCap('repo')).optional().describe('update: replacement notes'),
 });
 
 const envOf = (ctx: ToolContext): ScopeEnv => ({
@@ -25,8 +19,7 @@ const envOf = (ctx: ToolContext): ScopeEnv => ({
 
 export const contextTool: Tool<typeof schema> = {
   name: 'context',
-  description:
-    'Read a capped context scope, or rewrite its notes.',
+  description: 'Read a capped context scope, or rewrite its notes.',
   schema,
   readOnly: true,
   async run(input, ctx) {

@@ -92,8 +92,7 @@ function renderResult(
 
 export const moveSymbolTool: Tool<typeof schema> = {
   name: 'move_symbol',
-  description:
-    'Move top-level symbol across files atomically; rewrites imports and type-checks.',
+  description: 'Move top-level symbol across files atomically; rewrites imports and type-checks.',
   schema,
   readOnly: false,
   async run(input, ctx) {

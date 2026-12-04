@@ -113,7 +113,7 @@ describe('chat runs out of room', () => {
     // growing until the token cap trips; rolling memory caps it by design.
     await writeFile(
       join(repo, 'omnexx.toml'),
-      '[budget]\nmax_tokens_per_cycle = 40000\n[context]\nmemory = "full"\n',
+      '[budget]\nmax_tokens_per_cycle = 28000\n[context]\nmemory = "full"\n',
     );
     const provider = new ScriptedProvider(({ request, turn }) => {
       if (request.system.some((b) => b.text.startsWith('You compress a coding conversation')))

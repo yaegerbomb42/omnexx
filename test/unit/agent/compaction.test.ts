@@ -108,7 +108,10 @@ describe('clearing stubs and batching', () => {
 
   it('skips mid-history prune below clearAt when KV cache miss outweighs savings, then prunes above clearAt', async () => {
     const dupReadMsg = (text: string, id: string): Message[] => [
-      { role: 'assistant', content: [{ type: 'tool_use', id, name: 'read', input: { path: 'dup.ts' } }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name: 'read', input: { path: 'dup.ts' } }],
+      },
       { role: 'user', content: [{ type: 'tool_result', toolUseId: id, content: text }] },
     ];
     const msgs: Message[] = [

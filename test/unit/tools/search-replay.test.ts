@@ -17,7 +17,8 @@ async function fixture(): Promise<string> {
       const lines: string[] = [];
       for (let s = 0; s < 10; s++) {
         lines.push(`export function handler${d}_${f}_${s}(input: string) {`);
-        for (let l = 0; l < 10; l++) lines.push(`  const step${l} = process(input, ${l}); // needleToken`);
+        for (let l = 0; l < 10; l++)
+          lines.push(`  const step${l} = process(input, ${l}); // needleToken`);
         lines.push('  return step9;', '}');
       }
       await writeFile(join(dir, `handler-file-${f}.ts`), lines.join('\n'));
@@ -101,8 +102,14 @@ describe('search replay', () => {
     _internal.resetExecutions();
 
     const first = await searchTool.run({ pattern: 'needleToken', path: 'packages/module-03' }, ctx);
-    await writeFile(join(root, 'packages/module-07/src/handler-file-0.ts'), 'export const x = 1;\n');
-    const scoped = await searchTool.run({ pattern: 'needleToken', path: 'packages/module-03' }, ctx);
+    await writeFile(
+      join(root, 'packages/module-07/src/handler-file-0.ts'),
+      'export const x = 1;\n',
+    );
+    const scoped = await searchTool.run(
+      { pattern: 'needleToken', path: 'packages/module-03' },
+      ctx,
+    );
     expect(scoped.content.startsWith(`${SEARCH_REPLAY_MARKER}\n`)).toBe(true);
     expect(scoped.content.slice(SEARCH_REPLAY_MARKER.length + 1)).toBe(first.content);
     expect(_internal.executions()).toBe(1);
@@ -111,7 +118,10 @@ describe('search replay', () => {
       join(root, 'packages/module-03/src/handler-file-0.ts'),
       'export const needleToken = 1;\n',
     );
-    const busted = await searchTool.run({ pattern: 'needleToken', path: 'packages/module-03' }, ctx);
+    const busted = await searchTool.run(
+      { pattern: 'needleToken', path: 'packages/module-03' },
+      ctx,
+    );
     expect(busted.content).not.toContain(SEARCH_REPLAY_MARKER);
     expect(_internal.executions()).toBe(2);
   });

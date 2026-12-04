@@ -44,8 +44,10 @@ describe('list packing', () => {
     }
     await mkdir(join(root, 'node_modules/pkg-a'), { recursive: true });
     await mkdir(join(root, 'node_modules/pkg-b'), { recursive: true });
-    for (let i = 0; i < 300; i++) await writeFile(join(root, 'node_modules/pkg-a', `m${i}.js`), 'x\n');
-    for (let i = 0; i < 200; i++) await writeFile(join(root, 'node_modules/pkg-b', `m${i}.js`), 'x\n');
+    for (let i = 0; i < 300; i++)
+      await writeFile(join(root, 'node_modules/pkg-a', `m${i}.js`), 'x\n');
+    for (let i = 0; i < 200; i++)
+      await writeFile(join(root, 'node_modules/pkg-b', `m${i}.js`), 'x\n');
     await writeFile(join(root, '.env'), 'K=1');
 
     const out = await listTree(root, root, 3);

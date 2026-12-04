@@ -161,175 +161,196 @@ describe('pruneRules', () => {
     expect(pruneRules(batBoth, 10).byRule.stale_read_evict).toBe(1);
   });
 
-/** A read_symbol result as the tool renders it: `file:start-end` header plus numbered rows. */
-const symbolResult = (file: string, start: number, n = 40, extra = ''): string =>
-  [
-    `${file}:${String(start)}-${String(start + n - 1)}`,
-    ...Array.from(
-      { length: n },
-      (_, i) => `${String(start + i).padStart(5)} export const v${String(i)} = ${'x'.repeat(24)};`,
-    ),
-    ...(extra ? [extra] : []),
-  ].join('\n');
-const callers = (file: string): string =>
-  `Callers (1):\n  ${file}:4  const t = orderTotal(order);`;
-
-describe('pruneRules: read_symbol coverage', () => {
-  it('stubs a read_symbol result made stale by a later edit of its file', () => {
-    const msgs = [
-      goal,
-      ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
-      ...turn('str_replace', { path: 'src/a.ts' }, 'edited src/a.ts'),
-    ];
-    const r = pruneRules(msgs, 10);
-    expect(r.byRule.stale_read).toBe(1);
-    expect(resultAt(r.messages, 2)).toMatch(/^\[pruned by omnexx: src\/a\.ts was edited/);
-  });
-
-  it('keeps a read_symbol result when a different file was edited', () => {
-    const msgs = [
-      goal,
-      ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
-      ...turn('str_replace', { path: 'src/b.ts' }, 'edited src/b.ts'),
-    ];
-    expect(pruneRules(msgs, 10).pruned).toBe(0);
-  });
-
-  it('with callers, staleness waits for every shown and named file to be edited', () => {
-    const withCallers = symbolResult('src/a.ts', 7, 40, callers('src/b.ts'));
-    const defOnly = [
-      goal,
-      ...turn('read_symbol', { symbol: 'orderTotal', depth: 1 }, withCallers),
-      ...turn('str_replace', { path: 'src/a.ts' }, 'edited'),
-    ];
-    expect(pruneRules(defOnly, 10).byRule.stale_read).toBe(0);
-    const both = [...defOnly, ...turn('write_file', { path: 'src/b.ts' }, 'wrote')];
-    expect(pruneRules(both, 10).byRule.stale_read).toBe(1);
-  });
-
-  it('evicts a read_symbol a newer plain read covers, but not one carrying callers', () => {
-    const plain = [
-      goal,
-      ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
-      ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
-    ];
-    const r1 = pruneRules(plain, 10);
-    expect(r1.byRule.stale_read_evict).toBe(1);
-    expect(resultAt(r1.messages, 2)).toContain('src/a.ts has a newer version');
-
-    const withCallers = [
-      goal,
-      ...turn(
-        'read_symbol',
-        { symbol: 'orderTotal', depth: 1 },
-        symbolResult('src/a.ts', 7, 40, callers('src/b.ts')),
+  /** A read_symbol result as the tool renders it: `file:start-end` header plus numbered rows. */
+  const symbolResult = (file: string, start: number, n = 40, extra = ''): string =>
+    [
+      `${file}:${String(start)}-${String(start + n - 1)}`,
+      ...Array.from(
+        { length: n },
+        (_, i) =>
+          `${String(start + i).padStart(5)} export const v${String(i)} = ${'x'.repeat(24)};`,
       ),
-      ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
-      ...turn('read', { path: 'src/b.ts' }, rows('b v2')),
-    ];
-    expect(pruneRules(withCallers, 10).byRule.stale_read_evict).toBe(0);
-  });
+      ...(extra ? [extra] : []),
+    ].join('\n');
+  const callers = (file: string): string =>
+    `Callers (1):\n  ${file}:4  const t = orderTotal(order);`;
 
-  it('a read_symbol never evicts an earlier plain read of the same file', () => {
-    const msgs = [
-      goal,
-      ...turn('read', { path: 'src/a.ts' }, rows('a v1')),
-      ...turn('read_symbol', { symbol: 'orderTotal', path: 'src/a.ts' }, symbolResult('src/a.ts', 7)),
-    ];
-    expect(pruneRules(msgs, 10).byRule.stale_read_evict).toBe(0);
-  });
-
-  it('a read_symbol showing the file covers an earlier search', () => {
-    const hits = Array.from(
-      { length: 30 },
-      (_, i) => `src/a.ts:${String(i)}: orderTotal(${'y'.repeat(30)})`,
-    );
-    const msgs = [
-      goal,
-      ...turn('search', { pattern: 'orderTotal' }, hits.join('\n')),
-      ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
-    ];
-    expect(pruneRules(msgs, 10).byRule.covered_search).toBe(1);
-  });
-});
-
-describe('pruneRules narration', () => {
-  it('shortens narration of old turns but keeps the last K turns and signed turns whole', () => {
-    const say = `Let me look at the add function and see what it does with ${'its inputs '.repeat(20)}`;
-    const msgs = [
-      goal,
-      ...turn('bash', { command: 'ls' }, 'a', { say }),
-      ...turn('bash', { command: 'pwd' }, 'b', { say }),
-      ...turn('bash', { command: 'id' }, 'c', { say }),
-    ];
-    const r = pruneRules(msgs, 2);
-    expect(r.byRule.narration).toBe(1);
-    expect(textAt(r.messages, 1).startsWith(PRUNED_PREFIX)).toBe(true);
-    expect(textAt(r.messages, 3)).toBe(say);
-    expect(textAt(r.messages, 5)).toBe(say);
-
-    const signed = msgs.map((m, i) =>
-      i === 1
-        ? { ...m, content: [{ type: 'opaque' as const, provider: 'x', block: {} }, ...m.content] }
-        : m,
-    );
-    expect(pruneRules(signed, 2).byRule.narration).toBe(0);
-  });
-
-  it('leaves small results, earlier stubs and the input alone', () => {
-    const msgs = [
-      goal,
-      ...turn('read', { path: 'src/a.ts' }, 'short'),
-      ...turn('read', { path: 'src/b.ts' }, `[cleared by omnexx: ${'z'.repeat(500)}]`),
-      ...turn('str_replace', { path: 'src/a.ts' }, 'edited'),
-      ...turn('str_replace', { path: 'src/b.ts' }, 'edited'),
-    ];
-    const before = JSON.stringify(msgs);
-    const r = pruneRules(msgs, 10);
-    expect(r.pruned).toBe(0);
-    expect(JSON.stringify(msgs)).toBe(before);
-  });
-
-  it('prunes oversized applied/superseded edit inputs outside keepTurns while keeping recent/signed/standalone failures intact', () => {
-    const bigBody = 'export const item = 1;\n'.repeat(40);
-    const msgs: Message[] = [
-      goal,
-      ...turn('write_file', { path: 'src/old.ts', content: bigBody }, 'wrote 40 lines'),
-      ...turn('str_replace', { path: 'src/fail.ts', old_str: bigBody, new_str: 'x' }, 'not found', {
-        isError: true,
-      }),
-      ...turn('str_replace', { path: 'src/re.ts', old_str: bigBody, new_str: 'bad' }, 'not found', {
-        isError: true,
-      }),
-      ...turn('str_replace', { path: 'src/re.ts', old_str: 'ok', new_str: 'good' }, 'edited'),
-      ...turn('write_file', { path: 'src/recent.ts', content: bigBody }, 'wrote 40 lines'),
-    ];
-    const r = pruneRules(msgs, 2);
-    // old.ts (applied) + re.ts failed (superseded by later edit) compacted; recent.ts kept inside keepTurns=2;
-    // fail.ts standalone failure kept so model still sees what failed.
-    expect(r.byRule.applied_edit_input).toBe(2);
-    const oldCall = r.messages[1]?.content.find((b) => b.type === 'tool_use');
-    expect(oldCall?.type === 'tool_use' ? oldCall.input : undefined).toMatchObject({
-      path: 'src/old.ts',
+  describe('pruneRules: read_symbol coverage', () => {
+    it('stubs a read_symbol result made stale by a later edit of its file', () => {
+      const msgs = [
+        goal,
+        ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
+        ...turn('str_replace', { path: 'src/a.ts' }, 'edited src/a.ts'),
+      ];
+      const r = pruneRules(msgs, 10);
+      expect(r.byRule.stale_read).toBe(1);
+      expect(resultAt(r.messages, 2)).toMatch(/^\[pruned by omnexx: src\/a\.ts was edited/);
     });
-    expect(JSON.stringify(oldCall)).toContain('[pruned by omnexx: applied write_file');
-    expect(JSON.stringify(oldCall)).not.toContain('export const item = 1');
 
-    const failedStandalone = r.messages[3]?.content.find((b) => b.type === 'tool_use');
-    expect(JSON.stringify(failedStandalone)).toContain('export const item = 1');
+    it('keeps a read_symbol result when a different file was edited', () => {
+      const msgs = [
+        goal,
+        ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
+        ...turn('str_replace', { path: 'src/b.ts' }, 'edited src/b.ts'),
+      ];
+      expect(pruneRules(msgs, 10).pruned).toBe(0);
+    });
 
-    const recentCall = r.messages[9]?.content.find((b) => b.type === 'tool_use');
-    expect(JSON.stringify(recentCall)).toContain('export const item = 1');
+    it('with callers, staleness waits for every shown and named file to be edited', () => {
+      const withCallers = symbolResult('src/a.ts', 7, 40, callers('src/b.ts'));
+      const defOnly = [
+        goal,
+        ...turn('read_symbol', { symbol: 'orderTotal', depth: 1 }, withCallers),
+        ...turn('str_replace', { path: 'src/a.ts' }, 'edited'),
+      ];
+      expect(pruneRules(defOnly, 10).byRule.stale_read).toBe(0);
+      const both = [...defOnly, ...turn('write_file', { path: 'src/b.ts' }, 'wrote')];
+      expect(pruneRules(both, 10).byRule.stale_read).toBe(1);
+    });
 
-    // Signed/opaque assistant turn never has tool_use inputs mutated.
-    const withOpaque = msgs.map((m, i) =>
-      i === 1
-        ? { ...m, content: [{ type: 'opaque' as const, provider: 'anthropic', block: {} }, ...m.content] }
-        : m,
-    );
-    const opaqueRes = pruneRules(withOpaque, 2);
-    expect(opaqueRes.byRule.applied_edit_input).toBe(1);
-    expect(JSON.stringify(opaqueRes.messages[1])).toContain('export const item = 1');
+    it('evicts a read_symbol a newer plain read covers, but not one carrying callers', () => {
+      const plain = [
+        goal,
+        ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
+        ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
+      ];
+      const r1 = pruneRules(plain, 10);
+      expect(r1.byRule.stale_read_evict).toBe(1);
+      expect(resultAt(r1.messages, 2)).toContain('src/a.ts has a newer version');
+
+      const withCallers = [
+        goal,
+        ...turn(
+          'read_symbol',
+          { symbol: 'orderTotal', depth: 1 },
+          symbolResult('src/a.ts', 7, 40, callers('src/b.ts')),
+        ),
+        ...turn('read', { path: 'src/a.ts' }, rows('a v2')),
+        ...turn('read', { path: 'src/b.ts' }, rows('b v2')),
+      ];
+      expect(pruneRules(withCallers, 10).byRule.stale_read_evict).toBe(0);
+    });
+
+    it('a read_symbol never evicts an earlier plain read of the same file', () => {
+      const msgs = [
+        goal,
+        ...turn('read', { path: 'src/a.ts' }, rows('a v1')),
+        ...turn(
+          'read_symbol',
+          { symbol: 'orderTotal', path: 'src/a.ts' },
+          symbolResult('src/a.ts', 7),
+        ),
+      ];
+      expect(pruneRules(msgs, 10).byRule.stale_read_evict).toBe(0);
+    });
+
+    it('a read_symbol showing the file covers an earlier search', () => {
+      const hits = Array.from(
+        { length: 30 },
+        (_, i) => `src/a.ts:${String(i)}: orderTotal(${'y'.repeat(30)})`,
+      );
+      const msgs = [
+        goal,
+        ...turn('search', { pattern: 'orderTotal' }, hits.join('\n')),
+        ...turn('read_symbol', { symbol: 'orderTotal' }, symbolResult('src/a.ts', 7)),
+      ];
+      expect(pruneRules(msgs, 10).byRule.covered_search).toBe(1);
+    });
   });
-});
+
+  describe('pruneRules narration', () => {
+    it('shortens narration of old turns but keeps the last K turns and signed turns whole', () => {
+      const say = `Let me look at the add function and see what it does with ${'its inputs '.repeat(20)}`;
+      const msgs = [
+        goal,
+        ...turn('bash', { command: 'ls' }, 'a', { say }),
+        ...turn('bash', { command: 'pwd' }, 'b', { say }),
+        ...turn('bash', { command: 'id' }, 'c', { say }),
+      ];
+      const r = pruneRules(msgs, 2);
+      expect(r.byRule.narration).toBe(1);
+      expect(textAt(r.messages, 1).startsWith(PRUNED_PREFIX)).toBe(true);
+      expect(textAt(r.messages, 3)).toBe(say);
+      expect(textAt(r.messages, 5)).toBe(say);
+
+      const signed = msgs.map((m, i) =>
+        i === 1
+          ? { ...m, content: [{ type: 'opaque' as const, provider: 'x', block: {} }, ...m.content] }
+          : m,
+      );
+      expect(pruneRules(signed, 2).byRule.narration).toBe(0);
+    });
+
+    it('leaves small results, earlier stubs and the input alone', () => {
+      const msgs = [
+        goal,
+        ...turn('read', { path: 'src/a.ts' }, 'short'),
+        ...turn('read', { path: 'src/b.ts' }, `[cleared by omnexx: ${'z'.repeat(500)}]`),
+        ...turn('str_replace', { path: 'src/a.ts' }, 'edited'),
+        ...turn('str_replace', { path: 'src/b.ts' }, 'edited'),
+      ];
+      const before = JSON.stringify(msgs);
+      const r = pruneRules(msgs, 10);
+      expect(r.pruned).toBe(0);
+      expect(JSON.stringify(msgs)).toBe(before);
+    });
+
+    it('prunes oversized applied/superseded edit inputs outside keepTurns while keeping recent/signed/standalone failures intact', () => {
+      const bigBody = 'export const item = 1;\n'.repeat(40);
+      const msgs: Message[] = [
+        goal,
+        ...turn('write_file', { path: 'src/old.ts', content: bigBody }, 'wrote 40 lines'),
+        ...turn(
+          'str_replace',
+          { path: 'src/fail.ts', old_str: bigBody, new_str: 'x' },
+          'not found',
+          {
+            isError: true,
+          },
+        ),
+        ...turn(
+          'str_replace',
+          { path: 'src/re.ts', old_str: bigBody, new_str: 'bad' },
+          'not found',
+          {
+            isError: true,
+          },
+        ),
+        ...turn('str_replace', { path: 'src/re.ts', old_str: 'ok', new_str: 'good' }, 'edited'),
+        ...turn('write_file', { path: 'src/recent.ts', content: bigBody }, 'wrote 40 lines'),
+      ];
+      const r = pruneRules(msgs, 2);
+      // old.ts (applied) + re.ts failed (superseded by later edit) compacted; recent.ts kept inside keepTurns=2;
+      // fail.ts standalone failure kept so model still sees what failed.
+      expect(r.byRule.applied_edit_input).toBe(2);
+      const oldCall = r.messages[1]?.content.find((b) => b.type === 'tool_use');
+      expect(oldCall?.type === 'tool_use' ? oldCall.input : undefined).toMatchObject({
+        path: 'src/old.ts',
+      });
+      expect(JSON.stringify(oldCall)).toContain('[pruned by omnexx: applied write_file');
+      expect(JSON.stringify(oldCall)).not.toContain('export const item = 1');
+
+      const failedStandalone = r.messages[3]?.content.find((b) => b.type === 'tool_use');
+      expect(JSON.stringify(failedStandalone)).toContain('export const item = 1');
+
+      const recentCall = r.messages[9]?.content.find((b) => b.type === 'tool_use');
+      expect(JSON.stringify(recentCall)).toContain('export const item = 1');
+
+      // Signed/opaque assistant turn never has tool_use inputs mutated.
+      const withOpaque = msgs.map((m, i) =>
+        i === 1
+          ? {
+              ...m,
+              content: [
+                { type: 'opaque' as const, provider: 'anthropic', block: {} },
+                ...m.content,
+              ],
+            }
+          : m,
+      );
+      const opaqueRes = pruneRules(withOpaque, 2);
+      expect(opaqueRes.byRule.applied_edit_input).toBe(1);
+      expect(JSON.stringify(opaqueRes.messages[1])).toContain('export const item = 1');
+    });
+  });
 });

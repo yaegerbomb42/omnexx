@@ -325,7 +325,9 @@ describe('installDigest', () => {
     const filler = 'the quick brown fox jumps over the lazy dog\n'.repeat(20);
     expect(installDigest(filler, 'x')).toBeUndefined();
     expect(installDigest(`added 5 packages\n${filler}`, 'x')).toBeUndefined();
-    expect(installDigest('npm warn deprecated x@1.0.0: gone\nadded 1 package in 1s\n', 'x')).toBeUndefined();
+    expect(
+      installDigest('npm warn deprecated x@1.0.0: gone\nadded 1 package in 1s\n', 'x'),
+    ).toBeUndefined();
     expect(
       installDigest(`npm is a package manager for JavaScript\n${filler}`, 'x'),
     ).toBeUndefined();

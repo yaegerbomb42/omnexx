@@ -27,9 +27,7 @@ export const SKIP_DIRS = new Set([
 ]);
 
 const schema = z.strictObject({
-  pattern: z
-    .string()
-    .describe('Regex; empty lists files'),
+  pattern: z.string().describe('Regex; empty lists files'),
   glob: z.string().optional().describe('Glob'),
   path: z.string().optional().describe('Directory'),
 });

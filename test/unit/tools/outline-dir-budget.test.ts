@@ -30,7 +30,9 @@ describe('directory outline budget', () => {
     expect(out.isError).toBeUndefined();
     // Budget compliance: the count caps alone returned ~19k chars on this shape.
     expect(out.content.length).toBeLessThanOrEqual(MAX_DIR_CHARS);
-    expect(out.content).toMatch(/^packages \(\d+ files shown; outline a subdirectory for the rest\)/);
+    expect(out.content).toMatch(
+      /^packages \(\d+ files shown; outline a subdirectory for the rest\)/,
+    );
     const lines = out.content.split('\n');
     // Top-level entries pack first: packages/top.ts leads, deep module files follow.
     expect(lines[1]).toContain('packages/top.ts');
@@ -70,7 +72,10 @@ describe('directory outline budget', () => {
   it('leaves a small directory slice unchanged', async () => {
     const root = await tempDir();
     await mkdir(join(root, 'src'), { recursive: true });
-    await writeFile(join(root, 'src/a.ts'), 'export function add(a: number, b: number) { return a + b; }\n');
+    await writeFile(
+      join(root, 'src/a.ts'),
+      'export function add(a: number, b: number) { return a + b; }\n',
+    );
     await writeFile(join(root, 'src/b.ts'), 'export const PI = 3;\n');
     await writeFile(join(root, 'src/c.ts'), 'export class Thing {}\n');
     const ctx = await toolContext(root);

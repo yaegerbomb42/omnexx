@@ -347,23 +347,129 @@ type PyLocal =
   | { kind: 'other' };
 
 const PY_BUILTINS = new Set([
-  'print', 'len', 'range', 'str', 'int', 'float', 'bool', 'list', 'dict', 'set', 'tuple',
-  'frozenset', 'bytes', 'bytearray', 'type', 'isinstance', 'issubclass', 'getattr', 'setattr',
-  'hasattr', 'delattr', 'super', 'object', 'repr', 'id', 'hash', 'iter', 'next', 'enumerate',
-  'zip', 'map', 'filter', 'sorted', 'reversed', 'min', 'max', 'sum', 'abs', 'round', 'open',
-  'input', 'vars', 'dir', 'callable', 'format', 'chr', 'ord', 'hex', 'oct', 'bin', 'divmod',
-  'pow', 'all', 'any', 'breakpoint', 'compile', 'eval', 'exec', 'globals', 'locals',
-  'memoryview', 'slice', 'staticmethod', 'classmethod', 'property', 'complex', 'True', 'False',
+  'print',
+  'len',
+  'range',
+  'str',
+  'int',
+  'float',
+  'bool',
+  'list',
+  'dict',
+  'set',
+  'tuple',
+  'frozenset',
+  'bytes',
+  'bytearray',
+  'type',
+  'isinstance',
+  'issubclass',
+  'getattr',
+  'setattr',
+  'hasattr',
+  'delattr',
+  'super',
+  'object',
+  'repr',
+  'id',
+  'hash',
+  'iter',
+  'next',
+  'enumerate',
+  'zip',
+  'map',
+  'filter',
+  'sorted',
+  'reversed',
+  'min',
+  'max',
+  'sum',
+  'abs',
+  'round',
+  'open',
+  'input',
+  'vars',
+  'dir',
+  'callable',
+  'format',
+  'chr',
+  'ord',
+  'hex',
+  'oct',
+  'bin',
+  'divmod',
+  'pow',
+  'all',
+  'any',
+  'breakpoint',
+  'compile',
+  'eval',
+  'exec',
+  'globals',
+  'locals',
+  'memoryview',
+  'slice',
+  'staticmethod',
+  'classmethod',
+  'property',
+  'complex',
+  'True',
+  'False',
 ]);
 
 const PY_TYPE_BUILTINS = new Set([
-  'int', 'str', 'float', 'bool', 'bytes', 'bytearray', 'list', 'dict', 'set', 'tuple',
-  'frozenset', 'object', 'None', 'True', 'False', 'Any', 'Optional', 'Union', 'Callable',
-  'Iterable', 'Iterator', 'Sequence', 'MutableSequence', 'Mapping', 'MutableMapping',
-  'Awaitable', 'Coroutine', 'Self', 'ClassVar', 'Final', 'Literal', 'Annotated', 'Type',
-  'type', 'complex', 'memoryview', 'range', 'slice', 'NotRequired', 'Required', 'TypedDict',
-  'NamedTuple', 'Protocol', 'Generic', 'TypeVar', 'ParamSpec', 'Concatenate', 'Never',
-  'NoReturn', 'assert_never', 'override', 'dataclass',
+  'int',
+  'str',
+  'float',
+  'bool',
+  'bytes',
+  'bytearray',
+  'list',
+  'dict',
+  'set',
+  'tuple',
+  'frozenset',
+  'object',
+  'None',
+  'True',
+  'False',
+  'Any',
+  'Optional',
+  'Union',
+  'Callable',
+  'Iterable',
+  'Iterator',
+  'Sequence',
+  'MutableSequence',
+  'Mapping',
+  'MutableMapping',
+  'Awaitable',
+  'Coroutine',
+  'Self',
+  'ClassVar',
+  'Final',
+  'Literal',
+  'Annotated',
+  'Type',
+  'type',
+  'complex',
+  'memoryview',
+  'range',
+  'slice',
+  'NotRequired',
+  'Required',
+  'TypedDict',
+  'NamedTuple',
+  'Protocol',
+  'Generic',
+  'TypeVar',
+  'ParamSpec',
+  'Concatenate',
+  'Never',
+  'NoReturn',
+  'assert_never',
+  'override',
+  'dataclass',
 ]);
 
 /** Join masked lines from `start` while brackets are unbalanced (import statements). */
@@ -382,7 +488,12 @@ function joinedStatement(f: IndexedFile, start: number): { text: string; end: nu
   return { text, end: start };
 }
 
-function parsePyImports(f: IndexedFile, indent: number | undefined, from: number, to: number): {
+function parsePyImports(
+  f: IndexedFile,
+  indent: number | undefined,
+  from: number,
+  to: number,
+): {
   bindings: PyNameBinding[];
   stars: { module: string; level: number; line: number }[];
 } {
@@ -424,7 +535,11 @@ function parsePyImports(f: IndexedFile, indent: number | undefined, from: number
         bindings.push({
           line: i + 1,
           name: m[2] ?? full.split('.')[0] ?? '',
-          binding: { kind: 'import-module', module: m[2] ? full : (full.split('.')[0] ?? ''), level: 0 },
+          binding: {
+            kind: 'import-module',
+            module: m[2] ? full : (full.split('.')[0] ?? ''),
+            level: 0,
+          },
         });
       }
       i = end;
@@ -445,7 +560,9 @@ function buildPyFile(f: IndexedFile): PyFileInfo {
   }
   f.masked.forEach((line, i) => {
     if (indentOf(line) !== 0) return;
-    const m = /^\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]*)?=(?!=)\s*(.*)$/.exec(line);
+    const m = /^\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]*)?=(?!=)\s*(.*)$/.exec(
+      line,
+    );
     if (!m) return;
     for (const name of (m[1] ?? '').split(',').map((x) => x.trim())) {
       bindings.push({ line: i + 1, name, binding: { kind: 'assign', rhs: (m[2] ?? '').trim() } });
@@ -457,7 +574,13 @@ function buildPyFile(f: IndexedFile): PyFileInfo {
   const classBySymbol = new Map<Symbol, PyClassInfo>();
   for (const s of f.symbols) {
     if (s.kind !== 'class') continue;
-    const info: PyClassInfo = { s, name: s.name, bases: [], methods: new Map(), attrTypes: new Map() };
+    const info: PyClassInfo = {
+      s,
+      name: s.name,
+      bases: [],
+      methods: new Map(),
+      attrTypes: new Map(),
+    };
     const sig = signatureLines(f, s).join('\n');
     const open = sig.indexOf('(');
     if (open >= 0) {
@@ -481,7 +604,9 @@ function buildPyFile(f: IndexedFile): PyFileInfo {
     if (init) {
       const { end } = spanOf(init);
       for (let n = init.line + 1; n <= end; n++) {
-        const m = /^\s*self\.([A-Za-z_]\w*)\s*(?::\s*([^=]+))?=(?!=)\s*(.*)$/.exec(f.masked[n - 1] ?? '');
+        const m = /^\s*self\.([A-Za-z_]\w*)\s*(?::\s*([^=]+))?=(?!=)\s*(.*)$/.exec(
+          f.masked[n - 1] ?? '',
+        );
         if (!m) continue;
         const fromCall = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/.exec((m[3] ?? '').trim());
         const typed = (m[2] ?? '').trim() || (fromCall?.[1] ?? '');
@@ -497,7 +622,14 @@ function buildPyFile(f: IndexedFile): PyFileInfo {
       if (m && !info.attrTypes.has(m[1] ?? '')) info.attrTypes.set(m[1] ?? '', (m[2] ?? '').trim());
     }
   }
-  return { f, bindings, starImports: imports.stars, classes, classBySymbol, localsCache: new Map() };
+  return {
+    f,
+    bindings,
+    starImports: imports.stars,
+    classes,
+    classBySymbol,
+    localsCache: new Map(),
+  };
 }
 
 function pyInfo(model: RepoModel, f: IndexedFile): PyFileInfo {
@@ -671,7 +803,10 @@ interface PyScope {
 }
 
 /** Parse a Python signature's parameters: names, annotations, return annotation. */
-function pySignature(f: IndexedFile, s: Symbol): {
+function pySignature(
+  f: IndexedFile,
+  s: Symbol,
+): {
   params: { name: string; annotation?: string }[];
   returns?: string;
 } {
@@ -704,7 +839,10 @@ function pySignature(f: IndexedFile, s: Symbol): {
   const tail = sig.slice(close + 1);
   const ret = /->\s*(.+?)\s*:\s*$/.exec(tail.trim());
   const returns = ret
-    ? original.slice(close + 1 + tail.indexOf('->') + 2).replace(/:\s*$/, '').trim()
+    ? original
+        .slice(close + 1 + tail.indexOf('->') + 2)
+        .replace(/:\s*$/, '')
+        .trim()
     : undefined;
   return { params, ...(returns ? { returns } : {}) };
 }
@@ -722,11 +860,17 @@ function pyLocals(model: RepoModel, f: IndexedFile, s: Symbol): PyScope {
   }
   const { end } = spanOf(s);
   const nestedSpans = f.symbols
-    .filter((o) => o !== s && o.line > s.line && o.line <= end && (o.kind === 'def' || o.kind === 'class'))
+    .filter(
+      (o) =>
+        o !== s && o.line > s.line && o.line <= end && (o.kind === 'def' || o.kind === 'class'),
+    )
     .map((o) => ({ s: o, ...spanOf(o) }));
   const inNested = (n: number): boolean => nestedSpans.some((sp) => n > sp.start && n <= sp.end);
   for (const sp of nestedSpans) {
-    if (sp.start > s.line && !nestedSpans.some((o) => o !== sp && sp.start > o.start && sp.start <= o.end)) {
+    if (
+      sp.start > s.line &&
+      !nestedSpans.some((o) => o !== sp && sp.start > o.start && sp.start <= o.end)
+    ) {
       locals.set(sp.s.name, { kind: 'def', s: sp.s });
     }
   }
@@ -741,7 +885,8 @@ function pyLocals(model: RepoModel, f: IndexedFile, s: Symbol): PyScope {
     }
     const nonlocalMatch = /^nonlocal\s+(.+)$/.exec(trimmed);
     if (nonlocalMatch) {
-      for (const name of (nonlocalMatch[1] ?? '').split(',').map((x) => x.trim())) nonlocals.add(name);
+      for (const name of (nonlocalMatch[1] ?? '').split(',').map((x) => x.trim()))
+        nonlocals.add(name);
       continue;
     }
     if (/^(?:import|from)\s/.test(trimmed)) {
@@ -753,7 +898,9 @@ function pyLocals(model: RepoModel, f: IndexedFile, s: Symbol): PyScope {
       }
       continue;
     }
-    const assign = /^\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]*)?=(?!=)\s*(.*)$/.exec(line);
+    const assign = /^\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?::[^=]*)?=(?!=)\s*(.*)$/.exec(
+      line,
+    );
     if (assign) {
       for (const name of (assign[1] ?? '').split(',').map((x) => x.trim())) {
         locals.set(name, { kind: 'assign', rhs: (assign[2] ?? '').trim(), line: n });
@@ -815,16 +962,20 @@ function pyResolveBare(model: RepoModel, f: IndexedFile, line: number, name: str
       if (modFile === 'ambiguous') return unresolved(`import of '${name}' is ambiguous`);
       if (!modFile) {
         const top = local.module.split('.')[0] ?? '';
-        const inRepo = model.files.some((x) => x.file === `${top}.py` || x.file.startsWith(`${top}/`));
+        const inRepo = model.files.some(
+          (x) => x.file === `${top}.py` || x.file.startsWith(`${top}/`),
+        );
         return inRepo || local.level > 0
           ? unresolved(`imported from '${local.module}'; module not found in repo`)
           : external;
       }
-      if (local.kind === 'import-module') return unresolved(`'${name}' is a module, not a callable`);
+      if (local.kind === 'import-module')
+        return unresolved(`'${name}' is a module, not a callable`);
       const hit = pyLookupName(model, modFile, local.orig, 0);
       if (hit.kind === 'def') return { kind: 'def', f: hit.f, s: hit.s };
       if (hit.kind === 'external') return external;
-      if (hit.kind === 'ambiguous') return unresolved(`'${local.orig}' is ambiguous in '${local.module}'`);
+      if (hit.kind === 'ambiguous')
+        return unresolved(`'${local.orig}' is ambiguous in '${local.module}'`);
       return unresolved(`imported from '${local.module}'; no definition there`);
     }
     // param / assign / other local binding
@@ -978,7 +1129,8 @@ function pyResolveChain(
     const hitDef = pyLookupName(model, cur.f, hit.name, 0);
     if (hitDef.kind === 'def') return { kind: 'def', f: hitDef.f, s: hitDef.s };
     if (hitDef.kind === 'external') return external;
-    if (hitDef.kind === 'ambiguous') return unresolved(`'${hit.name}' is ambiguous in '${cur.f.file}'`);
+    if (hitDef.kind === 'ambiguous')
+      return unresolved(`'${hit.name}' is ambiguous in '${cur.f.file}'`);
     return unresolved(`no definition of '${hit.name}' in '${cur.f.file}'`);
   }
   if (cur.kind === 'external') return external;
@@ -994,15 +1146,40 @@ function pyResolveChain(
     if (method) return { kind: 'def', f: method.f, s: method.s };
     return unresolved(`no method '${hit.name}' on ${cls.info.name} or its repo bases`);
   }
-  return pyNamesake(model, hit.name)
-    ? unresolved(`method call; receiver type unknown`)
-    : external;
+  return pyNamesake(model, hit.name) ? unresolved(`method call; receiver type unknown`) : external;
 }
 
 const PY_KEYWORDS = new Set([
-  'if', 'elif', 'for', 'while', 'with', 'assert', 'return', 'yield', 'await', 'lambda', 'not',
-  'and', 'or', 'in', 'is', 'del', 'raise', 'except', 'finally', 'class', 'def', 'import',
-  'from', 'global', 'nonlocal', 'pass', 'break', 'continue', 'try', 'else',
+  'if',
+  'elif',
+  'for',
+  'while',
+  'with',
+  'assert',
+  'return',
+  'yield',
+  'await',
+  'lambda',
+  'not',
+  'and',
+  'or',
+  'in',
+  'is',
+  'del',
+  'raise',
+  'except',
+  'finally',
+  'class',
+  'def',
+  'import',
+  'from',
+  'global',
+  'nonlocal',
+  'pass',
+  'break',
+  'continue',
+  'try',
+  'else',
 ]);
 
 function resolvePyCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resolution {
@@ -1035,9 +1212,7 @@ function resolvePyCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resoluti
       : external;
   }
   if (r.kind === 'chain') return pyResolveChain(model, f, hit, r.parts);
-  return pyNamesake(model, hit.name)
-    ? unresolved('method call; receiver type unknown')
-    : external;
+  return pyNamesake(model, hit.name) ? unresolved('method call; receiver type unknown') : external;
 }
 
 function pySignatureTypes(
@@ -1109,14 +1284,49 @@ interface GoFileInfo {
 }
 
 const GO_BUILTINS = new Set([
-  'append', 'cap', 'clear', 'close', 'complex', 'copy', 'delete', 'imag', 'len', 'make',
-  'max', 'min', 'new', 'panic', 'print', 'println', 'real', 'recover',
+  'append',
+  'cap',
+  'clear',
+  'close',
+  'complex',
+  'copy',
+  'delete',
+  'imag',
+  'len',
+  'make',
+  'max',
+  'min',
+  'new',
+  'panic',
+  'print',
+  'println',
+  'real',
+  'recover',
 ]);
 
 const GO_TYPE_BUILTINS = new Set([
-  'bool', 'byte', 'complex64', 'complex128', 'error', 'float32', 'float64', 'int', 'int8',
-  'int16', 'int32', 'int64', 'rune', 'string', 'uint', 'uint8', 'uint16', 'uint32', 'uint64',
-  'uintptr', 'any', 'comparable',
+  'bool',
+  'byte',
+  'complex64',
+  'complex128',
+  'error',
+  'float32',
+  'float64',
+  'int',
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'rune',
+  'string',
+  'uint',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uintptr',
+  'any',
+  'comparable',
 ]);
 
 function buildGoFile(f: IndexedFile): GoFileInfo {
@@ -1187,7 +1397,10 @@ function goPackageFuncs(model: RepoModel, dir: string): Map<string, { f: Indexed
   return out;
 }
 
-function goPackageTypes(model: RepoModel, dir: string): Map<string, { f: IndexedFile; t: GoTypeInfo }> {
+function goPackageTypes(
+  model: RepoModel,
+  dir: string,
+): Map<string, { f: IndexedFile; t: GoTypeInfo }> {
   const cached = model.goTypesCache.get(dir);
   if (cached) return cached;
   const out = new Map<string, { f: IndexedFile; t: GoTypeInfo }>();
@@ -1366,7 +1579,9 @@ function goLocals(f: IndexedFile, s: Symbol): GoScope {
   const { end } = spanOf(s);
   for (let n = s.line + 1; n <= end; n++) {
     const line = f.masked[n - 1] ?? '';
-    const shortDecl = /^\s*(?:if|for|switch)?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:=/.exec(line);
+    const shortDecl = /^\s*(?:if|for|switch)?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:=/.exec(
+      line,
+    );
     if (shortDecl) {
       const rhs = line.slice(line.indexOf(':=') + 2).trim();
       for (const name of (shortDecl[1] ?? '').split(',').map((x) => x.trim())) {
@@ -1489,7 +1704,32 @@ function goResolveFunc(
   return goPackageFuncs(model, dir).get(parts[1] ?? '');
 }
 
-const GO_KEYWORDS = new Set(['func', 'if', 'for', 'switch', 'select', 'return', 'go', 'defer', 'case', 'range', 'type', 'var', 'const', 'map', 'chan', 'interface', 'struct', 'fallthrough', 'goto', 'break', 'continue', 'else', 'import', 'package']);
+const GO_KEYWORDS = new Set([
+  'func',
+  'if',
+  'for',
+  'switch',
+  'select',
+  'return',
+  'go',
+  'defer',
+  'case',
+  'range',
+  'type',
+  'var',
+  'const',
+  'map',
+  'chan',
+  'interface',
+  'struct',
+  'fallthrough',
+  'goto',
+  'break',
+  'continue',
+  'else',
+  'import',
+  'package',
+]);
 
 function resolveGoCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resolution {
   if (hit.receiver.kind === 'none' && GO_KEYWORDS.has(hit.name)) return external;
@@ -1570,8 +1810,13 @@ function resolveGoCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resoluti
   const local = scope.locals.get(hit.name);
   if (local) {
     const namesake =
-      goPackageFuncs(model, info.dir).has(hit.name) || goPackageTypes(model, info.dir).has(hit.name);
-    return { kind: 'shadowed', namesake, reason: `shadowed by a local in ${enclosing?.name ?? 'scope'}` };
+      goPackageFuncs(model, info.dir).has(hit.name) ||
+      goPackageTypes(model, info.dir).has(hit.name);
+    return {
+      kind: 'shadowed',
+      namesake,
+      reason: `shadowed by a local in ${enclosing?.name ?? 'scope'}`,
+    };
   }
   const fn = goPackageFuncs(model, info.dir).get(hit.name);
   if (fn) return { kind: 'def', f: fn.f, s: fn.s };
@@ -1635,20 +1880,90 @@ interface TsFileInfo {
 }
 
 const TS_GLOBALS = new Set([
-  'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'fetch', 'Promise', 'Error',
-  'TypeError', 'RangeError', 'SyntaxError', 'Array', 'Object', 'String', 'Number', 'Boolean',
-  'Symbol', 'BigInt', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent',
-  'decodeURIComponent', 'encodeURI', 'decodeURI', 'require', 'process', 'console', 'Math',
-  'JSON', 'Date', 'RegExp', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Reflect', 'Proxy', 'Intl',
-  'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'queueMicrotask', 'structuredClone',
-  'atob', 'btoa', 'alert', 'confirm', 'prompt',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'fetch',
+  'Promise',
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'Array',
+  'Object',
+  'String',
+  'Number',
+  'Boolean',
+  'Symbol',
+  'BigInt',
+  'parseInt',
+  'parseFloat',
+  'isNaN',
+  'isFinite',
+  'encodeURIComponent',
+  'decodeURIComponent',
+  'encodeURI',
+  'decodeURI',
+  'require',
+  'process',
+  'console',
+  'Math',
+  'JSON',
+  'Date',
+  'RegExp',
+  'Map',
+  'Set',
+  'WeakMap',
+  'WeakSet',
+  'Reflect',
+  'Proxy',
+  'Intl',
+  'URL',
+  'URLSearchParams',
+  'TextEncoder',
+  'TextDecoder',
+  'queueMicrotask',
+  'structuredClone',
+  'atob',
+  'btoa',
+  'alert',
+  'confirm',
+  'prompt',
 ]);
 
 const TS_TYPE_BUILTINS = new Set([
-  'Promise', 'Array', 'ReadonlyArray', 'Record', 'Map', 'Set', 'Partial', 'Readonly',
-  'Required', 'Pick', 'Omit', 'Error', 'Date', 'RegExp', 'String', 'Number', 'Boolean',
-  'Object', 'Symbol', 'BigInt', 'WeakMap', 'WeakSet', 'Iterable', 'AsyncIterable', 'Iterator',
-  'Generator', 'AsyncGenerator', 'Function', 'IArguments', 'ArrayLike', 'PromiseLike',
+  'Promise',
+  'Array',
+  'ReadonlyArray',
+  'Record',
+  'Map',
+  'Set',
+  'Partial',
+  'Readonly',
+  'Required',
+  'Pick',
+  'Omit',
+  'Error',
+  'Date',
+  'RegExp',
+  'String',
+  'Number',
+  'Boolean',
+  'Object',
+  'Symbol',
+  'BigInt',
+  'WeakMap',
+  'WeakSet',
+  'Iterable',
+  'AsyncIterable',
+  'Iterator',
+  'Generator',
+  'AsyncGenerator',
+  'Function',
+  'IArguments',
+  'ArrayLike',
+  'PromiseLike',
 ]);
 
 function buildTsFile(f: IndexedFile): TsFileInfo {
@@ -1670,13 +1985,18 @@ function buildTsFile(f: IndexedFile): TsFileInfo {
       }
     }
   }
-  for (const m of text.matchAll(/^\s*export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm)) {
+  for (const m of text.matchAll(
+    /^\s*export\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm,
+  )) {
     for (const part of (m[1] ?? '').split(',')) {
       const named = /^\s*(?:type\s+)?(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(part);
-      if (named) reexports.set(named[2] ?? named[1] ?? '', { spec: m[2] ?? '', orig: named[1] ?? '' });
+      if (named)
+        reexports.set(named[2] ?? named[1] ?? '', { spec: m[2] ?? '', orig: named[1] ?? '' });
     }
   }
-  for (const m of text.matchAll(/^\s*(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)/gm)) {
+  for (const m of text.matchAll(
+    /^\s*(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)/gm,
+  )) {
     namespaces.set(m[1] ?? '', m[2] ?? '');
   }
   const topDefs = new Map<string, Symbol>();
@@ -1712,7 +2032,10 @@ function tsModuleFile(model: RepoModel, fromFile: string, spec: string): Indexed
   const candidates = [stem];
   for (const ext of TS_EXTS) candidates.push(`${stem}${ext}`);
   if (/\.(?:js|jsx|mjs|cjs)$/.test(stem)) {
-    candidates.push(stem.replace(/\.(?:js|jsx|mjs|cjs)$/, '.ts'), stem.replace(/\.(?:js|jsx|mjs|cjs)$/, '.tsx'));
+    candidates.push(
+      stem.replace(/\.(?:js|jsx|mjs|cjs)$/, '.ts'),
+      stem.replace(/\.(?:js|jsx|mjs|cjs)$/, '.tsx'),
+    );
   }
   for (const ext of TS_EXTS) candidates.push(`${stem}/index${ext}`);
   for (const cand of candidates) {
@@ -1723,16 +2046,16 @@ function tsModuleFile(model: RepoModel, fromFile: string, spec: string): Indexed
 }
 
 type TsLookup =
-  | { kind: 'def'; f: IndexedFile; s: Symbol }
-  | { kind: 'external' }
-  | { kind: 'missing' };
+  { kind: 'def'; f: IndexedFile; s: Symbol } | { kind: 'external' } | { kind: 'missing' };
 
 function tsLookupName(model: RepoModel, f: IndexedFile, name: string, depth: number): TsLookup {
   if (depth > 4) return { kind: 'missing' };
   const info = tsInfo(model, f);
   if (name === 'default') {
     const def = f.symbols.find(
-      (s) => indentOf(f.lines[s.line - 1] ?? '') === 0 && /export\s+default/.test(f.lines[s.line - 1] ?? ''),
+      (s) =>
+        indentOf(f.lines[s.line - 1] ?? '') === 0 &&
+        /export\s+default/.test(f.lines[s.line - 1] ?? ''),
     );
     return def ? { kind: 'def', f, s: def } : { kind: 'missing' };
   }
@@ -1768,7 +2091,10 @@ function tsLocals(f: IndexedFile, s: Symbol): TsScope {
   const { end } = spanOf(s);
   for (let n = s.line + 1; n <= end; n++) {
     const line = f.masked[n - 1] ?? '';
-    const decl = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=;]+?))?\s*(?:=\s*(.*))?$/.exec(line.trim());
+    const decl =
+      /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=;]+?))?\s*(?:=\s*(.*))?$/.exec(
+        line.trim(),
+      );
     if (decl) {
       locals.set(decl[1] ?? '', {
         ...(decl[2] ? { typeExpr: decl[2].trim() } : {}),
@@ -1848,9 +2174,36 @@ function tsReceiverClass(
 }
 
 const TS_KEYWORDS = new Set([
-  'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'new',
-  'delete', 'void', 'in', 'of', 'instanceof', 'yield', 'do', 'else', 'case', 'throw', 'class',
-  'extends', 'super', 'this', 'import', 'export', 'default', 'const', 'let', 'var',
+  'if',
+  'for',
+  'while',
+  'switch',
+  'catch',
+  'function',
+  'return',
+  'typeof',
+  'await',
+  'new',
+  'delete',
+  'void',
+  'in',
+  'of',
+  'instanceof',
+  'yield',
+  'do',
+  'else',
+  'case',
+  'throw',
+  'class',
+  'extends',
+  'super',
+  'this',
+  'import',
+  'export',
+  'default',
+  'const',
+  'let',
+  'var',
 ]);
 
 function resolveTsCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resolution {
@@ -1986,9 +2339,29 @@ function tsSignatureTypes(
 // ---------------------------------------------------------------------------
 
 const RUST_NOT_CALLS = new Set([
-  'if', 'for', 'while', 'match', 'return', 'sizeof', 'println', 'print', 'eprintln', 'eprint',
-  'format', 'panic', 'todo', 'unimplemented', 'assert', 'assert_eq', 'assert_ne', 'vec',
-  'Some', 'None', 'Ok', 'Err', 'Box',
+  'if',
+  'for',
+  'while',
+  'match',
+  'return',
+  'sizeof',
+  'println',
+  'print',
+  'eprintln',
+  'eprint',
+  'format',
+  'panic',
+  'todo',
+  'unimplemented',
+  'assert',
+  'assert_eq',
+  'assert_ne',
+  'vec',
+  'Some',
+  'None',
+  'Ok',
+  'Err',
+  'Box',
 ]);
 
 function resolveRustCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resolution {
@@ -1999,7 +2372,10 @@ function resolveRustCall(model: RepoModel, f: IndexedFile, hit: CallHit): Resolu
     x.symbols.filter((s) => s.name === hit.name).map((s) => ({ f: x, s })),
   );
   if (all.length === 1 && all[0]) return { kind: 'def', f: all[0].f, s: all[0].s };
-  if (all.length > 1) return unresolved(`${String(all.length)} definitions of '${hit.name}'; Rust paths not resolved`);
+  if (all.length > 1)
+    return unresolved(
+      `${String(all.length)} definitions of '${hit.name}'; Rust paths not resolved`,
+    );
   return unresolved(`no definition of '${hit.name}' in repo`);
 }
 
@@ -2009,7 +2385,17 @@ function rustSignatureTypes(
   s: Symbol,
   blockOf: (f: IndexedFile, s: Symbol) => SourceBlock,
 ): SourceBlock[] {
-  const RUST_BUILTINS = new Set(['Option', 'Result', 'Vec', 'String', 'Self', 'Box', 'Cow', 'Some', 'None']);
+  const RUST_BUILTINS = new Set([
+    'Option',
+    'Result',
+    'Vec',
+    'String',
+    'Self',
+    'Box',
+    'Cow',
+    'Some',
+    'None',
+  ]);
   const sig = signatureLines(f, s).join('\n');
   const names = new Set(sig.match(/\b[A-Z]\w*\b/g) ?? []);
   const out: SourceBlock[] = [];

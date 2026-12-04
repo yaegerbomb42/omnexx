@@ -331,9 +331,15 @@ class ChildPtyBackend implements PtyBackend {
     // the child's exit raises EPIPE asynchronously, and an 'error' event
     // with no listener crashes the whole host process. These stay attached
     // for the child's lifetime; real failures still surface via 'exit'.
-    child.stdin.on('error', () => { /* swallow EPIPE */ });
-    child.stdout.on('error', () => { /* swallow EPIPE */ });
-    child.stderr.on('error', () => { /* swallow EPIPE */ });
+    child.stdin.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stdout.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stderr.on('error', () => {
+      /* swallow EPIPE */
+    });
     child.stdout.on('data', (buf: Buffer) => {
       this.emitData(buf.toString('utf8'));
     });

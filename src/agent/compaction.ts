@@ -261,11 +261,7 @@ function readSupersededByEditThenRead(path: string, later: readonly OrderEntry[]
   let sawEdit = false;
   for (const l of later) {
     if (EDIT_TOOLS.has(l.call.name) && field(l.call.input, 'path') === path) sawEdit = true;
-    else if (
-      sawEdit &&
-      READ_TOOLS.has(l.call.name) &&
-      l.shownTargets.some((t) => t.path === path)
-    )
+    else if (sawEdit && READ_TOOLS.has(l.call.name) && l.shownTargets.some((t) => t.path === path))
       return true;
   }
   return false;
@@ -347,9 +343,7 @@ function readReason(r: OrderEntry, later: readonly OrderEntry[]): string | undef
   if (r.hasRefs) return undefined;
   const targets = r.shownTargets;
   if (!targets.length) return undefined;
-  const laterTargets = later.flatMap((l) =>
-    READ_TOOLS.has(l.call.name) ? l.shownTargets : [],
-  );
+  const laterTargets = later.flatMap((l) => (READ_TOOLS.has(l.call.name) ? l.shownTargets : []));
   // A batched read is superseded only when every file it shows was read again later (covering
   // range) or edited and read again; one uncovered file keeps the whole result.
   const kinds = targets.map((t) =>
@@ -650,7 +644,8 @@ function prune(messages: Message[], settings: CompactionSettings, emit: Emit, fo
   const after = contextTokens(r.messages);
   if (!force && tokens <= settings.clearAt) {
     const firstDiff = firstChangedMessageIndex(messages, r.messages);
-    const bustedTokens = firstDiff < r.messages.length ? contextTokens(r.messages.slice(firstDiff)) : 0;
+    const bustedTokens =
+      firstDiff < r.messages.length ? contextTokens(r.messages.slice(firstDiff)) : 0;
     const freedTokens = Math.max(0, tokens - after);
     // Keep 6-turn amortization math: 0.1x cache savings across 6 turns must exceed 0.9x suffix miss cost.
     if (freedTokens * 6 * CACHED_PRICE <= bustedTokens * (1 - CACHED_PRICE)) {

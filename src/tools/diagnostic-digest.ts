@@ -11,6 +11,8 @@
  * shown + elided always equals the parsed total, and the full output stays in read_log.
  */
 
+import { compareCodeUnits } from '../providers/cache-pinning.js';
+
 const MAX_DIGEST_CHARS = 1500;
 const MAX_MESSAGE_CHARS = 160;
 const MIN_DIAGNOSTICS = 3;
@@ -219,13 +221,10 @@ function groupByFile(diags: readonly Diagnostic[]): FileGroup[] {
   }
 
   const firstFile = diags[0]?.file;
-  const rank = (g: FileGroup): number =>
-    g.file === firstFile ? 0 : g.rootCandidate ? 1 : 2;
+  const rank = (g: FileGroup): number => (g.file === firstFile ? 0 : g.rootCandidate ? 1 : 2);
   return groups.sort(
     (a, b) =>
-      rank(a) - rank(b) ||
-      b.errors - a.errors ||
-      (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
+      rank(a) - rank(b) || b.errors - a.errors || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
   );
 }
 
@@ -242,7 +241,7 @@ function renderEntry(e: Entry): string {
 function patternKey(g: FileGroup): string {
   return g.entries
     .map((e) => `${e.rep.severity}|${signatureOf(e.rep)}|${String(e.count)}`)
-    .sort()
+    .sort(compareCodeUnits)
     .join('\n');
 }
 

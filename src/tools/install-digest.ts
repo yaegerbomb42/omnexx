@@ -131,16 +131,14 @@ function npmDigest(lines: readonly string[], text: string): Section[] | undefine
   const duration = /\bin ([\d.]+(?:ms|s|m))\b/.exec(text)?.[1];
   const audit = auditLine(text);
   const auditOnly = !failed && totals.length === 0 && audit !== undefined;
-  if (!failed && totals.length === 0 && !auditOnly && !/\bup to date\b/.test(text)) return undefined;
+  if (!failed && totals.length === 0 && !auditOnly && !/\bup to date\b/.test(text))
+    return undefined;
 
   const header = failed
     ? `npm install: FAILED${code ? ` (${code})` : ''}`
     : auditOnly
       ? `npm audit: ${audit.replace(/^audit: /, '')}`
-      : `npm install: OK — ${[
-          /\bup to date\b/.test(text) ? 'up to date' : '',
-          ...totals,
-        ]
+      : `npm install: OK — ${[/\bup to date\b/.test(text) ? 'up to date' : '', ...totals]
           .filter(Boolean)
           .join(', ')}${duration ? ` in ${duration}` : ''}`;
 
@@ -153,8 +151,8 @@ function npmDigest(lines: readonly string[], text: string): Section[] | undefine
         !/^code \S+$/.test(b) &&
         !/^\d{3}$/.test(b.trim()) &&
         !/^\d{3} (?:Note that|tarball,)/.test(b) &&
-        !b.startsWith("A complete log of this run") &&
-        !b.startsWith("For a full report see:") &&
+        !b.startsWith('A complete log of this run') &&
+        !b.startsWith('For a full report see:') &&
         !/^\/\S*\.npm\/_logs\//.test(b),
     );
     let rendered: string[];
@@ -163,13 +161,13 @@ function npmDigest(lines: readonly string[], text: string): Section[] | undefine
       rendered = [
         ...meaningful.filter(
           (b) =>
-            b.startsWith("While resolving:") ||
-            b.startsWith("Found:") ||
+            b.startsWith('While resolving:') ||
+            b.startsWith('Found:') ||
             b.includes('Could not resolve dependency'),
         ),
         ...peers.slice(0, 3).map((b) => `  ${b}`),
         ...(peers.length > 3 ? [`  … ${String(peers.length - 3)} more peer conflicts in log`] : []),
-        ...meaningful.filter((b) => b.startsWith("Fix the upstream")).slice(0, 1),
+        ...meaningful.filter((b) => b.startsWith('Fix the upstream')).slice(0, 1),
       ];
       const elided = meaningful.length - rendered.length;
       if (elided > 0) rendered.push(`… ${String(elided)} tree lines in log`);
@@ -285,10 +283,7 @@ function pnpmDigest(lines: readonly string[], text: string): Section[] | undefin
       if (line.trim() !== '')
         block.push(
           clip(
-            line.replace(
-              /(direct dependency of )\/\S+/,
-              (_m, pre: string) => `${pre}this project`,
-            ),
+            line.replace(/(direct dependency of )\/\S+/, (_m, pre: string) => `${pre}this project`),
             200,
           ),
         );
@@ -346,7 +341,7 @@ function pnpmDigest(lines: readonly string[], text: string): Section[] | undefin
 
 function yarnDigest(lines: readonly string[], text: string): Section[] | undefined {
   const verb = /^yarn (install|add|remove|upgrade) v[\d.]+/m.exec(text)?.[1] ?? 'install';
-  const errorLines = lines.filter((l) => l.startsWith("error "));
+  const errorLines = lines.filter((l) => l.startsWith('error '));
   const duration = /^Done in ([\d.]+s)\./m.exec(text)?.[1];
   const saved = /success Saved (\d+) new dependencies/.exec(text)?.[1];
   const failed = errorLines.length > 0;
@@ -367,9 +362,7 @@ function yarnDigest(lines: readonly string[], text: string): Section[] | undefin
 
   const retries = lines.filter((l) => l.includes('Retrying...')).length;
   const warnings = dedupe(
-    lines
-      .map((l) => /^warning (.*)$/.exec(l)?.[1])
-      .filter((w): w is string => w !== undefined),
+    lines.map((l) => /^warning (.*)$/.exec(l)?.[1]).filter((w): w is string => w !== undefined),
   ).slice(0, 5);
   const warnText = [
     ...(retries >= 2 ? [`network trouble: retried ${String(retries)}x`] : []),
@@ -380,8 +373,8 @@ function yarnDigest(lines: readonly string[], text: string): Section[] | undefin
   const direct: string[] = [];
   let inDirect = false;
   for (const line of lines) {
-    if (line.startsWith("info Direct dependencies")) inDirect = true;
-    else if (inDirect && line.startsWith("info ")) inDirect = false;
+    if (line.startsWith('info Direct dependencies')) inDirect = true;
+    else if (inDirect && line.startsWith('info ')) inDirect = false;
     else if (inDirect) {
       const m = /[├└]─ ((?:@[\w.-]+\/)?[\w.-]+)@(\S+)/.exec(line);
       if (m) direct.push(`${m[1]}@${m[2]}`);
@@ -407,11 +400,11 @@ function yarnBerryDigest(lines: readonly string[], text: string): Section[] | un
     ? 'yarn install: FAILED'
     : `yarn install: OK${duration ? ` — done in ${duration}` : ''}`;
   const sections: Section[] = [{ priority: 100, text: header }];
-  const rendered = dedupe(
-    problems.map((m) => clip((m[2] ?? '').replace(/^│\s*/, ''), 200)),
-  ).slice(0, 5);
-  if (rendered.length > 0)
-    sections.push({ priority: failed ? 90 : 50, text: rendered.join('\n') });
+  const rendered = dedupe(problems.map((m) => clip((m[2] ?? '').replace(/^│\s*/, ''), 200))).slice(
+    0,
+    5,
+  );
+  if (rendered.length > 0) sections.push({ priority: failed ? 90 : 50, text: rendered.join('\n') });
   return sections;
 }
 

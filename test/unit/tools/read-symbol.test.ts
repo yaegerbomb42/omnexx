@@ -423,10 +423,7 @@ describe('read_symbol slice via the TypeScript language service', () => {
 describe('read_symbol batch (symbols)', () => {
   it('reads several definitions in one call under one budget', async () => {
     const { ctx } = await repo(TS_FILES);
-    const r = await readSymbolTool.run(
-      { symbols: ['orderTotal', 'lineCents', 'checkout'] },
-      ctx,
-    );
+    const r = await readSymbolTool.run({ symbols: ['orderTotal', 'lineCents', 'checkout'] }, ctx);
     expect(r.isError).toBeFalsy();
     expect(r.content).toContain('=== orderTotal ===');
     expect(r.content).toContain('src/price.ts:7-11');
@@ -449,7 +446,9 @@ describe('read_symbol batch (symbols)', () => {
 
   it('rejects symbol+symbols together, neither, and oversized batches', async () => {
     const { ctx } = await repo(TS_FILES);
-    expect((await readSymbolTool.run({}, ctx)).content).toMatch(/pass symbol \(one name\) or symbols/);
+    expect((await readSymbolTool.run({}, ctx)).content).toMatch(
+      /pass symbol \(one name\) or symbols/,
+    );
     expect(
       (await readSymbolTool.run({ symbol: 'orderTotal', symbols: ['lineCents'] }, ctx)).content,
     ).toMatch(/not both/);
@@ -573,7 +572,11 @@ describe('symbolShownTargets / symbolRefFiles (prune coverage)', () => {
   });
 
   it('ambiguous and missing results show no byte blocks', () => {
-    expect(symbolShownTargets('2 definitions named helper; call again with path set to one:\n  src/a.ts:3  function helper() {}')).toEqual([]);
+    expect(
+      symbolShownTargets(
+        '2 definitions named helper; call again with path set to one:\n  src/a.ts:3  function helper() {}',
+      ),
+    ).toEqual([]);
     expect(symbolShownTargets('no definition of nope.')).toEqual([]);
     expect(symbolRefFiles('no definition of nope.')).toEqual([]);
   });

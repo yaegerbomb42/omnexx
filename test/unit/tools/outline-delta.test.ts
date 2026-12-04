@@ -71,7 +71,7 @@ const PY_FILE = [
   '',
   '',
   'def summarize(cfg):',
-  '    return f"{cfg[\'name\']}:{cfg[\'retries\']}"',
+  "    return f\"{cfg['name']}:{cfg['retries']}\"",
   '',
 ].join('\n');
 
@@ -97,7 +97,8 @@ describe('outlineDelta', () => {
 
   it('reports an added symbol with its range and the new line count', () => {
     const after =
-      TS_FILE + '\nexport function reset(cfg: Config): Config {\n  return { ...cfg, retries: 0 };\n}\n';
+      TS_FILE +
+      '\nexport function reset(cfg: Config): Config {\n  return { ...cfg, retries: 0 };\n}\n';
     const d = outlineDelta(TS_FILE, after, 'src/f.ts');
     expect(d).toContain('outline delta (file now 39 lines):');
     expect(d).toContain('+ function reset (lines 36-38)');
@@ -128,7 +129,8 @@ describe('outlineDelta', () => {
   });
 
   it('falls back to remove plus add when a rename also shifted', () => {
-    const after = "import { join } from 'node:path';\n" + TS_FILE.replace('loadConfig', 'readConfig');
+    const after =
+      "import { join } from 'node:path';\n" + TS_FILE.replace('loadConfig', 'readConfig');
     const d = outlineDelta(TS_FILE, after, 'src/f.ts');
     expect(d).toContain('- function loadConfig (was lines 10-12)');
     expect(d).toContain('+ function readConfig (lines 11-13)');
@@ -146,7 +148,8 @@ describe('outlineDelta', () => {
   });
 
   it('compresses an insert-at-top into one shifted line', () => {
-    const after = "import { join } from 'node:path';\nimport { existsSync } from 'node:fs';\n" + TS_FILE;
+    const after =
+      "import { join } from 'node:path';\nimport { existsSync } from 'node:fs';\n" + TS_FILE;
     const d = outlineDelta(TS_FILE, after, 'src/f.ts');
     expect(d.split('\n').filter((l) => l.startsWith('shifted'))).toHaveLength(1);
     expect(d).toContain('shifted +2: interface Config');
@@ -281,7 +284,10 @@ describe('outline delta in edit results', () => {
       {
         path: 'src/f.ts',
         edits: [
-          { old_str: 'export const DEFAULT_RETRIES = 3;', new_str: 'export const DEFAULT_RETRIES = 5;' },
+          {
+            old_str: 'export const DEFAULT_RETRIES = 3;',
+            new_str: 'export const DEFAULT_RETRIES = 5;',
+          },
           {
             old_str: 'export function summarize',
             new_str: 'export function describe',
@@ -326,7 +332,12 @@ describe('outline delta in edit results', () => {
     );
     expect(structural.content).toContain('~ function loadConfig (lines 10-12 → lines 10-13)');
     const plain = await replaceLinesTool.run(
-      { path: 'src/f.ts', start: 11, end: 11, new_text: '  const name = path.trim().toLowerCase();' },
+      {
+        path: 'src/f.ts',
+        start: 11,
+        end: 11,
+        new_text: '  const name = path.trim().toLowerCase();',
+      },
       ctx,
     );
     expect(plain.content).not.toContain('outline delta');

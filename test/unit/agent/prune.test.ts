@@ -154,7 +154,12 @@ describe('pruneSuperseded: dead weight out, without a model', () => {
       // Ranged re-reads: they don't cover the full earlier reads, so the edit path is what fires.
       ...step(
         'read',
-        { files: [{ path: 'src/a.ts', start: 1, end: 5 }, { path: 'src/b.ts', start: 1, end: 5 }] },
+        {
+          files: [
+            { path: 'src/a.ts', start: 1, end: 5 },
+            { path: 'src/b.ts', start: 1, end: 5 },
+          ],
+        },
         big('a+b v2'),
       ),
     ];

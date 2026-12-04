@@ -65,7 +65,15 @@ function segments(command: string): string[] {
       i++;
       continue;
     }
-    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '\n' || ch === '`') {
+    if (
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '\n' ||
+      ch === '`'
+    ) {
       out.push(cur);
       cur = '';
       continue;
@@ -130,7 +138,9 @@ function effectiveHead(segment: string): string {
   for (;;) {
     const head = basename(argv[0] ?? '');
     if (head === 'env') {
-      argv = stripAssignments(skipFlags(argv.slice(1), new Set(['-u', '--unset', '-C', '--chdir'])));
+      argv = stripAssignments(
+        skipFlags(argv.slice(1), new Set(['-u', '--unset', '-C', '--chdir'])),
+      );
       continue;
     }
     if (head === 'nice') {

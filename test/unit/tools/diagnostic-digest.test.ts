@@ -76,14 +76,18 @@ function prettyCascade(): string {
   );
   for (const f of ['z1', 'z2'] as const) blocks.push(...fileBlocks(f));
   blocks.push(
-    ['Found 37 errors in 7 files.', '', 'Errors  Files', '     6  src/a1.ts:4', '     1  src/m-types.ts:4'].join(
-      '\n',
-    ),
+    [
+      'Found 37 errors in 7 files.',
+      '',
+      'Errors  Files',
+      '     6  src/a1.ts:4',
+      '     1  src/m-types.ts:4',
+    ].join('\n'),
   );
   return blocks.join('\n');
 }
 
-const ROOT = "src/m-types.ts:4:12";
+const ROOT = 'src/m-types.ts:4:12';
 
 describe('diagnostic digest: tsc cascade', () => {
   it('parses every plain diagnostic with exact counts', () => {
@@ -187,7 +191,9 @@ describe('diagnostic digest: fallbacks and other compilers', () => {
   it('returns undefined for non-diagnostic output (timestamps are not files)', () => {
     expect(diagnosticDigest('hello\nworld\n', 'cmd-1')).toBeUndefined();
     expect(parseDiagnostics('12:30:45: error: something happened')).toHaveLength(0);
-    expect(diagnosticDigest('12:30:45: error: x\n12:30:46: error: y\n12:30:47: error: z', 'c')).toBeUndefined();
+    expect(
+      diagnosticDigest('12:30:45: error: x\n12:30:46: error: y\n12:30:47: error: z', 'c'),
+    ).toBeUndefined();
   });
 
   it('parses eslint stylish output grouped by file with rule codes', () => {

@@ -3,21 +3,9 @@ import { realpathSync } from 'node:fs';
 import { normalize, resolve } from 'node:path';
 
 export const acceptanceContractSchema = z.strictObject({
-  targetFiles: z
-    .array(z.string().min(1))
-    .min(1)
-    .max(20)
-    .describe('Relative file paths to edit'),
-  hypothesis: z
-    .string()
-    .min(10)
-    .max(2_000)
-    .describe('Root cause / approach'),
-  verificationCommand: z
-    .string()
-    .min(3)
-    .max(1_000)
-    .describe('Shell test command'),
+  targetFiles: z.array(z.string().min(1)).min(1).max(20).describe('Relative file paths to edit'),
+  hypothesis: z.string().min(10).max(2_000).describe('Root cause / approach'),
+  verificationCommand: z.string().min(3).max(1_000).describe('Shell test command'),
 });
 
 export type AcceptanceContract = z.infer<typeof acceptanceContractSchema>;

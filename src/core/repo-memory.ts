@@ -59,7 +59,9 @@ export function mergeNotes(
   }
   const order = (n: Note): number => (n.type === 'env' ? 1 : 0);
   while (next.length > 1 && estimateTokens(renderNotes(next)) > maxTokens) {
-    const victim = [...next].sort((a, b) => order(a) - order(b) || compareCodeUnits(a.date, b.date))[0];
+    const victim = [...next].sort(
+      (a, b) => order(a) - order(b) || compareCodeUnits(a.date, b.date),
+    )[0];
     next = next.filter((n) => n !== victim);
   }
   return next;

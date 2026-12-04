@@ -275,7 +275,9 @@ async function runCase(
 
 function printTable(title: string, rows: CaseResult[]): { full: number; slice: number } {
   console.log(`\n## ${title}\n`);
-  console.log('| case | full-file tok | AST-slice tok | slice repeat (lease) | reduction | 1-hop sigs |');
+  console.log(
+    '| case | full-file tok | AST-slice tok | slice repeat (lease) | reduction | 1-hop sigs |',
+  );
   console.log('|---|---:|---:|---:|---:|---:|');
   let fullTotal = 0;
   let sliceTotal = 0;

@@ -73,10 +73,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
     const probe = await probeProvider(io, { provider }).catch(() => undefined);
     if (probe?.models[0]) suggested = `${provider}:${probe.models[0]}`;
   } else {
-    const key = await readSecret(
-      io,
-      'Paste an API key (or type "free" for Omnexx hosted trial): ',
-    );
+    const key = await readSecret(io, 'Paste an API key (or type "free" for Omnexx hosted trial): ');
     if (!key?.trim()) {
       println(
         io.stdout,

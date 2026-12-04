@@ -27,11 +27,7 @@ export const MAX_BATCH = 6;
 const TS_TIMEOUT_MS = 8_000;
 
 const schema = z.strictObject({
-  symbol: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('Symbol name'),
+  symbol: z.string().min(1).optional().describe('Symbol name'),
   symbols: z
     .array(z.string().min(1))
     .min(1)
@@ -232,7 +228,12 @@ export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
 
   // 6. Calls that could not be proven, with the reason.
   if (r.unresolvedTotal) {
-    add([sectionHeader('Unresolved', r.unresolvedTotal, unresolvedShown.length), ...unresolvedShown].join('\n'));
+    add(
+      [
+        sectionHeader('Unresolved', r.unresolvedTotal, unresolvedShown.length),
+        ...unresolvedShown,
+      ].join('\n'),
+    );
   }
 
   // 7. One overflow line counting everything left out.

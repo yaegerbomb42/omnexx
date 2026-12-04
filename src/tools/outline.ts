@@ -6,7 +6,14 @@ import { fileFingerprint, FingerprintCache, treeSignature } from '../guard/file-
 import { isSecretPath } from '../security/paths.js';
 import { openError } from './did-you-mean.js';
 import { SKIP_DIRS } from './search.js';
-import { fail, ok, specialFileLabel, type Tool, type ToolContext, type ToolOutput } from './types.js';
+import {
+  fail,
+  ok,
+  specialFileLabel,
+  type Tool,
+  type ToolContext,
+  type ToolOutput,
+} from './types.js';
 
 export interface Symbol {
   line: number;
@@ -276,10 +283,7 @@ function topLevelSymbols(symbols: readonly Symbol[]): Symbol[] {
 }
 
 /** At most `max` symbols, top-level first, presented in line order; the rest are counted. */
-function packSymbols(
-  symbols: readonly Symbol[],
-  max: number,
-): { shown: Symbol[]; hidden: number } {
+function packSymbols(symbols: readonly Symbol[], max: number): { shown: Symbol[]; hidden: number } {
   if (symbols.length <= max) return { shown: [...symbols], hidden: 0 };
   const top = topLevelSymbols(symbols);
   const chosen = new Set<Symbol>(top.slice(0, max));
@@ -491,12 +495,22 @@ export function outlineDelta(before: string, after: string, path?: string): stri
     if (j < 0) continue;
     const a = added[j];
     if (!a) continue;
-    entries.push({ at: a.line, rank: 0, text: `~ ${a.kind} ${b.name} → ${a.name} (${rangeOf(a)})`, changes: 1 });
+    entries.push({
+      at: a.line,
+      rank: 0,
+      text: `~ ${a.kind} ${b.name} → ${a.name} (${rangeOf(a)})`,
+      changes: 1,
+    });
     removed.splice(i, 1);
     added.splice(j, 1);
   }
   for (const a of added)
-    entries.push({ at: a.line, rank: 1, text: `+ ${a.kind} ${a.name} (${rangeOf(a)})`, changes: 1 });
+    entries.push({
+      at: a.line,
+      rank: 1,
+      text: `+ ${a.kind} ${a.name} (${rangeOf(a)})`,
+      changes: 1,
+    });
   for (const { b, a } of spanChanged)
     entries.push({
       at: a.line,
@@ -538,7 +552,12 @@ export function outlineDelta(before: string, after: string, path?: string): stri
     }
   }
   for (const b of removed)
-    entries.push({ at: b.line, rank: 4, text: `- ${b.kind} ${b.name} (was ${rangeOf(b)})`, changes: 1 });
+    entries.push({
+      at: b.line,
+      rank: 4,
+      text: `- ${b.kind} ${b.name} (was ${rangeOf(b)})`,
+      changes: 1,
+    });
 
   if (!entries.length) return '';
   entries.sort((x, y) => x.at - y.at || x.rank - y.rank);
@@ -624,10 +643,7 @@ export const _internal = {
 };
 
 const schema = z.strictObject({
-  path: z
-    .string()
-    .optional()
-    .describe('File or directory'),
+  path: z.string().optional().describe('File or directory'),
   paths: z
     .array(z.string())
     .min(1)
@@ -809,7 +825,12 @@ async function outlineData(path: string, ctx: ToolContext): Promise<OutlineSecti
     const abs = ctx.jail.resolve(path, 'read');
     const special = await specialFileLabel(abs);
     if (special)
-      return { path, totalLines: 0, symbols: [], error: `${path} is not a regular file (${special}); not outlined` };
+      return {
+        path,
+        totalLines: 0,
+        symbols: [],
+        error: `${path} is not a regular file (${special}); not outlined`,
+      };
     const fp = await fileFingerprint(abs);
     if (fp) {
       const hit = sectionReplay.get(`file:${abs}`, fp);
@@ -858,8 +879,7 @@ async function outlineTarget(path: string, ctx: ToolContext): Promise<ToolOutput
 
 export const outlineTool: Tool<typeof schema> = {
   name: 'outline',
-  description:
-    "A file's symbols with line numbers, or a directory's map.",
+  description: "A file's symbols with line numbers, or a directory's map.",
   schema,
   readOnly: true,
   concurrent: true,

@@ -220,9 +220,11 @@ function overviewTag(
   if (named.length === 1 && only?.symbol && only.n === rows.length)
     return `  [in ${only.symbol.kind} ${only.symbol.name} (${symbolRange(only.symbol)})]`;
   const sorted = [...buckets.values()].sort((a, b) => b.n - a.n);
-  const shown = sorted.slice(0, MAX_OVERVIEW_SYMBOLS).map((b) =>
-    b.symbol ? `${b.symbol.kind} ${b.symbol.name}×${String(b.n)}` : `top-level×${String(b.n)}`,
-  );
+  const shown = sorted
+    .slice(0, MAX_OVERVIEW_SYMBOLS)
+    .map((b) =>
+      b.symbol ? `${b.symbol.kind} ${b.symbol.name}×${String(b.n)}` : `top-level×${String(b.n)}`,
+    );
   const rest = sorted.length - shown.length;
   return `  [${shown.join(', ')}${rest > 0 ? `, +${String(rest)} more` : ''}]`;
 }

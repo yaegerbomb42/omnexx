@@ -1580,9 +1580,7 @@ export class AutonomousDaemon {
     }
     // Dispose the task context (sandbox session cleanup, awaited) BEFORE
     // the worktree is destroyed, so no sandboxed process holds it.
-    await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
-      () => undefined,
-    );
+    await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(() => undefined);
     await this.releaseWorktree(task).catch(() => undefined);
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);

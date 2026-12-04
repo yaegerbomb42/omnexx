@@ -50,10 +50,7 @@ export interface TurnTimeout {
  * `parent` may be undefined (planner without a daemon signal): the timeout
  * alone bounds the call.
  */
-export function turnTimeoutSignal(
-  parent: AbortSignal | undefined,
-  timeoutMs: number,
-): TurnTimeout {
+export function turnTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): TurnTimeout {
   if (timeoutMs <= 0) {
     return {
       signal: parent ?? new AbortController().signal,

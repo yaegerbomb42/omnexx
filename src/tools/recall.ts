@@ -11,8 +11,7 @@ const SNIPPET_CHARS = 800;
 
 export const recallTool: Tool<typeof schema> = {
   name: 'recall',
-  description:
-    "Search this run's full history. Use before redoing work.",
+  description: "Search this run's full history. Use before redoing work.",
   schema,
   readOnly: true,
   concurrent: true,

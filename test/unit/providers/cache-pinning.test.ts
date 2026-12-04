@@ -195,7 +195,9 @@ describe('cache pinning', () => {
       ttl: '5m',
     });
     const marked = params.messages.map((m) =>
-      Boolean((m.content[m.content.length - 1] as { cache_control?: unknown } | undefined)?.cache_control),
+      Boolean(
+        (m.content[m.content.length - 1] as { cache_control?: unknown } | undefined)?.cache_control,
+      ),
     );
     expect(marked).toEqual([true, false, false, false, true]);
   });

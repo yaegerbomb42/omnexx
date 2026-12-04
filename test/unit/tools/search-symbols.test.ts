@@ -145,10 +145,7 @@ describe('formatHits overview with symbol tags', () => {
 
   it('summarizes a file whose matches all sit in one symbol, with its range', () => {
     const lines = [...rgLines('src/a.ts', 30), ...rgLines('src/b.ts', 15)];
-    const out = formatHits(
-      lines,
-      new Map([['src/a.ts', [sym(5, 400, 'function', 'foo')]]]),
-    );
+    const out = formatHits(lines, new Map([['src/a.ts', [sym(5, 400, 'function', 'foo')]]]));
     expect(out).toContain('src/a.ts (30)  10:  match  [in function foo (lines 5-400)]');
     expect(out).toContain('src/b.ts (15)  10:  match');
     expect(out).not.toContain('src/b.ts (15)  10:  match  [');
@@ -163,9 +160,7 @@ describe('formatHits overview with symbol tags', () => {
     ];
     const out = formatHits(
       lines,
-      new Map([
-        ['src/a.ts', [sym(5, 40, 'function', 'foo'), sym(45, 60, 'function', 'bar')]],
-      ]),
+      new Map([['src/a.ts', [sym(5, 40, 'function', 'foo'), sym(45, 60, 'function', 'bar')]]]),
     );
     expect(out).toContain('[function foo×2, function bar×1, top-level×1]');
   });
@@ -281,8 +276,7 @@ describe('search tool symbol tags', () => {
     const root = await tempDir();
     await mkdir(join(root, 'src'));
     for (let i = 0; i < 26; i++) {
-      const body =
-        i === 25 ? '  const a = needle;\n  return needle + a;\n' : '  return needle;\n';
+      const body = i === 25 ? '  const a = needle;\n  return needle + a;\n' : '  return needle;\n';
       await writeFile(
         join(root, `src/f${String(i)}.ts`),
         `export function fn${String(i)}() {\n${body}}\n`,
