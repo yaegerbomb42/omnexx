@@ -22,10 +22,10 @@ import { fail, ok, resolvePath, type Tool } from './types.js';
 const MAX_RESULT_CHARS = 4_000;
 
 const schema = z.strictObject({
-  symbol: z.string().min(1).describe('Top-level symbol to move'),
+  symbol: z.string().min(1).describe('Symbol'),
   from: z.string().describe('File defining it'),
   to: z.string().describe('Destination file'),
-  shim: z.boolean().optional().describe('Keep a re-export in from'),
+  shim: z.boolean().optional().describe('Re-export shim'),
 });
 
 export interface CommitResult {

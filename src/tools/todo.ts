@@ -60,7 +60,7 @@ export function todoNudge(open: readonly TodoItem[]): string {
  */
 export const todoTool: Tool<typeof schema> = {
   name: 'todo',
-  description: 'Checklist of current steps, shown to the user.',
+  description: 'Step checklist',
   schema,
   readOnly: true,
   normalize: normalizeTodo,

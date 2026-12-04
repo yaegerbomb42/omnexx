@@ -37,7 +37,7 @@ const schema = z.strictObject({
     .min(1)
     .max(MAX_BATCH)
     .optional()
-    .describe(`Names in one call (max ${String(MAX_BATCH)})`),
+    .describe(`Names (max ${String(MAX_BATCH)})`),
   path: z.string().optional().describe('Definition file'),
   depth: z
     .union([z.literal(0), z.literal(1), z.literal(2)])

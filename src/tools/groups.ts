@@ -16,6 +16,7 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     'multi_edit',
     'replace_lines',
     'move_symbol',
+    'apply_patch',
     'write_file',
   ],
   /** Shell commands */

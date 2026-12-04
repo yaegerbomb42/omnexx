@@ -18,7 +18,7 @@ const schema = z.strictObject({
 export const taskTool: Tool<typeof schema> = {
   name: 'task',
   description:
-    'Hand a read-only question to an isolated helper agent. It reads/searches/queries docs and returns a compact summary (findings, key files, confidence). Parallel calls run together. Helpers never edit or run commands.',
+    'Hand a read-only question to an isolated helper agent; returns a compact summary (findings, key files, confidence). Parallel calls run together. Helpers never edit or run commands.',
   schema,
   readOnly: true,
   async run(input, ctx) {

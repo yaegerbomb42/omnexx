@@ -788,7 +788,7 @@ const strReplaceSchema = z.strictObject({
   old_str: z
     .string()
     .min(1)
-    .describe('Exact text to replace (must occur once)'),
+    .describe('Exact unique text'),
   new_str: z.string(),
   alternatives: z
     .array(z.string())
@@ -820,7 +820,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet. Type-error edits are rejected pre-write. alternatives races replacements.',
+    'Replace one exact, unique snippet. Type-error edits rejected pre-write. alternatives races replacements.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -863,7 +863,7 @@ const multiSchema = z.strictObject({
     .array(z.array(editSchema).min(1).max(30))
     .max(3)
     .optional()
-    .describe('Alternative edit sets; first passing checks wins.'),
+    .describe('Alternative edit sets'),
 });
 
 /** Map an edit's key aliases to old_str/new_str, keeping its per-edit path when present. */
@@ -875,7 +875,7 @@ function normalizeEdit(e: unknown): unknown {
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply str_replace edits atomically; edits may carry path to span files. candidates races sets.',
+    'Apply str_replace edits atomically; per-edit path spans files. candidates races sets.',
   schema: multiSchema,
   readOnly: false,
   // Models repeat `path` inside each edit, or send files: [{path, edits}]: both normalize to

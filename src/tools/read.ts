@@ -30,7 +30,7 @@ const start = z.number().int().nonnegative().optional();
 const end = z.number().int().nonnegative().optional();
 
 const schema = z.strictObject({
-  path: z.string().optional().describe('Repo-relative path'),
+  path: z.string().optional().describe('Path'),
   start,
   end,
   files: z
@@ -44,10 +44,10 @@ const schema = z.strictObject({
     .min(1)
     .max(MAX_READ_FILES)
     .optional()
-    .describe(`Files/ranges (max ${MAX_READ_FILES})`),
+    .describe(`Files (max ${MAX_READ_FILES})`),
   anchors: z.boolean().optional().describe('Hash-tag lines'),
   note: z.string().max(280).optional().describe('Lesson for re-reads'),
-  refresh: z.boolean().optional().describe('Force fresh bytes'),
+  refresh: z.boolean().optional().describe('Fresh bytes'),
 });
 
 interface ReadTarget {
@@ -232,7 +232,7 @@ async function readMany(
 
 export const readTool: Tool<typeof schema> = {
   name: 'read',
-  description: `Read files with line numbers; long files need a range.`,
+  description: `Read files with line numbers.`,
   schema,
   readOnly: true,
   concurrent: true,

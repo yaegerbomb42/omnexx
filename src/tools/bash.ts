@@ -97,11 +97,11 @@ const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
   command: z.string().min(1).describe('Shell command'),
-  timeout: z.string().optional().describe('Timeout (default 2m, max 10m)'),
+  timeout: z.string().optional().describe('Timeout (2m/10m)'),
   session: z
     .enum(SESSION_NAMES)
     .optional()
-    .describe('Session name (main/test/repl)'),
+    .describe('Session'),
   reset_session: z
     .boolean()
     .optional()
@@ -229,7 +229,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    'Shell command in a persistent session; cwd/env persist. Dev servers stop at 20s. git writes/network/sudo need OK.',
+    'Shell command in a persistent session; cwd/env persist. Dev servers stop at 20s.',
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.

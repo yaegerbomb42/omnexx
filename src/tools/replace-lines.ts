@@ -27,7 +27,7 @@ const schema = z.strictObject({
     )
     .optional()
     .describe(
-      'Line tags from read with anchors: true; refuses if changed',
+      'Anchor tags from read',
     ),
   new_text: z.string().describe('Replacement; empty deletes'),
 });

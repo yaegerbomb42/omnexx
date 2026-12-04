@@ -30,8 +30,8 @@ const schema = z.strictObject({
   pattern: z
     .string()
     .describe('Regex; empty lists files'),
-  glob: z.string().optional().describe('Glob, e.g. "src/**/*.ts"'),
-  path: z.string().optional().describe('Directory to search'),
+  glob: z.string().optional().describe('Glob'),
+  path: z.string().optional().describe('Directory'),
 });
 
 /**
