@@ -12,6 +12,7 @@
  * makes the slice follow the failure rather than the file layout.
  */
 import { estimateTokens } from '../tokens.js';
+import { compareCodeUnits } from '../../providers/cache-pinning.js';
 import type { FileExtraction, RepoTag } from './types.js';
 
 export type SliceSeed =
@@ -307,7 +308,7 @@ export function sliceContext(
       role: roleOf.get(nodeId) ?? 'seed',
     });
   }
-  spans.sort((a, b) => a.hop - b.hop || a.path.localeCompare(b.path) || a.start - b.start);
+  spans.sort((a, b) => a.hop - b.hop || compareCodeUnits(a.path, b.path) || a.start - b.start);
 
   const sections: string[] = [];
   let used = 0;

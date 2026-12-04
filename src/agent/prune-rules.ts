@@ -59,7 +59,12 @@ export interface PruneOutcome {
 }
 
 export type PruneRule =
-  'stale_read_evict' | 'stale_read' | 'failed_edit' | 'covered_search' | 'narration';
+  | 'stale_read_evict'
+  | 'stale_read'
+  | 'failed_edit'
+  | 'covered_search'
+  | 'narration'
+  | 'applied_edit_input';
 
 const isStub = (s: string): boolean =>
   s.startsWith(PRUNED_PREFIX) || OTHER_STUBS.some((p) => s.startsWith(p));
@@ -203,8 +208,43 @@ function narrationStub(text: string): string {
   return `${PRUNED_PREFIX} narration] ${head}…`;
 }
 
+function compactedEditInput(
+  name: string,
+  input: unknown,
+  pairResult: Result | undefined,
+  later: readonly Result[],
+): { compacted: Record<string, unknown>; savedChars: number } | undefined {
+  if (!EDIT_TOOLS.has(name) || typeof input !== 'object' || input === null || '_pruned' in input) {
+    return undefined;
+  }
+  const path = pathOf(input);
+  const supersededFail = Boolean(pairResult?.isError && path && laterEditOf(later, path));
+  const applied = Boolean(pairResult && !pairResult.isError);
+  if (!applied && !supersededFail) return undefined;
+  const rawLen = JSON.stringify(input).length;
+  if (rawLen < MIN_PRUNE_CHARS) return undefined;
+  const status = supersededFail ? 'superseded failed' : 'applied';
+  const compacted: Record<string, unknown> = {
+    ...(path ? { path } : {}),
+    _pruned: `${PRUNED_PREFIX} ${status} ${name} (${String(rawLen)} chars); read file for current content]`,
+  };
+  const savedChars = rawLen - JSON.stringify(compacted).length;
+  return savedChars > 0 ? { compacted, savedChars } : undefined;
+}
+
 export function pruneRules(messages: readonly Message[], keepTurns: number): PruneOutcome {
   const all = results(messages);
+  const resultIndexByMsg = new Map<string, number>();
+  const resultByToolUse = new Map<string, number>();
+  all.forEach((r, k) => resultIndexByMsg.set(String(r.at), k));
+  messages.forEach((m, msgIdx) => {
+    m.content.forEach((b, blockIdx) => {
+      if (b.type === 'tool_result') {
+        const idx = resultIndexByMsg.get(String([msgIdx, blockIdx]));
+        if (idx !== undefined) resultByToolUse.set(b.toolUseId, idx);
+      }
+    });
+  });
   const newest = newestReadOf(all);
   const stubs = new Map<string, string>();
   const byRule: Record<PruneRule, number> = {
@@ -213,6 +253,7 @@ export function pruneRules(messages: readonly Message[], keepTurns: number): Pru
     failed_edit: 0,
     covered_search: 0,
     narration: 0,
+    applied_edit_input: 0,
   };
   let chars = 0;
   let evictedChars = 0;
@@ -224,15 +265,31 @@ export function pruneRules(messages: readonly Message[], keepTurns: number): Pru
     chars += r.content.length;
     if (hit.rule === 'stale_read_evict') evictedChars += hit.saved;
   });
-  const narrators = oldNarrators(messages, keepTurns);
+  const oldTurns = oldNarrators(messages, keepTurns);
   const out = messages.map((m, i) => {
-    const narrate = narrators.has(i);
-    if (!narrate && !m.content.some((_, j) => stubs.has(String([i, j])))) return m;
+    const isOld = oldTurns.has(i);
+    const compactedInputs = isOld
+      ? m.content.map((b) => {
+          if (b.type !== 'tool_use') return undefined;
+          const rIdx = resultByToolUse.get(b.id);
+          const pair = rIdx !== undefined ? all[rIdx] : undefined;
+          const later = rIdx !== undefined ? all.slice(rIdx + 1) : [];
+          return compactedEditInput(b.name, b.input, pair, later);
+        })
+      : [];
+    const hasEditCompact = compactedInputs.some(Boolean);
+    if (!isOld && !hasEditCompact && !m.content.some((_, j) => stubs.has(String([i, j])))) return m;
     const content = m.content.map((b, j): ContentBlock => {
       const stub = stubs.get(String([i, j]));
       if (stub && b.type === 'tool_result') return { ...b, content: stub };
+      const editCompact = compactedInputs[j];
+      if (editCompact && b.type === 'tool_use') {
+        byRule.applied_edit_input++;
+        chars += editCompact.savedChars;
+        return { ...b, input: editCompact.compacted };
+      }
       if (
-        narrate &&
+        isOld &&
         b.type === 'text' &&
         b.text.length >= MIN_NARRATION_CHARS &&
         !b.text.startsWith(PRUNED_PREFIX)

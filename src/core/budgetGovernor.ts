@@ -131,10 +131,11 @@ export class BudgetLedgerCorruptError extends Error {
   /** Where the corrupt file was quarantined, when the rename succeeded. */
   readonly quarantinedTo: string | undefined;
 
-  constructor(path: string, reason: string, quarantinedTo?: string) {
+  constructor(path: string, reason: string, quarantinedTo?: string, cause?: unknown) {
     super(
       `budget ledger at ${path} is corrupt: ${reason}` +
         (quarantinedTo !== undefined ? ` (quarantined to ${quarantinedTo})` : ''),
+      cause !== undefined ? { cause } : undefined,
     );
     this.name = 'BudgetLedgerCorruptError';
     this.path = path;
@@ -225,13 +226,13 @@ export class JsonFileBudgetLedger implements BudgetLedger {
       raw = readFileSync(this.path, 'utf8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw this.quarantine(`unreadable ledger: ${(err as Error).message}`);
+      throw this.quarantine(`unreadable ledger: ${(err as Error).message}`, err);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw this.quarantine(`invalid JSON: ${(err as Error).message}`);
+      throw this.quarantine(`invalid JSON: ${(err as Error).message}`, err);
     }
     if (!Array.isArray(parsed)) {
       throw this.quarantine('ledger root is not an array');
@@ -264,7 +265,7 @@ export class JsonFileBudgetLedger implements BudgetLedger {
   }
 
   /** Quarantine the corrupt file, leave the fail-closed marker, log loudly. */
-  private quarantine(reason: string): BudgetLedgerCorruptError {
+  private quarantine(reason: string, cause?: unknown): BudgetLedgerCorruptError {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const quarantinedTo = `${this.path}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
     let moved: string | undefined;
@@ -288,7 +289,7 @@ export class JsonFileBudgetLedger implements BudgetLedger {
         `Quarantined to ${moved ?? '(rename failed)'}. ` +
         `Budget enforcement is fail-closed until a human inspects the quarantine and removes ${this.corruptMarkerPath}.`,
     );
-    return new BudgetLedgerCorruptError(this.path, reason, moved);
+    return new BudgetLedgerCorruptError(this.path, reason, moved, cause);
   }
 }
 

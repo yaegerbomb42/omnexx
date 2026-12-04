@@ -49,6 +49,19 @@ function inOrder(render: string, ...needles: string[]): void {
 }
 
 describe('project instructions', () => {
+  it('orders cursor rule files by code units, not locale collation', async () => {
+    const root = await tempDir();
+    await mkdir(join(root, '.cursor', 'rules'), { recursive: true });
+    await writeFile(join(root, '.cursor', 'rules', 'apple.mdc'), 'Apple rule.\n');
+    await writeFile(join(root, '.cursor', 'rules', 'Zebra.mdc'), 'Zebra rule.\n');
+    const loaded = await loadInstructions(root, root);
+    // Code-unit order: 'Zebra.mdc' (Z=90) before 'apple.mdc' (a=97); locale collation reverses.
+    expect(loaded.files.map((f) => f.path)).toEqual([
+      '.cursor/rules/Zebra.mdc',
+      '.cursor/rules/apple.mdc',
+    ]);
+  });
+
   it('renders nothing when the repo has no instruction files (zero-arg form included)', async () => {
     const root = await tempDir();
     const loaded = await loadInstructions(root, root);

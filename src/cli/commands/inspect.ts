@@ -186,7 +186,13 @@ export async function diffCommand(
   let from = s.startRef;
   if (since) {
     const cp = s.checkpoints.find((c) => c.milestoneId === since);
-    if (!cp) throw new UsageError(`no checkpoint for ${since}`, '`omnexx checkpoints` lists them');
+    if (!cp)
+      throw new UsageError(
+        `no checkpoint for ${since}`,
+        s.checkpoints.length
+          ? `checkpoints: ${s.checkpoints.map((c) => c.milestoneId).join(', ')}`
+          : 'this run has no checkpoints yet',
+      );
     from = cp.sha;
   }
   const stat = await git(s.worktree, ['diff', '--stat', `${from}..${s.lastGreen}`]);

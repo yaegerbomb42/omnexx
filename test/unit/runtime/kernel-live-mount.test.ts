@@ -82,6 +82,28 @@ describe('mergeWithFloor (#19)', () => {
     expect(merged.servers.map((s) => s.server).sort()).toEqual(['a', 'b', 'c']);
     expect(merged.note).toMatch(/merged with bundled/i);
   });
+
+  it('orders servers by code units, not locale collation', () => {
+    const rec = (server: string) => ({
+      id: `registry:mcp:${server}`,
+      kind: 'mcp' as const,
+      name: server,
+      description: server,
+      server,
+      source: 'mcp-registry' as const,
+      installable: true as const,
+    });
+    const snap = (servers: ReturnType<typeof rec>[]): RegistrySnapshot => ({
+      source: 'bundled',
+      fetchedAt: '2026-01-01T00:00:00Z',
+      rawCount: servers.length,
+      latestCount: servers.length,
+      servers,
+    });
+    // Code-unit order puts 'Zeta' (Z=90) before 'alpha' (a=97); locale collation reverses them.
+    const merged = mergeWithFloor(snap([rec('alpha')]), snap([rec('Zeta'), rec('mid')]));
+    expect(merged.servers.map((s) => s.server)).toEqual(['Zeta', 'alpha', 'mid']);
+  });
 });
 
 describe('kernel live MCP mount injection (#1)', () => {

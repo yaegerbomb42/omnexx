@@ -105,6 +105,38 @@ describe('clearing stubs and batching', () => {
     expect(events).toHaveLength(0);
     expect(out).toEqual(msgs);
   });
+
+  it('skips mid-history prune below clearAt when KV cache miss outweighs savings, then prunes above clearAt', async () => {
+    const dupReadMsg = (text: string, id: string): Message[] => [
+      { role: 'assistant', content: [{ type: 'tool_use', id, name: 'read', input: { path: 'dup.ts' } }] },
+      { role: 'user', content: [{ type: 'tool_result', toolUseId: id, content: text }] },
+    ];
+    const msgs: Message[] = [
+      ...dupReadMsg('x'.repeat(6_000), 'r1'),
+      ...dupReadMsg('y'.repeat(18_000), 'r2'),
+    ];
+    const eventsBelow: CompactionEvent[] = [];
+    const outBelow = await manageContext(
+      msgs,
+      first,
+      { clearAt: 10_000, keepToolResults: 10, compactAt: 1e9, keepTurns: 1, minClearTokens: 500 },
+      undefined,
+      (e) => eventsBelow.push(e),
+    );
+    expect(eventsBelow).toHaveLength(0);
+    expect(outBelow).toEqual(msgs);
+
+    const eventsAbove: CompactionEvent[] = [];
+    const outAbove = await manageContext(
+      msgs,
+      first,
+      { clearAt: 4_000, keepToolResults: 10, compactAt: 1e9, keepTurns: 1, minClearTokens: 500 },
+      undefined,
+      (e) => eventsAbove.push(e),
+    );
+    expect(eventsAbove.some((e) => e.kind === 'pruned')).toBe(true);
+    expect(outAbove).not.toEqual(msgs);
+  });
 });
 
 describe('splitForCompaction', () => {

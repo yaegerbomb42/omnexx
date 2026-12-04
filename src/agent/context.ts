@@ -398,9 +398,11 @@ export function turnRequest(
       ]
     : messages;
 
-  // Breakpoint stays on the last pre-directive message (Slot 10) so the warm prefix is hit.
+  // Keep Slots 6–7 [0], the previous turn boundary [cachedLast - 2] (when present), and
+  // the current frontier [cachedLast] pinned so tail mutations keep warm intermediate prefixes.
   const cachedLast = Math.max(0, messages.length - 1);
-  const breakpoints = cachedLast > 0 ? [0, cachedLast] : [0];
+  const breakpoints =
+    cachedLast >= 4 ? [0, cachedLast - 2, cachedLast] : cachedLast > 0 ? [0, cachedLast] : [0];
   const mappedToolChoice = normalizeToolChoice(options?.toolChoice);
 
   return {

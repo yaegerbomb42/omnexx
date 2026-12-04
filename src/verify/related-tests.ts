@@ -4,6 +4,7 @@ import type { GateConfig } from '../config/schema.js';
 import type { Baseline } from '../core/run-store.js';
 import type { GateResult } from './gates.js';
 import { judgeGate } from './ratchet.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 
 /** More changed files than this and the related set is most of the suite anyway. */
 const MAX_FILES = 40;
@@ -110,7 +111,7 @@ function narrowCargo(
   }
   return [
     head,
-    ...[...pkgs].sort((a, b) => a.localeCompare(b)).flatMap((p) => ['-p', quote(p)]),
+    ...[...pkgs].sort(compareCodeUnits).flatMap((p) => ['-p', quote(p)]),
     ...opts,
   ].join(' ');
 }

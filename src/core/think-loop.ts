@@ -206,6 +206,31 @@ interface Step {
   maxTurns?: number;
 }
 
+const MUTATING_TOOLS: ReadonlySet<string> = new Set([
+  'str_replace',
+  'multi_edit',
+  'write_file',
+  'replace_lines',
+  'apply_patch',
+  'patch',
+]);
+
+/** Whether the transcript already includes at least one succeeded file-mutating tool call. */
+export function hasSuccessfulMutation(messages: readonly Message[]): boolean {
+  const succeeded = new Set<string>();
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (b.type === 'tool_result' && !b.isError) succeeded.add(b.toolUseId);
+    }
+  }
+  for (const m of messages) {
+    for (const b of m.content) {
+      if (b.type === 'tool_use' && MUTATING_TOOLS.has(b.name) && succeeded.has(b.id)) return true;
+    }
+  }
+  return false;
+}
+
 /** Run one task as a think-first loop session. `first` is the task's opening context. */
 export async function runThinkLoop(
   first: Message,
@@ -327,6 +352,44 @@ export async function runThinkLoop(
       maxTurns: limits.thinkTurns,
     };
   };
+
+  if (hasSuccessfulMutation(messages) && limits.rounds > 0) {
+    rounds++;
+    const preCheck = await io.check();
+    io.emit('loop.check', {
+      round: rounds,
+      pass: preCheck.pass,
+      failures: preCheck.failures.slice(0, 300),
+    });
+    if (preCheck.state) {
+      nodes = [
+        ...nodes,
+        {
+          ...preCheck.state,
+          tree: preCheck.tree,
+          pass: preCheck.pass,
+          messageCount: messages.length,
+          summary: thought.finalText,
+          key: preCheck.pass ? '' : failKey(preCheck.state.failIds),
+          failures: preCheck.failures,
+        },
+      ];
+    }
+    if (preCheck.pass) {
+      green = preCheck.tree;
+      greenNow = true;
+      if (!io.review) return finish('done');
+      reviewed = true;
+      const findings = await io.review(analysis, messages);
+      io.emit('loop.review', { blocking: Boolean(findings) });
+      if (!findings) return finish('done');
+      findingsOpen = true;
+      next = { text: reviewPrompt(findings), chain: 'work', thinking: false };
+    } else {
+      lastSignature = preCheck.signature;
+      next = { text: fixPrompt(preCheck.failures), chain: 'work', thinking: false };
+    }
+  }
 
   while (rounds < limits.rounds) {
     const r = await run(next);

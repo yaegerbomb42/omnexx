@@ -129,4 +129,17 @@ describe('first run', () => {
     expect(toml).toContain('provider = "gemini"');
     expect(toml).toContain('model = "gemini:gemini-2.5-pro"');
   });
+
+  it('activates omnexx-free trial automatically when OMNEXX_FREE_TIER=1', async () => {
+    const env = await isolatedEnv({ OMNEXX_FREE_TIER: '1' });
+    const cwd = await tempDir();
+    const { io, stdin, out } = makeIO(env, cwd, { fetch: listFetch });
+    const done = ensureFirstRun(io);
+    await waitFor(out, 'Model [omnexx-free:listed-model-1]:');
+    stdin.write('\n');
+    expect(await done).toBe(true);
+    const toml = await readFile(userConfigFile(resolvePaths(env)), 'utf8');
+    expect(toml).toContain('provider = "omnexx-free"');
+    expect(toml).toContain('model = "omnexx-free:listed-model-1"');
+  });
 });

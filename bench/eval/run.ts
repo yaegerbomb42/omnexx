@@ -1,9 +1,19 @@
 import { program } from 'commander';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { efficiency } from '../efficiency.ts';
 import { OmnexxRunner } from '../runners/omnexx.ts';
+import {
+  DEFAULT_CLI,
+  REPO_ROOT,
+  cacheHitRate,
+  checkProviders,
+  ensureDist,
+  printLiveTable,
+  requireProvider,
+} from './live.ts';
 import { EVAL_TASKS } from './tasks.ts';
 import type { EvalSummary, EvalTask, EvalTaskResult } from './types.ts';
 
@@ -14,6 +24,29 @@ interface CliOpts {
   hours: number;
   model?: string;
   json: boolean;
+  /** omnexx mode: the CLI under test (default dist/cli.js). */
+  cli?: string;
+  budget?: number;
+  runArgs?: string[];
+}
+
+/** omnexx works in a git repo: commit the task's starting files as the base. */
+function gitBase(workDir: string): void {
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: workDir, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr.trim()}`);
+  };
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git(
+    '-c',
+    'user.name=omnexx-eval',
+    '-c',
+    'user.email=eval@omnexx.invalid',
+    'commit',
+    '-qm',
+    'task start',
+  );
 }
 
 async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskResult> {
@@ -31,6 +64,7 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
     let tool_calls = 0;
     let calls_per_turn = 0;
     let verifyDir = workDir;
+    let wall_ms: number | undefined;
 
     if (opts.mode === 'sim') {
       if (!task.simulate) {
@@ -54,12 +88,16 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
         calls_per_turn = eff.calls_per_turn;
       }
     } else {
+      gitBase(workDir);
       const runner = new OmnexxRunner({
         hours: opts.hours,
-        budgetUsd: 5,
+        budgetUsd: opts.budget ?? 2,
         model: opts.model,
         context: 'lean',
-        judge: false,
+        cli: opts.cli,
+        // The task's visible check is the gate a user would set; the hidden verify stays hidden.
+        ...(task.gate ? { gates: [task.gate] } : {}),
+        runArgs: opts.runArgs,
       });
       const out = await runner.run(
         { id: task.id, path: workDir, description: task.description },
@@ -78,9 +116,10 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       if (out.resultDir) {
         verifyDir = out.resultDir;
       }
+      wall_ms = out.wall_ms;
     }
 
-    const wall_ms = Date.now() - start;
+    wall_ms ??= Date.now() - start;
     const verification = await task.verify(verifyDir);
 
     const result: EvalTaskResult = {
@@ -96,6 +135,11 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       wall_ms,
       usd,
     };
+    if (opts.mode === 'omnexx') {
+      result.cache_hit_rate = cacheHitRate(tokens_in, cached);
+      result.run_dir = `${workDir}.run`;
+      result.verify_dir = verifyDir;
+    }
     if (verification.reason !== undefined) {
       result.reason = verification.reason;
     }
@@ -117,7 +161,8 @@ async function runSingleTask(task: EvalTask, opts: CliOpts): Promise<EvalTaskRes
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    await rm(workDir, { recursive: true, force: true });
+    // A real run's worktree and run log stay for inspection; sim scratch dirs go.
+    if (opts.mode === 'sim') await rm(workDir, { recursive: true, force: true });
   }
 }
 
@@ -176,6 +221,14 @@ async function main(): Promise<void> {
     .option('--hours <n>', 'Hours cap for omnexx mode', (v) => Number(v), 0.25)
     .option('--model <name>', 'Model override for omnexx mode')
     .option('--json', 'Print JSON summary to stdout', false)
+    .option('--no-build', 'omnexx mode: refuse a missing or stale dist/cli.js instead of building')
+    .option(
+      '--cli <path>',
+      'omnexx mode: the CLI to run (default dist/cli.js; env OMNEXX_EVAL_CLI)',
+    )
+    .option('--config-home <dir>', 'omnexx mode: omnexx config to copy for the runs')
+    .option('--budget <usd>', 'omnexx mode: per-task spend cap', (v) => Number(v), 2)
+    .option('--run-args <args>', 'omnexx mode: extra `omnexx run` flags, e.g. "--mode auto"')
     .parse(process.argv);
 
   const raw = program.opts<{
@@ -185,6 +238,11 @@ async function main(): Promise<void> {
     hours: number;
     model?: string;
     json: boolean;
+    build: boolean;
+    cli?: string;
+    configHome?: string;
+    budget: number;
+    runArgs?: string;
   }>();
 
   const mode = raw.mode === 'omnexx' ? 'omnexx' : 'sim';
@@ -195,6 +253,8 @@ async function main(): Promise<void> {
     ...(raw.tasks !== undefined ? { tasks: raw.tasks } : {}),
     ...(raw.out !== undefined ? { out: raw.out } : {}),
     ...(raw.model !== undefined ? { model: raw.model } : {}),
+    budget: raw.budget,
+    ...(raw.runArgs ? { runArgs: raw.runArgs.split(/\s+/).filter(Boolean) } : {}),
   };
 
   const filter = opts.tasks ? new Set(opts.tasks.split(',').map((s) => s.trim())) : null;
@@ -204,6 +264,17 @@ async function main(): Promise<void> {
     console.error('No matching eval tasks found.');
     process.exitCode = 1;
     return;
+  }
+
+  let preflight: Record<string, unknown> = {};
+  if (mode === 'omnexx') {
+    try {
+      preflight = omnexxPreflight(opts, raw);
+    } catch (err: unknown) {
+      console.error(`omnexx eval: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   const results: EvalTaskResult[] = [];
@@ -218,15 +289,57 @@ async function main(): Promise<void> {
     await writeFile(join(opts.out, 'eval-summary.json'), JSON.stringify(summary, null, 2));
   }
 
+  if (mode === 'omnexx') {
+    const dir = process.env.OMNEXX_EVAL_RESULTS ?? join(REPO_ROOT, 'bench/results');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `eval-omnexx-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    await writeFile(file, JSON.stringify({ ...preflight, ...summary }, null, 2));
+    if (!opts.json) {
+      printLiveTable(summary);
+      console.log(`results: ${file}`);
+    }
+  }
+
   if (opts.json) {
     console.log(JSON.stringify(summary, null, 2));
-  } else {
+  } else if (mode === 'sim') {
     printSummary(summary);
   }
 
   if (summary.passed < summary.total) {
     process.exitCode = 1;
   }
+}
+
+/**
+ * Before any real run: the CLI is the code in src/ (built if stale), and a provider with a key is
+ * configured, so a run can't "pass" without ever calling a model.
+ */
+function omnexxPreflight(
+  opts: CliOpts,
+  raw: { build: boolean; cli?: string; configHome?: string },
+): Record<string, unknown> {
+  const custom = raw.cli ?? process.env.OMNEXX_EVAL_CLI;
+  let dist = 'custom CLI (no dist check)';
+  if (custom) opts.cli = resolve(custom);
+  else {
+    dist = ensureDist(raw.build);
+    opts.cli = DEFAULT_CLI;
+  }
+  if (raw.configHome) process.env.OMNEXX_CONFIG_HOME = resolve(raw.configHome);
+  const providers = requireProvider(checkProviders(opts.cli, process.env), opts.model);
+  console.error(`omnexx eval: ${dist}; provider(s): ${providers}; cli: ${opts.cli}`);
+  return {
+    started_at: new Date().toISOString(),
+    node: process.version,
+    cli: opts.cli,
+    dist,
+    providers,
+    model: opts.model ?? null,
+    run_args: opts.runArgs ?? [],
+    hours: opts.hours,
+    budget_usd: opts.budget,
+  };
 }
 
 void main();

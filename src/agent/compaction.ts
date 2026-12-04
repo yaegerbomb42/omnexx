@@ -606,11 +606,18 @@ interface Step {
   tokens: number;
 }
 
+function firstChangedMessageIndex(a: readonly Message[], b: readonly Message[]): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) return i;
+  }
+  return n;
+}
+
 /**
  * Epoch-Aware Prune:
- * Outside of a fold (`force = false`), NEVER mutate mid-history unless `chars >= minClearChars(settings)`.
- * In the original code, `tokens > settings.clearAt` bypassed `minClearChars`, causing every single
- * 400-char superseded read to rewrite mid-history and destroy the KV-cache on every turn.
+ * Outside of a fold (`force = false`), NEVER mutate mid-history unless `chars >= minClearChars(settings)`
+ * AND either context exceeds `clearAt` or the freed tokens pay back rewriting the cached suffix.
  */
 function prune(messages: Message[], settings: CompactionSettings, emit: Emit, force = false): Step {
   const tokens = contextTokens(messages);
@@ -622,6 +629,15 @@ function prune(messages: Message[], settings: CompactionSettings, emit: Emit, fo
     return { messages, tokens };
   }
   const after = contextTokens(r.messages);
+  if (!force && tokens <= settings.clearAt) {
+    const firstDiff = firstChangedMessageIndex(messages, r.messages);
+    const bustedTokens = firstDiff < r.messages.length ? contextTokens(r.messages.slice(firstDiff)) : 0;
+    const freedTokens = Math.max(0, tokens - after);
+    // Keep 6-turn amortization math: 0.1x cache savings across 6 turns must exceed 0.9x suffix miss cost.
+    if (freedTokens * 6 * CACHED_PRICE <= bustedTokens * (1 - CACHED_PRICE)) {
+      return { messages, tokens };
+    }
+  }
   emit({ kind: 'pruned', pruned: count, chars, tokensBefore: tokens, tokensAfter: after });
   return { messages: r.messages, tokens: after };
 }

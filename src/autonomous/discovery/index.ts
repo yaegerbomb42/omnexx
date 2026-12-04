@@ -1,4 +1,5 @@
 import { clamp01, fingerprint } from './common.js';
+import { compareCodeUnits } from '../../providers/cache-pinning.js';
 import { CoverageChurnCollector } from './coverage-churn.js';
 import { ComplexityCollector } from './complexity.js';
 import { DependencyCollector } from './dependency.js';
@@ -130,7 +131,7 @@ export class DiscoveryOrchestrator {
       (a, b) =>
         b.severity - a.severity ||
         b.confidence - a.confidence ||
-        a.collector.localeCompare(b.collector),
+        compareCodeUnits(a.collector, b.collector),
     );
     return { findings, errors };
   }

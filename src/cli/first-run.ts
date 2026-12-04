@@ -3,12 +3,14 @@ import { loadConfig } from '../config/load.js';
 import { upsertTomlKeys } from '../config/toml-file.js';
 import { resolvePaths, userConfigFile } from '../core/paths.js';
 import { connectFromEnv, envKeys, providerForKey } from './connect.js';
+import { setupFreeTier } from './free-tier.js';
 import { println, readLine, readSecret, type CliIO } from './io.js';
 import { probeProvider, setupProvider } from './provider-setup.js';
 
 const MODEL_REF = /^[a-z][a-z0-9_-]*:\S+$/;
 /** Defaults when the provider lists no models (e.g. offline or probe returned empty). */
 const KNOWN_DEFAULTS: Record<string, string> = {
+  'omnexx-free': 'omnexx-free:omnexx-micro',
   anthropic: 'anthropic:sonnet',
   openai: 'openai:gpt-4o',
   gemini: 'gemini:gemini-2.5-flash',
@@ -56,7 +58,12 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
   let provider: string;
   let suggested: string | undefined;
   const found = await envKeys(io).catch(() => []);
-  if (found.length) {
+  if (io.env.OMNEXX_FREE_TIER === '1') {
+    const setup = await setupFreeTier(io);
+    provider = setup.name;
+    if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
+    println(io.stdout, setup.message);
+  } else if (found.length) {
     const connected = await connectFromEnv(io);
     provider = connected[0]?.name ?? found[0]?.name ?? 'anthropic';
     println(
@@ -68,7 +75,7 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
   } else {
     const key = await readSecret(
       io,
-      'Paste an API key (Anthropic, OpenAI, Gemini, xAI, Groq, OpenRouter, Mistral, …): ',
+      'Paste an API key (or type "free" for Omnexx hosted trial): ',
     );
     if (!key?.trim()) {
       println(
@@ -77,18 +84,25 @@ export async function ensureFirstRun(io: CliIO): Promise<boolean> {
       );
       return false;
     }
-    let name = providerForKey(key);
-    if (!name) {
-      name = (await readLine(io, 'Which provider is that key for? '))?.trim().toLowerCase();
+    if (key.trim().toLowerCase() === 'free') {
+      const setup = await setupFreeTier(io);
+      provider = setup.name;
+      if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
+      println(io.stdout, setup.message);
+    } else {
+      let name = providerForKey(key);
       if (!name) {
-        println(io.stdout, 'no provider: run `omnexx` for the guided setup');
-        return false;
+        name = (await readLine(io, 'Which provider is that key for? '))?.trim().toLowerCase();
+        if (!name) {
+          println(io.stdout, 'no provider: run `omnexx` for the guided setup');
+          return false;
+        }
       }
+      const setup = await setupProvider(io, { provider: name, key: key.trim() });
+      provider = setup.name;
+      if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
+      println(io.stdout, setup.message);
     }
-    const setup = await setupProvider(io, { provider: name, key: key.trim() });
-    provider = setup.name;
-    if (setup.probe.models[0]) suggested = `${provider}:${setup.probe.models[0]}`;
-    println(io.stdout, setup.message);
   }
   // 2. Model.
   suggested ??= KNOWN_DEFAULTS[provider];
