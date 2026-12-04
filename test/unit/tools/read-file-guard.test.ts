@@ -30,7 +30,10 @@ describe('read file guard', () => {
     const ctx = await toolContext(root);
     const out = await readTool.run({ path: 'src' }, ctx);
     expect(out.isError).toBe(true);
-    expect(out.content).toMatch(/not a regular file/);
+    // Main's read contract keeps the readFile EISDIR error for directories
+    // (see read-outline.test.ts); the guard's "not a regular file" refusal
+    // covers special files (FIFO above), which are the blocking risk.
+    expect(out.content).toMatch(/EISDIR/);
   });
 
   it('still reads a regular file', async () => {

@@ -150,9 +150,10 @@ export class ContainerRuntime implements ISandboxRuntime {
       timedOut: result.timedOut,
       ...(result.aborted ? { aborted: true } : {}),
       durationMs: result.durationMs,
-      // No pgid on the result: child tracking flows through the onSpawn /
-      // onExit callbacks above (the host `docker exec` pid), which is what
-      // the watchdog consumes.
+      // Forward the pgid when the sandbox reports one: child tracking also
+      // flows through the onSpawn / onExit callbacks above (the host
+      // `docker exec` pid), which is what the watchdog consumes.
+      ...(result.pgid !== undefined ? { pgid: result.pgid } : {}),
     };
   }
 
