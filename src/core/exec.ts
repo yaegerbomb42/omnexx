@@ -218,7 +218,10 @@ function isAlive(pid: number): boolean {
  */
 function listDescendants(rootPid: number): Promise<number[]> {
   return new Promise((resolve) => {
-    execFile('ps', ['-eo', 'pid=,ppid='], { timeout: 2_000 }, (err, stdout) => {
+    // Absolute path: PATH-relative lookup would let a writable PATH entry
+    // shadow ps (Sonar S4036). /bin/ps exists on Linux and macOS; on
+    // failure the process-group escalation remains the backstop.
+    execFile('/bin/ps', ['-eo', 'pid=,ppid='], { timeout: 2_000 }, (err, stdout) => {
       if (err) {
         resolve([]);
         return;
