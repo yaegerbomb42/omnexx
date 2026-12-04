@@ -878,10 +878,18 @@ const multiSchema = z.strictObject({
     .describe('Alternative edit sets'),
 });
 
+/** Build a record from key/value pairs without Object.fromEntries' any-typed overloads. */
+function recordFrom(pairs: Iterable<readonly [string, unknown]>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of pairs) out[k] = v;
+  return out;
+}
+
 /** Map an edit's key aliases to old_str/new_str, keeping its per-edit path when present. */
 function normalizeEdit(e: unknown): unknown {
   if (typeof e !== 'object' || e === null) return e;
-  return Object.fromEntries(Object.entries(e).map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]));
+  const rec = e as Record<string, unknown>;
+  return recordFrom(Object.entries(rec).map(([k, v]): [string, unknown] => [EDIT_KEY_ALIASES[k] ?? k, v]));
 }
 
 export const multiEditTool: Tool<typeof multiSchema> = {
@@ -901,16 +909,17 @@ export const multiEditTool: Tool<typeof multiSchema> = {
         if (typeof e !== 'object' || e === null) return e;
         const rec = e as Record<string, unknown>;
         if (rec.path !== topPath) return rec;
-        return Object.fromEntries(Object.entries(rec).filter(([k]) => k !== 'path'));
+        return recordFrom(Object.entries(rec).filter(([k]) => k !== 'path'));
       });
     const aliasCandidateSet = (set: unknown): unknown =>
       Array.isArray(set)
-        ? set.map((e) => {
+        ? (set as unknown[]).map((e) => {
             if (typeof e !== 'object' || e === null) return e;
-            return Object.fromEntries(
-              Object.entries(e)
+            const rec = e as Record<string, unknown>;
+            return recordFrom(
+              Object.entries(rec)
                 .filter(([k]) => k !== 'path')
-                .map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]),
+                .map(([k, v]): [string, unknown] => [EDIT_KEY_ALIASES[k] ?? k, v]),
             );
           })
         : set;
