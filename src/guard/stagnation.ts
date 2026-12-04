@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 
 /**
  * Stagnation signatures + soft-hint tracker (Round 14).
@@ -46,7 +47,7 @@ export function stableStringify(v: unknown): string {
   const rec = v as Record<string, unknown>;
   const keys = Object.keys(rec)
     .filter((k) => rec[k] !== undefined)
-    .sort();
+    .sort(compareCodeUnits);
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`).join(',')}}`;
 }
 
@@ -57,7 +58,7 @@ export function patternTokens(pattern: string): string[] {
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase();
   const tokens = spaced.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
-  return [...new Set(tokens)].sort();
+  return [...new Set(tokens)].sort(compareCodeUnits);
 }
 
 /** Cosmetic command normalization: whitespace runs and trailing separators only. */

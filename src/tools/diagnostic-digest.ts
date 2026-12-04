@@ -11,6 +11,8 @@
  * shown + elided always equals the parsed total, and the full output stays in read_log.
  */
 
+import { compareCodeUnits } from '../providers/cache-pinning.js';
+
 const MAX_DIGEST_CHARS = 1500;
 const MAX_MESSAGE_CHARS = 160;
 const MIN_DIAGNOSTICS = 3;
@@ -239,7 +241,7 @@ function renderEntry(e: Entry): string {
 function patternKey(g: FileGroup): string {
   return g.entries
     .map((e) => `${e.rep.severity}|${signatureOf(e.rep)}|${String(e.count)}`)
-    .sort()
+    .sort(compareCodeUnits)
     .join('\n');
 }
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { git } from '../git/git.js';
+import { compareCodeUnits } from '../providers/cache-pinning.js';
 
 /**
  * Read-only result lease for `bash`: agents re-run `git status`, `git diff`, `ls`, and
@@ -83,7 +84,7 @@ export function bumpMutSeq(leases: Map<string, string>): void {
 
 /** Fingerprint of the edit-tool write set, so ignored-file edits also void leases. */
 export const editedFingerprint = (edited: ReadonlySet<string>): string =>
-  hashText([...edited].sort().join('\n'));
+  hashText([...edited].sort(compareCodeUnits).join('\n'));
 
 export function getLastCwd(leases: Map<string, string>, session: string): string | undefined {
   return leases.get(`${CWD_PREFIX}${session}`);

@@ -532,7 +532,7 @@ export function invalidateDiagnosisCache(): void {
 }
 
 function baselineKey(abs: string, before: string): string {
-  return `${abs}\0${createHash('sha1').update(before).digest('hex')}`;
+  return `${abs}\0${createHash('sha256').update(before).digest('hex')}`;
 }
 
 async function diagnoseTs(
