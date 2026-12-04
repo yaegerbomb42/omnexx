@@ -176,7 +176,10 @@ export async function workingTreeHash(
       return undefined;
     }
   };
-  const status = await git(['status', '--porcelain=v1']);
+  // -uall: plain porcelain collapses a fully untracked directory to one `?? src/` line,
+  // whose stat does not move when a file inside it changes content — the guard would
+  // call an edited tree unchanged. Listing every untracked file keeps edits visible.
+  const status = await git(['status', '--porcelain=v1', '--untracked-files=all']);
   if (status === undefined) return undefined;
   const diff = await git(['diff', '--no-color', 'HEAD']);
   const hash = createHash('sha256');

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { gateSchema, type GateConfig } from '../../../src/config/schema.js';
@@ -167,6 +167,20 @@ describe('workingTreeHash', () => {
   it('is undefined outside a git worktree', async () => {
     const dir = await tempDir('omnexx-nogit-');
     expect(await workingTreeHash(dir)).toBeUndefined();
+  });
+
+  it('sees content edits inside a fully untracked directory', async () => {
+    // Plain porcelain collapses `?? src/` to one line whose stat ignores content edits
+    // inside it; the hash must still move when such a file changes (the re-run guard
+    // otherwise replays a stale failure over a fixed tree).
+    const dir = await tempRepo();
+    await mkdir(join(dir, 'src'));
+    await writeFile(join(dir, 'src/x.js'), 'bad\n');
+    const h1 = await workingTreeHash(dir);
+    await writeFile(join(dir, 'src/x.js'), 'good\n');
+    const h2 = await workingTreeHash(dir);
+    expect(h1).toBeDefined();
+    expect(h2).not.toBe(h1);
   });
 });
 
