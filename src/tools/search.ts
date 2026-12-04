@@ -172,10 +172,7 @@ async function viaJs(
 const MAX_SYMBOL_BYTES = 1_000_000;
 /** Process-lifetime symbol cache cap; validated by mtime+size, FIFO eviction. */
 const SYMBOL_CACHE_MAX = 200;
-const symbolCache = new Map<
-  string,
-  { mtimeMs: number; size: number; symbols: PackedSymbol[] }
->();
+const symbolCache = new Map<string, { mtimeMs: number; size: number; symbols: PackedSymbol[] }>();
 
 /**
  * Enclosing-symbol source for the packer: heuristic extraction (outline rules, ~5µs/line)
@@ -283,7 +280,9 @@ export const searchTool: Tool<typeof schema> = {
             symbolsFor: (file) => {
               const abs = resolve(join(dir, file));
               // rg ran under `dir`, so results cannot escape it; refuse anything that would.
-              return abs.startsWith(resolve(dir)) ? symbolsForFile(abs) : Promise.resolve(undefined);
+              return abs.startsWith(resolve(dir))
+                ? symbolsForFile(abs)
+                : Promise.resolve(undefined);
             },
           });
       const body = literalNote + ctx.redactor.text(formatted) + perFile;

@@ -238,7 +238,9 @@ describe('post-edit diagnostics', () => {
       ctx,
     );
     expect(r.isError).toBe(true);
-    expect(r.content).toMatch(/Edit rejected: introduces 1 new type error — file unchanged on disk\.\n⚠ line 2: TS2322/);
+    expect(r.content).toMatch(
+      /Edit rejected: introduces 1 new type error — file unchanged on disk\.\n⚠ line 2: TS2322/,
+    );
     expect(await readFile(abs, 'utf8')).toBe("export const n: number = 'x';\n");
   }, 90_000);
 

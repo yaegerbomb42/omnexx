@@ -64,7 +64,10 @@ describe('pre-write diagnostic guard', () => {
     const { root, ctx } = await repo();
     const original = 'export const n: number = 1;\n';
     await put(root, 'src/break.ts', original);
-    const r = await strReplaceTool.run({ path: 'src/break.ts', old_str: '1;', new_str: "'x';" }, ctx);
+    const r = await strReplaceTool.run(
+      { path: 'src/break.ts', old_str: '1;', new_str: "'x';" },
+      ctx,
+    );
     expect(r.isError).toBe(true);
     expect(r.content).toContain('TS2322');
     expect(r.content).toContain('unchanged on disk');
@@ -212,10 +215,16 @@ describe('pre-write diagnostic guard', () => {
     expect(diagnosisCacheStats().hits).toBeGreaterThanOrEqual(1);
 
     // A successful write invalidates: the next diagnosis recomputes its baseline.
-    const clean = await strReplaceTool.run({ path: 'src/cache.ts', old_str: '1;', new_str: '2;' }, ctx);
+    const clean = await strReplaceTool.run(
+      { path: 'src/cache.ts', old_str: '1;', new_str: '2;' },
+      ctx,
+    );
     expect(clean.isError).toBeUndefined();
     const missesBefore = diagnosisCacheStats().misses;
-    const after = await strReplaceTool.run({ path: 'src/cache.ts', old_str: '2;', new_str: "'y';" }, ctx);
+    const after = await strReplaceTool.run(
+      { path: 'src/cache.ts', old_str: '2;', new_str: "'y';" },
+      ctx,
+    );
     expect(after.isError).toBe(true);
     expect(diagnosisCacheStats().misses).toBeGreaterThan(missesBefore);
   }, 90_000);

@@ -94,7 +94,8 @@ export function filesOf(f: Failure): string[] {
 }
 
 /** The hunks of a unified diff that touch `file`, clipped. */
-export function hunksFor(patch: string, file: string): string {  const sections = patch.split(/^(?=diff --git )/m);
+export function hunksFor(patch: string, file: string): string {
+  const sections = patch.split(/^(?=diff --git )/m);
   const sec = sections.find(
     (s) => s.startsWith('diff --git ') && s.split('\n')[0]?.endsWith(`b/${file}`),
   );

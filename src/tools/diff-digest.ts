@@ -312,15 +312,15 @@ function fileLabel(f: FileDiff): string {
 }
 
 function clipLine(l: string): string {
-  return l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}… [${String(l.length)} chars]` : l;
+  return l.length > MAX_LINE_CHARS
+    ? `${l.slice(0, MAX_LINE_CHARS)}… [${String(l.length)} chars]`
+    : l;
 }
 
 /** Keep changed lines plus one context line around each change; mark the hunk trimmed. */
 function trimHunkContext(h: Hunk): Hunk {
   const changed = h.body.map((l) => l.startsWith('+') || l.startsWith('-') || l.startsWith('\\'));
-  const keep = changed.map(
-    (c, i) => c || changed[i - 1] === true || changed[i + 1] === true,
-  );
+  const keep = changed.map((c, i) => c || changed[i - 1] === true || changed[i + 1] === true);
   if (keep.every(Boolean)) return h;
   const body: string[] = [];
   let dropped = false;
@@ -418,7 +418,9 @@ export function diffDigest(output: string, logId: string): string | undefined {
   let elidedAdded = 0;
   let elidedRemoved = 0;
   for (const f of files) {
-    const blockText = [...renderGap(f.gap, MAX_GAP_LINES), ...renderFile(f, trimContext)].join('\n');
+    const blockText = [...renderGap(f.gap, MAX_GAP_LINES), ...renderFile(f, trimContext)].join(
+      '\n',
+    );
     // Always render the first file; after that, whole files elide once the budget is spent.
     if (elidedFiles > 0 || (rendered > 0 && length + blockText.length + 1 > MAX_DIGEST_CHARS)) {
       elidedFiles += 1;

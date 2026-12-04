@@ -296,8 +296,12 @@ describe('diffDigest', () => {
     expect(
       diffDigest('On branch main\nChanges not staged for commit:\n\tmodified: src.ts\n', 'cmd-13'),
     ).toBeUndefined();
-    expect(diffDigest(' src.ts | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)\n', 'cmd-14')).toBeUndefined();
+    expect(
+      diffDigest(' src.ts | 4 ++--\n 1 file changed, 2 insertions(+), 2 deletions(-)\n', 'cmd-14'),
+    ).toBeUndefined();
     expect(diffDigest('- Expected\n+ Received\n\n- 5\n+ 4\n', 'cmd-15')).toBeUndefined();
-    expect(diffDigest('we talked about diff --git headers in prose\nno hunks here\n', 'cmd-16')).toBeUndefined();
+    expect(
+      diffDigest('we talked about diff --git headers in prose\nno hunks here\n', 'cmd-16'),
+    ).toBeUndefined();
   });
 });

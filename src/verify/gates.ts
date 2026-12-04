@@ -241,8 +241,7 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
   // Pass cache: a clean pass on an identical tree + gate definition + env is served
   // without executing. Browser gates start servers (state outside the tree) and are
   // never cached; an aborted run never serves a cached verdict.
-  const cacheable =
-    gate.kind !== 'browser' && gateCacheEnabled(ctx.env) && !ctx.signal?.aborted;
+  const cacheable = gate.kind !== 'browser' && gateCacheEnabled(ctx.env) && !ctx.signal?.aborted;
   const started = Date.now();
   const preHash = cacheable
     ? (ctx.batchTreeHash?.hash ?? (await gateTreeHash(ctx.cwd)))

@@ -183,7 +183,8 @@ describe('bash lease: git tree mode', () => {
     const { exec, calls } = countingExec(root, 'a.txt');
     const ctx = await toolContext(root, { exec, turn: 1 });
     const outs: string[] = [];
-    for (let i = 0; i < 3; i++) outs.push((await bashTool.run({ command: 'git status' }, ctx)).content);
+    for (let i = 0; i < 3; i++)
+      outs.push((await bashTool.run({ command: 'git status' }, ctx)).content);
     expect(calls()).toBe(1);
     // The one-time stagnation hint (Round 14) rides on repeat 2 only; strip it to
     // measure the lease's own repeat savings, and bound the raw total separately.

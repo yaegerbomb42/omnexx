@@ -255,7 +255,9 @@ export async function packSearchResults(
       : `${String(total)} matches in ${String(files.size)} files`;
   const foot =
     elided > 0
-      ? [`… ${String(elided)} more matches elided — narrow with path or glob, or pass full:true for the legacy listing.`]
+      ? [
+          `… ${String(elided)} more matches elided — narrow with path or glob, or pass full:true for the legacy listing.`,
+        ]
       : [];
   return [head, ...blocks, ...foot].join('\n');
 }

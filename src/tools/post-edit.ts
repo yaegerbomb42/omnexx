@@ -95,7 +95,8 @@ export function renderAnchoredSnippet(
   const out: string[] = [];
   for (let ln = start; ln <= end; ln++) {
     const full = lines[ln - 1] ?? '';
-    const raw = full.length > SNIPPET_MAX_LINE_CHARS ? `${full.slice(0, SNIPPET_MAX_LINE_CHARS)}…` : full;
+    const raw =
+      full.length > SNIPPET_MAX_LINE_CHARS ? `${full.slice(0, SNIPPET_MAX_LINE_CHARS)}…` : full;
     const isFocus = errorMarker !== undefined && ln === clampedFocus;
     const prefix = isFocus ? '>' : ' ';
     out.push(`${prefix}${String(ln).padStart(5)} | ${raw}`);

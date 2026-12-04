@@ -181,9 +181,7 @@ describe('packSearchResults', () => {
   });
 
   it('keeps non-code files at file level under the same budget and counts', async () => {
-    const md = Array.from({ length: 15 }, (_, i) => `line ${String(i)} mentions widget`).join(
-      '\n',
-    );
+    const md = Array.from({ length: 15 }, (_, i) => `line ${String(i)} mentions widget`).join('\n');
     const out = await packSearchResults(rgOut('docs/guide.md', md, /widget/), {
       pattern: 'widget',
       symbolsFor: sourceOf({}),

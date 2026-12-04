@@ -219,13 +219,10 @@ function groupByFile(diags: readonly Diagnostic[]): FileGroup[] {
   }
 
   const firstFile = diags[0]?.file;
-  const rank = (g: FileGroup): number =>
-    g.file === firstFile ? 0 : g.rootCandidate ? 1 : 2;
+  const rank = (g: FileGroup): number => (g.file === firstFile ? 0 : g.rootCandidate ? 1 : 2);
   return groups.sort(
     (a, b) =>
-      rank(a) - rank(b) ||
-      b.errors - a.errors ||
-      (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
+      rank(a) - rank(b) || b.errors - a.errors || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
   );
 }
 

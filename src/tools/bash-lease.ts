@@ -54,8 +54,7 @@ const CWD_PREFIX = 'cwd:';
 const LEASE_PREFIX = 'lease:';
 const MUTSEQ_KEY = 'mutseq';
 
-export const normalizeCommand = (command: string): string =>
-  command.trim().replace(/\s+/g, ' ');
+export const normalizeCommand = (command: string): string => command.trim().replace(/\s+/g, ' ');
 
 export const hashText = (text: string): string =>
   createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -159,8 +158,7 @@ export function setLease(
 /** The 1-line pointer returned instead of re-sending leased output. Kept ≤120 chars. */
 export function leasePointer(entry: BashLeaseEntry, normalized: string): string {
   const cmd = normalized.length > 40 ? `${normalized.slice(0, 39)}…` : normalized;
-  const since =
-    entry.turn > 0 ? `since turn ${String(entry.turn)}` : 'since earlier this cycle';
+  const since = entry.turn > 0 ? `since turn ${String(entry.turn)}` : 'since earlier this cycle';
   return `\`${cmd}\` unchanged ${since} (${String(entry.outputChars)} chars, exit ${String(entry.exitCode)}) — read_log id="${entry.logId}" or fresh:true`;
 }
 
@@ -247,7 +245,8 @@ function segments(command: string): string[] | undefined {
     }
     if (c === "'") quote = "'";
     else if (c === '"') quote = '"';
-    else if (c === '$' || c === '`') return undefined; // expansion/substitution: env-dependent
+    else if (c === '$' || c === '`')
+      return undefined; // expansion/substitution: env-dependent
     else if (c === '>' || c === '<' || c === '(' || c === ')' || c === '\n') return undefined;
     else if (c === '&') {
       if (command[i + 1] !== '&') return undefined; // background
@@ -473,9 +472,12 @@ export function isStrictFileRead(command: string): boolean {
  * session epoch bumps and old keys stop matching.
  */
 export function mutatesSessionEnv(command: string): boolean {
-  return /(?:^|&&|\|\||;|\|)\s*(?:export|unset|alias|unalias|source|eval|exec|cd|pushd|popd|set|shopt|declare|local|readonly|typeset)\b/.test(
-    command,
-  ) || /(?:^|&&|\|\||;)\s*\.\s/.test(command)
-    || /(?:^|&&|\|\||;)\s*[A-Za-z_]\w*=(?!=)/.test(command)
-    || /\b[A-Za-z_]\w*\s*\(\s*\)\s*\{/.test(command);
+  return (
+    /(?:^|&&|\|\||;|\|)\s*(?:export|unset|alias|unalias|source|eval|exec|cd|pushd|popd|set|shopt|declare|local|readonly|typeset)\b/.test(
+      command,
+    ) ||
+    /(?:^|&&|\|\||;)\s*\.\s/.test(command) ||
+    /(?:^|&&|\|\||;)\s*[A-Za-z_]\w*=(?!=)/.test(command) ||
+    /\b[A-Za-z_]\w*\s*\(\s*\)\s*\{/.test(command)
+  );
 }

@@ -51,7 +51,9 @@ describe('edit-result digest', () => {
       ctx,
     );
     expect(r.isError).toBeUndefined();
-    expect(r.content).toContain('edited src/big.ts (1 replacement): lines 52-52 (was 52-52), +1/-1');
+    expect(r.content).toContain(
+      'edited src/big.ts (1 replacement): lines 52-52 (was 52-52), +1/-1',
+    );
     expect(r.content.length).toBeLessThanOrEqual(300);
     expect(snippetRows(r.content)).toBe(0);
     // Legacy rendering: header + 10-line anchored echo of the post-edit file.
@@ -65,8 +67,14 @@ describe('edit-result digest', () => {
     const { ctx } = await repo({ 'src/big.ts': text });
     const lines = text.split('\n');
     const oldStr = lines.slice(101, 124).join('\n');
-    const newStr = Array.from({ length: 23 }, (_, i) => `  const w${i} = transform(input, ${i});`).join('\n');
-    const r = await strReplaceTool.run({ path: 'src/big.ts', old_str: oldStr, new_str: newStr }, ctx);
+    const newStr = Array.from(
+      { length: 23 },
+      (_, i) => `  const w${i} = transform(input, ${i});`,
+    ).join('\n');
+    const r = await strReplaceTool.run(
+      { path: 'src/big.ts', old_str: oldStr, new_str: newStr },
+      ctx,
+    );
     expect(r.content).toContain('lines 102-124 (was 102-124), +23/-23');
     expect(r.content.length).toBeLessThanOrEqual(300);
   });
@@ -81,7 +89,8 @@ describe('edit-result digest', () => {
           // +2 net lines at line 10
           {
             old_str: '  const v10 = input + 10; // compute step 10 of the pipeline',
-            new_str: '  const v10a = input + 10;\n  const v10b = input + 11;\n  const v10 = v10a + v10b;',
+            new_str:
+              '  const v10a = input + 10;\n  const v10b = input + 11;\n  const v10 = v10a + v10b;',
           },
           // originally line 40 -> final line 42
           {
@@ -123,7 +132,13 @@ describe('edit-result digest', () => {
   });
 
   it('fuzzy re-indent landing shows a short snippet (landed text differs from sent text)', async () => {
-    const text = ['function f() {', '    const total = price + tax;', '    return total;', '}', ''].join('\n');
+    const text = [
+      'function f() {',
+      '    const total = price + tax;',
+      '    return total;',
+      '}',
+      '',
+    ].join('\n');
     const { ctx } = await repo({ 'src/f.ts': text });
     const r = await strReplaceTool.run(
       {
@@ -152,7 +167,11 @@ describe('edit-result digest', () => {
     await writeFile(join(root, 'doc.md'), lines.join('\n') + '\n');
     const ctx = await toolContext(root);
     const r = await strReplaceTool.run(
-      { path: 'doc.md', old_str: 'line 30 of the document', new_str: 'line thirty of the document' },
+      {
+        path: 'doc.md',
+        old_str: 'line 30 of the document',
+        new_str: 'line thirty of the document',
+      },
       ctx,
     );
     expect(r.isError).toBeUndefined();
@@ -178,7 +197,10 @@ describe('edit-result digest', () => {
     const text = bigFile(200);
     const { ctx } = await repo({ 'src/big.ts': text });
     const lines = text.split('\n');
-    const oldStr = lines.slice(100, 130).map((l) => l.replace('input', 'value')).join('\n');
+    const oldStr = lines
+      .slice(100, 130)
+      .map((l) => l.replace('input', 'value'))
+      .join('\n');
     const r = await strReplaceTool.run({ path: 'src/big.ts', old_str: oldStr, new_str: 'x' }, ctx);
     expect(r.miss).toBe(true);
     expect(r.content).toMatch(/expected_hash [a-z2-9]{4}/);

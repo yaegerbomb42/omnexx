@@ -238,7 +238,8 @@ async function applyEdits(
       text = altCandidate;
       syntaxCheck = altCheck;
       const span = spans[0];
-      if (span) span.note = `${span.note ? `${span.note}; ` : ''}selected verbatim-indent candidate via AST gate`;
+      if (span)
+        span.note = `${span.note ? `${span.note}; ` : ''}selected verbatim-indent candidate via AST gate`;
     }
   }
 
@@ -262,7 +263,8 @@ async function applyEdits(
     }
     text = altCandidate;
     const span = spans[0];
-    if (span) span.note = `${span.note ? `${span.note}; ` : ''}selected verbatim-indent candidate via diagnostic guard`;
+    if (span)
+      span.note = `${span.note ? `${span.note}; ` : ''}selected verbatim-indent candidate via diagnostic guard`;
   }
 
   await writeFile(abs, text);

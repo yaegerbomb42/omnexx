@@ -82,7 +82,9 @@ describe('oversized read outline', () => {
 
     // Turns saved: the exact range is in this one result, so the next read is precise.
     const [start, end] = targetRange(lines);
-    expect(outline).toContain(`${start}-${end}  export function targetFn(payload: string, retries: number): string`);
+    expect(outline).toContain(
+      `${start}-${end}  export function targetFn(payload: string, retries: number): string`,
+    );
     const parsed = /(\d+)-(\d+)\s+export function targetFn/.exec(outline);
     expect(parsed).not.toBeNull();
     const ranged = await readTool.run(
@@ -126,7 +128,9 @@ describe('batched reads with oversized files', () => {
       const out = await readTool.run({ files }, ctx);
       expect(out.isError).toBeUndefined();
       expect(out.content).toContain('export function small()');
-      expect(out.content).toMatch(/== src\/big\.ts ==\nsrc\/big\.ts has 2100 lines; read it by range/);
+      expect(out.content).toMatch(
+        /== src\/big\.ts ==\nsrc\/big\.ts has 2100 lines; read it by range/,
+      );
       expect(out.content).toMatch(/… \+\d+ more symbols/);
       expect(out.content.length).toBeLessThan(MAX_READ_CHARS + 2_000);
     }

@@ -115,8 +115,10 @@ describe('selectAffectedTests', () => {
       'pkg/core.py': 'def core():\n    return 1\n',
       'pkg/util.py': 'from pkg.core import core\n\ndef util():\n    return core()\n',
       'pkg/lonely.py': 'def lonely():\n    return 2\n',
-      'tests/test_core.py': 'from pkg.core import core\n\ndef test_core():\n    assert core() == 1\n',
-      'tests/test_util.py': 'from pkg.util import util\n\ndef test_util():\n    assert util() == 1\n',
+      'tests/test_core.py':
+        'from pkg.core import core\n\ndef test_core():\n    assert core() == 1\n',
+      'tests/test_util.py':
+        'from pkg.util import util\n\ndef test_util():\n    assert util() == 1\n',
       'tests/test_lonely.py': 'def test_lonely():\n    assert True\n',
       'tests/test_extra.py': 'def test_extra():\n    assert True\n',
       'tests/test_extra2.py': 'def test_extra2():\n    assert True\n',
@@ -178,7 +180,9 @@ describe('affectedCommand', () => {
     expect(affectedCommand('npx vitest --watch', sel)).toBeUndefined();
     expect(affectedCommand('npx vitest run', { ...sel, fallback: true })).toBeUndefined();
     expect(affectedCommand('make test', sel)).toBeUndefined();
-    expect(affectedCommand('npx vitest run', { ...sel, tests: ['tests/test_a.py'] })).toBeUndefined();
+    expect(
+      affectedCommand('npx vitest run', { ...sel, tests: ['tests/test_a.py'] }),
+    ).toBeUndefined();
   });
 
   it('names strictly fewer specs than the suite (the token/time win)', async () => {

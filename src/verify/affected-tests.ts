@@ -158,7 +158,13 @@ function pyCandidates(roots: readonly string[], dotted: string): string[] {
   return out;
 }
 
-function resolvePy(fromDir: string, cwd: string, dots: string, mod: string, names: string): string[] {
+function resolvePy(
+  fromDir: string,
+  cwd: string,
+  dots: string,
+  mod: string,
+  names: string,
+): string[] {
   const roots: string[] = [];
   if (dots) {
     let dir = fromDir;
@@ -253,11 +259,7 @@ function mirrorCandidates(rel: string): string[] {
   return out;
 }
 
-const fallback = (
-  total: number,
-  reason: string,
-  unavailable = false,
-): AffectedSelection => ({
+const fallback = (total: number, reason: string, unavailable = false): AffectedSelection => ({
   tests: [],
   total,
   reason,
@@ -445,10 +447,7 @@ function cleanOpts(tail: string): string[] {
  * (`vitest related …`, `jest --findRelatedTests …`) are de-narrowed first, so the
  * explicit list replaces the runner's own graph walk.
  */
-export function affectedCommand(
-  command: string,
-  selection: AffectedSelection,
-): string | undefined {
+export function affectedCommand(command: string, selection: AffectedSelection): string | undefined {
   if (selection.fallback || !selection.tests.length) return undefined;
   const cmd = command.trim();
   if (SHELL_OPS.test(cmd) || /\s--watch\b/.test(cmd)) return undefined;
@@ -485,7 +484,5 @@ export function affectedCommand(
  */
 export function cwdRootsChanges(cwd: string, files: readonly string[]): boolean {
   const root = resolve(cwd);
-  return files.some(
-    (f) => (JS_EXT.test(f) || f.endsWith('.py')) && existsSync(toAbs(root, f)),
-  );
+  return files.some((f) => (JS_EXT.test(f) || f.endsWith('.py')) && existsSync(toAbs(root, f)));
 }

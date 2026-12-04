@@ -44,9 +44,11 @@ describe('TestRerunGuard', () => {
 const TAP_FAIL = ['TAP version 13', 'not ok 1 - adds', 'ok 2 - subtracts', '1..2'].join('\n');
 const TAP_PASS = ['TAP version 13', 'ok 1 - adds', 'ok 2 - subtracts', '1..2'].join('\n');
 
-function countingExec(
-  runs: { output: string; exitCode: number }[],
-): { exec: Executor; calls: () => number; commands: string[] } {
+function countingExec(runs: { output: string; exitCode: number }[]): {
+  exec: Executor;
+  calls: () => number;
+  commands: string[];
+} {
   let i = 0;
   const commands: string[] = [];
   const exec: Executor = (command) => {
@@ -66,10 +68,7 @@ function countingExec(
 const gate = (o: Partial<GateConfig> = {}): GateConfig =>
   gateSchema.parse({ name: 'test', run: 'node --test', parser: 'node-test', ...o });
 
-async function ctxFor(
-  exec: Executor,
-  over: Partial<GateRunContext> = {},
-): Promise<GateRunContext> {
+async function ctxFor(exec: Executor, over: Partial<GateRunContext> = {}): Promise<GateRunContext> {
   const dir = await tempDir('omnexx-guard-');
   return {
     exec,
