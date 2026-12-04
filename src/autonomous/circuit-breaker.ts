@@ -496,17 +496,18 @@ export class WatchdogMonitor {
   async tick(nowMs: number, realNowMs: number = performance.now()): Promise<boolean> {
     const elapsedMs =
       this.lastTickRealMs === undefined ? 0 : Math.max(0, realNowMs - this.lastTickRealMs);
-    // Credit loop-blocked time. Silence accrues only across on-time
-    // ticks: an on-time tick proves the loop was responsive for that
-    // interval, so a hung turn (loop responsive, awaiting a provider)
-    // stalls on schedule. Any late tick proves timers were starved for
-    // part of the gap — under CPU load, ticks and heartbeats slip
-    // together in sub-stallMs gaps, and crediting only the excess
-    // accumulated silence into a false stall during VERIFY on CI. A late
-    // tick therefore credits its full gap; which sub-periods were
-    // responsive is unknowable, and a yield would have let the tick (and
-    // the heartbeat) fire on time.
-    const blockedMs = elapsedMs > this.intervalMs ? elapsedMs : 0;
+    // Credit loop-blocked time: the excess over one interval. The tick
+    // was due one interval after the previous one; arriving later in
+    // real time means the event loop could not run timers (synchronous
+    // work, process suspension) for the excess — progress heartbeats
+    // were starved alongside this tick, so the excess is not evidence of
+    // a hung turn. Shifting the progress clock by the excess credits
+    // exactly one interval of responsive time per tick: silence must
+    // accumulate `stallMs` of *ticking* time to stall. (Crediting the
+    // full gap on any lateness was tried and reverted: real timers are
+    // routinely a few ms late, so silence never accrued and a hung
+    // planner never stalled.)
+    const blockedMs = Math.max(0, elapsedMs - this.intervalMs);
     if (blockedMs > 0) {
       this.lastProgressMs = Math.min(nowMs, this.lastProgressMs + blockedMs);
     }

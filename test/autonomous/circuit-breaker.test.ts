@@ -539,11 +539,10 @@ describe('WatchdogMonitor', () => {
       watchdog.noteProgress('task-1');
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
       // The loop was blocked for 5s: the tick due 100ms after the prime
-      // fires 5000ms later. A single gap past the whole stall budget
-      // credits in full (heartbeats were starved sustainedly), so only
-      // the prime tick's 100ms of silence remains.
+      // fires 5000ms later. Only one interval of responsive time is
+      // credited for it (100 prime + 100 blocked tick = 200).
       expect(await tickAfter(watchdog, real, 5000)).toBe(false);
-      expect(watchdog.stalledForMs).toBe(100);
+      expect(watchdog.stalledForMs).toBe(200);
       expect(stalls).toEqual([]);
       watchdog.stop();
     });
@@ -556,49 +555,43 @@ describe('WatchdogMonitor', () => {
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
       expect(await tickAfter(watchdog, real, 5000)).toBe(false);
       // The loop is responsive again and the turn makes no progress:
-      // 300 more ms of ticking silence completes the 400ms stall budget
-      // (100 remained after the fully-credited block).
-      expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      // 200 more ms of ticking silence completes the 400ms stall budget.
       expect(await tickAfter(watchdog, real, 100)).toBe(false);
       expect(await tickAfter(watchdog, real, 100)).toBe(true);
       expect(stalls).toHaveLength(1);
       watchdog.stop();
     });
 
-    it('late ticks credit their full gap (starvation is not silence)', async () => {
+    it('merely-late ticks still accrue responsive time and stall', async () => {
       const stalls: { stalledForMs: number }[] = [];
       const watchdog = makeWatchdog(stalls);
       const real = { now: 0 };
       watchdog.noteProgress('task-1');
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
       // Each tick arrives 50ms late (150ms wall per 100ms interval): the
-      // loop was starved for part of every gap, so no silence accrues —
-      // only on-time ticks prove responsiveness. (Excess-only crediting
-      // false-stalled a healthy task during VERIFY under CI load.)
-      for (let i = 0; i < 6; i++) {
+      // 50ms excess credits, 100ms of responsive silence accrues per
+      // tick, so the 3rd stalls (100 prime + 3×100 = 400). Real timers
+      // are routinely a few ms late; crediting full gaps on any lateness
+      // would never let silence accrue (a hung planner never stalled).
+      for (let i = 0; i < 2; i++) {
         expect(await tickAfter(watchdog, real, 150)).toBe(false);
       }
-      expect(stalls).toEqual([]);
-      // On-time ticks resume accruing: 100 remained from the prime, so
-      // three more on-time ticks complete the 400ms budget.
-      expect(await tickAfter(watchdog, real, 100)).toBe(false);
-      expect(await tickAfter(watchdog, real, 100)).toBe(false);
-      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      expect(await tickAfter(watchdog, real, 150)).toBe(true);
       watchdog.stop();
     });
 
-    it('sustained starvation (every gap past stallMs) never accumulates a stall', async () => {
+    it('repeated blocks with heartbeat notes between never stall', async () => {
       const stalls: { stalledForMs: number }[] = [];
       const watchdog = makeWatchdog(stalls);
       const real = { now: 0 };
       watchdog.noteProgress('task-1');
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
-      // Under load, heartbeats and ticks starve together: every tick
-      // arrives 1200ms after the previous (past the 400ms budget).
-      // Excess-only crediting accumulated one interval of silence per
-      // tick and false-stalled a healthy task on CI.
+      // Production shape: a phase blocks the loop 1200ms, then yields —
+      // the heartbeat timer fires and notes progress. Repeated blocks
+      // with progress between them never accumulate a stall.
       for (let i = 0; i < 6; i++) {
         expect(await tickAfter(watchdog, real, 1200)).toBe(false);
+        watchdog.noteProgress('task-1');
       }
       expect(stalls).toEqual([]);
       watchdog.stop();
