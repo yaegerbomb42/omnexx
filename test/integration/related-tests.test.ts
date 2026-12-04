@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { readEvents } from '../../src/core/events.js';
 import { supervise } from '../../src/core/supervisor.js';
+import { __diag } from '../../src/core/think-loop-check.js';
 import type { CompletionRequest } from '../../src/providers/types.js';
 import { makeRepo, startTestRun } from '../support/harness.js';
 import { planner, scenario } from '../support/scenarios.js';
@@ -109,7 +110,7 @@ describe('loop checks on related tests', () => {
         speculative: e.speculative,
         pass: e.pass,
       }));
-    throw new Error('DIAG ' + JSON.stringify(diag));
+    throw new Error('DIAG ' + JSON.stringify(diag) + ' GATES ' + JSON.stringify(__diag));
     expect(out.status).toBe('finished');
     expect(events.filter((e) => e.type === 'loop.check').map((e) => e.pass)).toEqual([
       false,
