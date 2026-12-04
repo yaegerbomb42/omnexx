@@ -893,10 +893,10 @@ export const multiEditTool: Tool<typeof multiSchema> = {
       });
     const aliasCandidateSet = (set: unknown): unknown =>
       Array.isArray(set)
-        ? set.map((e) => {
+        ? set.map((e: unknown): unknown => {
             if (typeof e !== 'object' || e === null) return e;
             return Object.fromEntries(
-              Object.entries(e)
+              Object.entries(e as Record<string, unknown>)
                 .filter(([k]) => k !== 'path')
                 .map(([k, v]) => [EDIT_KEY_ALIASES[k] ?? k, v]),
             );
