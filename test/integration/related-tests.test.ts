@@ -22,7 +22,13 @@ if [ "$1" = related ]; then
     esac
   done
 else
-  files=$(ls test/*.test.js)
+  # Real vitest honors an explicit file list in run mode too (vitest run <files>).
+  for a in "$@"; do
+    case "$a" in
+      *.test.js) files="$files $a" ;;
+    esac
+  done
+  [ -z "$files" ] && files=$(ls test/*.test.js)
 fi
 [ -z "$files" ] && { echo 'TAP version 13'; echo '1..0'; exit 0; }
 exec node --test --test-reporter=tap $files
@@ -75,7 +81,9 @@ describe('loop checks on related tests', () => {
       provider: new ScriptedProvider(scenario(planner([]), worker)),
       config: {
         gates: [{ name: 'test', run: 'bin/vitest run', parser: 'node-test', timeout: '2m' }],
-        plan: { mode: 'fast' },
+        // Speculation is timing-dependent (a fast machine reuses full-gate results
+        // before the check narrows); this test pins the related-first settle contract.
+        plan: { mode: 'fast', speculative_checks: false },
         review: { enabled: false, audit: false, strict_checks: false },
       },
     });

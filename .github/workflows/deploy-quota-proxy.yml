@@ -1,0 +1,48 @@
+name: Deploy Quota Proxy (omnexx-free)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/quota-proxy/**'
+      - '.github/workflows/deploy-quota-proxy.yml'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy infra/quota-proxy/worker.ts --name omnexx-quota-proxy --compatibility-date 2026-10-01
+
+      - name: Sync Worker Secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
+          MISTRAL_KEYS: ${{ secrets.MISTRAL_KEYS }}
+          TRIAL_SECRET: ${{ secrets.TRIAL_SECRET }}
+          PLANNER_KEY: ${{ secrets.PLANNER_KEY }}
+        run: |
+          set -euo pipefail
+          put_secret() {
+            local name="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              printf '%s' "$val" | npx --yes wrangler secret put "$name" --name omnexx-quota-proxy
+            fi
+          }
+          put_secret GROQ_KEYS "$GROQ_KEYS"
+          put_secret MISTRAL_KEYS "$MISTRAL_KEYS"
+          put_secret TRIAL_SECRET "$TRIAL_SECRET"
+          put_secret PLANNER_KEY "$PLANNER_KEY"

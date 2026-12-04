@@ -30,9 +30,9 @@ export const PROVIDER_CATALOG: readonly CatalogEntry[] = [
   hosted(
     'omnexx-free',
     'Omnexx Free Hosted Trial',
-    'https://api.omnexx.org/v1',
+    'https://omnexx-quota-proxy.yaeger-james42.workers.dev/v1',
     'OMNEXX_TRIAL_TOKEN',
-    'https://omnexx.org',
+    'https://github.com/yaegerbomb42/omnexx',
     {
       freeTier: true,
       auth: 'none',

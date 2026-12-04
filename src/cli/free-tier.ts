@@ -10,7 +10,9 @@ import { setupProvider, type SetupResult } from './provider-setup.js';
 export const FREE_TIER_PROVIDER = 'omnexx-free';
 
 export function freeTierUrl(io: CliIO): string {
-  return (io.env.OMNEXX_FREE_PROXY_URL ?? 'https://api.omnexx.org/v1').replace(/\/+$/, '');
+  return (
+    io.env.OMNEXX_FREE_PROXY_URL ?? 'https://omnexx-quota-proxy.yaeger-james42.workers.dev/v1'
+  ).replace(/\/+$/, '');
 }
 
 const fetchOf = (io: CliIO): typeof fetch => io.fetch ?? globalThis.fetch;

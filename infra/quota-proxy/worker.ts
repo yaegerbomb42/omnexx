@@ -259,7 +259,7 @@ export function createQuotaProxy(env: QuotaProxyEnv, opts: QuotaProxyOptions = {
   const groq = new UpstreamPool(
     'groq',
     trim(env.GROQ_BASE_URL ?? 'https://api.groq.com/openai/v1'),
-    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-20b',
     splitKeys(env.GROQ_KEYS),
   );
   const mistral = new UpstreamPool(
