@@ -197,9 +197,7 @@ export class WorktreeManager {
     const status = await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     const statusFiles = parseStatusPaths(status.stdout).filter((f) => !isShipExcludedPath(f));
     const toStage =
-      files !== undefined
-        ? [...new Set(files)].filter((f) => !isShipExcludedPath(f))
-        : statusFiles;
+      files !== undefined ? [...new Set(files)].filter((f) => !isShipExcludedPath(f)) : statusFiles;
     if (toStage.length === 0 || statusFiles.length === 0) {
       throw new NoChangesError(taskId);
     }
@@ -260,10 +258,7 @@ export class WorktreeManager {
    * conflict the rebase is aborted and `{ ok: false }` returned — the caller
    * falls back to a PR so a human resolves it.
    */
-  async rebaseOnto(
-    taskId: string,
-    ontoSha: string,
-  ): Promise<{ ok: boolean; headSha?: string }> {
+  async rebaseOnto(taskId: string, ontoSha: string): Promise<{ ok: boolean; headSha?: string }> {
     const path = this.pathFor(taskId);
     await clearStaleGitLocks(path, { minAgeMs: 0 }).catch(() => undefined);
     const r = await git(

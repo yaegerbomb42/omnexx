@@ -72,7 +72,12 @@ describe('deriveChangeCategory', () => {
 
   it('manifests-only is dep-update; body-only src change keeps the fallback', () => {
     expect(
-      deriveChangeCategory(['package.json', 'package-lock.json'], reader({}), reader({}), 'bug-fix'),
+      deriveChangeCategory(
+        ['package.json', 'package-lock.json'],
+        reader({}),
+        reader({}),
+        'bug-fix',
+      ),
     ).toBe('dep-update');
     expect(
       deriveChangeCategory(
@@ -150,7 +155,12 @@ async function makeShipRig(
   return { repo, bare, worktrees, ghCalls, shipper, baseSha };
 }
 
-function shipTask(rig: ShipRig, taskId: string, worktreePath: string, extra: Partial<ShipTask> = {}): ShipTask {
+function shipTask(
+  rig: ShipRig,
+  taskId: string,
+  worktreePath: string,
+  extra: Partial<ShipTask> = {},
+): ShipTask {
   return {
     taskId,
     worktreePath,

@@ -153,7 +153,9 @@ describe('JsonFileBudgetLedger integrity', () => {
     expect(() => new JsonFileBudgetLedger(ledgerPath).entries()).toThrow(BudgetLedgerCorruptError);
 
     // record() must not resurrect a fresh ledger over the corruption.
-    expect(() => { ledger.record(entry()); }).toThrow(BudgetLedgerCorruptError);
+    expect(() => {
+      ledger.record(entry());
+    }).toThrow(BudgetLedgerCorruptError);
     expect(existsSync(ledgerPath)).toBe(false);
   });
 
@@ -209,8 +211,12 @@ describe('JsonFileBudgetLedger integrity', () => {
   it('record() rejects a malformed entry instead of poisoning the file', () => {
     const ledger = new JsonFileBudgetLedger(ledgerPath);
     ledger.record(entry());
-    expect(() => { ledger.record(entry({ usd: Number.NaN })); }).toThrow(TypeError);
-    expect(() => { ledger.record(entry({ tokens: -1 })); }).toThrow(TypeError);
+    expect(() => {
+      ledger.record(entry({ usd: Number.NaN }));
+    }).toThrow(TypeError);
+    expect(() => {
+      ledger.record(entry({ tokens: -1 }));
+    }).toThrow(TypeError);
     // History is intact and still readable.
     expect(ledger.entries()).toEqual([entry()]);
   });

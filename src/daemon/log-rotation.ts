@@ -78,9 +78,15 @@ export function createRotatingFileLogger(
   };
   return {
     path,
-    log: (...args: unknown[]) => { write('info', args); },
-    warn: (...args: unknown[]) => { write('warn', args); },
-    error: (...args: unknown[]) => { write('error', args); },
+    log: (...args: unknown[]) => {
+      write('info', args);
+    },
+    warn: (...args: unknown[]) => {
+      write('warn', args);
+    },
+    error: (...args: unknown[]) => {
+      write('error', args);
+    },
   };
 }
 

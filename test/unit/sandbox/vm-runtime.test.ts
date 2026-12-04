@@ -121,11 +121,13 @@ describe('Step 8.4: Apple Silicon / Colima MicroVM Runtime', () => {
 });
 
 describe('VmRuntime hardening (daemon-v2)', () => {
-  const availableProbe = (counter: { calls: number }): VmProbe => async () => {
-    counter.calls++;
-    await Promise.resolve();
-    return { available: true, driver: 'colima', instance: 'default' };
-  };
+  const availableProbe =
+    (counter: { calls: number }): VmProbe =>
+    async () => {
+      counter.calls++;
+      await Promise.resolve();
+      return { available: true, driver: 'colima', instance: 'default' };
+    };
 
   it('caches the availability probe within the TTL', async () => {
     const counter = { calls: 0 };

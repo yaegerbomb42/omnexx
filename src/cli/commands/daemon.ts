@@ -41,10 +41,7 @@ import {
   requestDaemonResume,
   requestDaemonStop,
 } from '../../autonomous/pause-control.js';
-import {
-  VerificationPipeline,
-  type CriticFn,
-} from '../../autonomous/verification-pipeline.js';
+import { VerificationPipeline, type CriticFn } from '../../autonomous/verification-pipeline.js';
 import { createCriticFn } from '../../daemon/critic.js';
 import { waitForDaemonReady } from '../../daemon/detach.js';
 import { createRotatingFileLogger, rotateIfNeeded, teeLoggers } from '../../daemon/log-rotation.js';
@@ -365,10 +362,12 @@ export async function buildDaemonCollaborators(
     criticFn: createCriticFn({
       provider,
       config,
-      onUsage: (call) => { enforcer.settle(call.taskId, {
+      onUsage: (call) => {
+        enforcer.settle(call.taskId, {
           tokens: call.inputTokens + call.outputTokens,
           usd: call.usd,
-        }); },
+        });
+      },
     }),
     targetBranch,
   };
@@ -488,9 +487,7 @@ export async function daemonStart(
   // Tee to the terminal only when stdout is a TTY; under systemd/launchd
   // the file is the log (journald/stdout files stay near-empty).
   const fileLogger = createRotatingFileLogger(paths.logPath);
-  const logger: DaemonLogger = process.stdout.isTTY
-    ? teeLoggers(fileLogger, console)
-    : fileLogger;
+  const logger: DaemonLogger = process.stdout.isTTY ? teeLoggers(fileLogger, console) : fileLogger;
   const daemon = new AutonomousDaemon({
     repoRoot: io.cwd,
     store,

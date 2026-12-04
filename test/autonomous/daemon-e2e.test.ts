@@ -244,7 +244,10 @@ describe('daemon end-to-end (real collaborators, scripted model)', () => {
       const silent = { log: () => undefined, warn: () => undefined, error: () => undefined };
       const daemon = new AutonomousDaemon({
         repoRoot: repo,
-        paths: { home: join(repo, '.omnexx', 'registry-home'), configHome: join(repo, '.omnexx', 'registry-config') },
+        paths: {
+          home: join(repo, '.omnexx', 'registry-home'),
+          configHome: join(repo, '.omnexx', 'registry-config'),
+        },
         store,
         logger: silent,
         ...collaborators,

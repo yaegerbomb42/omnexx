@@ -536,15 +536,15 @@ export class QualityRatchet {
     }
 
     // Nothing to bisect when the epoch range is empty.
-    const range = await git(
-      root,
-      ['rev-list', '--count', `${opts.epochStartCommit}..HEAD`],
-      { allowFailure: true, timeoutMs: 60_000 },
-    );
+    const range = await git(root, ['rev-list', '--count', `${opts.epochStartCommit}..HEAD`], {
+      allowFailure: true,
+      timeoutMs: 60_000,
+    });
     if (range.exitCode !== 0 || Number.parseInt(range.stdout.trim(), 10) === 0) {
       return {
         pass: false,
-        details: 'E2E failed twice at HEAD but the epoch range is empty — no autonomous commit to bisect; needs human review.',
+        details:
+          'E2E failed twice at HEAD but the epoch range is empty — no autonomous commit to bisect; needs human review.',
       };
     }
 

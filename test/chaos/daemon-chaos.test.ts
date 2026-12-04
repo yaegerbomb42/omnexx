@@ -721,7 +721,12 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
     const shippedSha = await rig.worktrees.commit(taskId, 'fix a');
     // The push landed; the daemon died before recording the outcome.
-    await git(info.path, ['push', '-q', 'origin', `${shippedSha}:refs/heads/omnexx/auto/${taskId}`]);
+    await git(info.path, [
+      'push',
+      '-q',
+      'origin',
+      `${shippedSha}:refs/heads/omnexx/auto/${taskId}`,
+    ]);
     rig.store.updateTaskStatus(taskId, 'VERIFYING', {
       worktreePath: info.path,
       baseCommitSha: baseSha,

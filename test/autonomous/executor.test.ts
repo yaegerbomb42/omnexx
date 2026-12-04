@@ -500,7 +500,11 @@ describe('AgentTaskExecutor', () => {
         models: [pricedModel('good-model')],
         config,
         logger: silent,
-        budget: createBudgetEnforcer(governor, { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 }, ledger),
+        budget: createBudgetEnforcer(
+          governor,
+          { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 },
+          ledger,
+        ),
       });
       await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
         BudgetRefusalError,

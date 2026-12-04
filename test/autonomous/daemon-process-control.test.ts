@@ -15,11 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TaskExecutor, TurnResult } from '../../src/autonomous/daemon.js';
 import { runShell } from '../../src/core/exec.js';
 import { pidAlive } from '../../src/core/lock.js';
-import {
-  bindRun,
-  registerChild,
-  unbindRun,
-} from '../../src/core/process-registry.js';
+import { bindRun, registerChild, unbindRun } from '../../src/core/process-registry.js';
 import { RunStore } from '../../src/core/run-store.js';
 import { acquireLock } from '../../src/core/lock.js';
 import { createDaemonHarness, type DaemonHarness } from './daemon-harness.js';
@@ -28,11 +24,7 @@ import { createSyntheticRepo, type SyntheticRepo } from './fixtures/synthetic-re
 
 const POLL_MS = 25;
 
-async function waitFor(
-  label: string,
-  check: () => boolean,
-  timeoutMs = 15_000,
-): Promise<void> {
+async function waitFor(label: string, check: () => boolean, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (check()) return;

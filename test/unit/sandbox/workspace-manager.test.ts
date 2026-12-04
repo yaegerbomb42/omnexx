@@ -135,16 +135,28 @@ describe('container hardening (daemon-v2)', () => {
 
   it('rejects relative or separator-bearing mount paths', () => {
     expect(() =>
-      buildContainerRunArgs(baseConfig({ binds: [{ source: 'relative/path', target: '/w' }] }), 'node:22'),
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: 'relative/path', target: '/w' }] }),
+        'node:22',
+      ),
     ).toThrow(/absolute/);
     expect(() =>
-      buildContainerRunArgs(baseConfig({ binds: [{ source: '/host/a:b', target: '/w' }] }), 'node:22'),
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a:b', target: '/w' }] }),
+        'node:22',
+      ),
     ).toThrow(/must not contain/);
     expect(() =>
-      buildContainerRunArgs(baseConfig({ binds: [{ source: '/host/a', target: '/w,x' }] }), 'node:22'),
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a', target: '/w,x' }] }),
+        'node:22',
+      ),
     ).toThrow(/must not contain/);
     expect(() =>
-      buildContainerRunArgs(baseConfig({ binds: [{ source: '/host/a', target: 'relative' }] }), 'node:22'),
+      buildContainerRunArgs(
+        baseConfig({ binds: [{ source: '/host/a', target: 'relative' }] }),
+        'node:22',
+      ),
     ).toThrow(/absolute/);
   });
 });

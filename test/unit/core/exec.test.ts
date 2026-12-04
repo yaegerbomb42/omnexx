@@ -2,7 +2,12 @@ import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { pidAlive } from '../../../src/core/lock.js';
-import { defaultSessionPool, runArgv, runDisposableShell, ShellSession } from '../../../src/core/exec.js';
+import {
+  defaultSessionPool,
+  runArgv,
+  runDisposableShell,
+  ShellSession,
+} from '../../../src/core/exec.js';
 
 const env = { PATH: '/usr/bin:/bin', HOME: tmpdir() };
 

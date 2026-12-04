@@ -197,7 +197,12 @@ describe('Stage 3 selection', () => {
         if (out) {
           await writeFile(
             out,
-            JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, testResults: [] }),
+            JSON.stringify({
+              numTotalTests: 1,
+              numPassedTests: 1,
+              numFailedTests: 0,
+              testResults: [],
+            }),
           );
         }
         await mkdir(join(opts.cwd, 'coverage'), { recursive: true });

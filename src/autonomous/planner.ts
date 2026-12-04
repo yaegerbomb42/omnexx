@@ -132,8 +132,7 @@ export function createArchitectPlanner(opts: CreateArchitectPlannerOptions): Llm
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.onUsage ? { onUsage: opts.onUsage } : {}),
     ...(opts.budget ? { budget: opts.budget } : {}),
-    timeoutMs:
-      opts.timeoutMs ?? opts.config.autonomous.circuit_breakers.turn_timeout_sec * 1000,
+    timeoutMs: opts.timeoutMs ?? opts.config.autonomous.circuit_breakers.turn_timeout_sec * 1000,
   });
 }
 

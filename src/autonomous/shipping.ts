@@ -95,8 +95,22 @@ export function computeMaxInboundImports(
   for (const f of changedFiles) changedModules.set(normalizeModulePath(f), f);
   const counts = new Map<string, number>();
   const repoFiles = [
-    ...listFilesRecursive(join(worktreePath, 'src'), ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs']),
-    ...listFilesRecursive(join(worktreePath, 'test'), ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs']),
+    ...listFilesRecursive(join(worktreePath, 'src'), [
+      '.ts',
+      '.tsx',
+      '.js',
+      '.jsx',
+      '.mts',
+      '.mjs',
+    ]),
+    ...listFilesRecursive(join(worktreePath, 'test'), [
+      '.ts',
+      '.tsx',
+      '.js',
+      '.jsx',
+      '.mts',
+      '.mjs',
+    ]),
   ];
   for (const abs of repoFiles) {
     const rel = abs.slice(worktreePath.length + 1).replace(/\\/g, '/');
@@ -290,7 +304,9 @@ async function runGhBounded(
   const timer = setTimeout(() => {
     if (child.pid === undefined) return;
     const pid = child.pid;
-    graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, 5_000);
+    graceTimer = setTimeout(() => {
+      killGroup(pid, 'SIGKILL');
+    }, 5_000);
     graceTimer.unref();
     killGroup(pid, 'SIGTERM');
   }, timeoutMs);

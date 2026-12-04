@@ -80,7 +80,9 @@ export async function git(
           timeout.fired = true;
           if (child.pid === undefined) return;
           const pid = child.pid;
-          graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, KILL_GRACE_MS);
+          graceTimer = setTimeout(() => {
+            killGroup(pid, 'SIGKILL');
+          }, KILL_GRACE_MS);
           graceTimer.unref();
           killGroup(pid, 'SIGTERM');
         }, timeoutMs)

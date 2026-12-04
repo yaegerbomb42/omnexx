@@ -54,7 +54,9 @@ export const defaultRunCommand: RunCommand = async (command, args, opts) => {
           timedOut = true;
           if (child.pid === undefined) return;
           const pid = child.pid;
-          graceTimer = setTimeout(() => { killGroup(pid, 'SIGKILL'); }, 5_000);
+          graceTimer = setTimeout(() => {
+            killGroup(pid, 'SIGKILL');
+          }, 5_000);
           graceTimer.unref();
           killGroup(pid, 'SIGTERM');
         }, timeoutMs)
@@ -117,10 +119,7 @@ function isSkipOrOnlyCall(callee: ts.Expression): boolean {
     if (ts.isPropertyAccessExpression(node)) {
       names.push(node.name.text);
       node = node.expression;
-    } else if (
-      ts.isElementAccessExpression(node) &&
-      ts.isStringLiteral(node.argumentExpression)
-    ) {
+    } else if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
       names.push(node.argumentExpression.text);
       node = node.expression;
     } else if (ts.isCallExpression(node)) {
@@ -414,8 +413,7 @@ export function collectExportedSymbols(sourceText: string, fileName = 'file.ts')
   const sf = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
   const names = new Set<string>();
   const hasModifier = (node: ts.Node, kind: ts.SyntaxKind): boolean =>
-    ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node) ?? []).some((m) => m.kind === kind);
+    ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === kind);
   const isExported = (node: ts.Node): boolean => hasModifier(node, ts.SyntaxKind.ExportKeyword);
   const isDefault = (node: ts.Node): boolean => hasModifier(node, ts.SyntaxKind.DefaultKeyword);
 

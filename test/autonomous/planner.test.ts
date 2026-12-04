@@ -355,7 +355,11 @@ describe('planner timeout and budget enforcement', () => {
       provider,
       models: [model('mock-1')],
       logger: silentLogger,
-      budget: createBudgetEnforcer(governor, { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 }, ledger),
+      budget: createBudgetEnforcer(
+        governor,
+        { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 },
+        ledger,
+      ),
     });
     await expect(planner.plan(makeTask())).rejects.toBeInstanceOf(BudgetRefusalError);
     expect(provider.requests).toHaveLength(0);

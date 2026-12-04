@@ -354,7 +354,6 @@ describe('WatchdogMonitor', () => {
     watchdog.stop();
   });
 
-
   it('clearChildProcessGroup only clears a matching registration', async () => {
     const killed: number[] = [];
     const watchdog = new WatchdogMonitor({

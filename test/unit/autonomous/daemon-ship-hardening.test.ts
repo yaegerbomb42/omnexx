@@ -116,7 +116,9 @@ interface Rig {
   worktrees: WorktreeManager;
   verifier: SpyVerifier;
   ghCalls: string[][];
-  makeDaemon: (extra?: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]>) => AutonomousDaemon;
+  makeDaemon: (
+    extra?: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]>,
+  ) => AutonomousDaemon;
   enqueue: (fingerprint: string) => string;
   targetTip: () => Promise<string>;
   targetFile: (path: string) => Promise<string>;
@@ -366,7 +368,10 @@ describe('ship-phase crash idempotency', { timeout: 90_000 }, () => {
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
     const shippedSha = await rig.worktrees.commit(taskId, 'fix a', ['src/a.ts']);
     await git(info.path, ['push', '-q', 'origin', `${shippedSha}:refs/heads/${TARGET}`]);
-    rig.store.updateTaskStatus(taskId, 'VERIFYING', { worktreePath: info.path, baseCommitSha: baseSha });
+    rig.store.updateTaskStatus(taskId, 'VERIFYING', {
+      worktreePath: info.path,
+      baseCommitSha: baseSha,
+    });
     rig.store.recordShipOutcome(taskId, {
       outcome: 'merged',
       tier: 1,
@@ -604,9 +609,13 @@ describe('flake isolation wiring', { timeout: 90_000 }, () => {
 
     // The flake was quarantined, a remediation task enqueued, and the
     // original task shipped after the re-verify.
-    const flake = rig.store.getFlakyTests().find((f) => f.testId === 'test/flaky.test.ts › is flaky');
+    const flake = rig.store
+      .getFlakyTests()
+      .find((f) => f.testId === 'test/flaky.test.ts › is flaky');
     expect(flake?.quarantinedAtMs).not.toBeNull();
-    expect(rig.store.getTaskByFingerprint('flake-remediation:test/flaky.test.ts › is flaky')).not.toBeNull();
+    expect(
+      rig.store.getTaskByFingerprint('flake-remediation:test/flaky.test.ts › is flaky'),
+    ).not.toBeNull();
     expectDone(rig, 'flake-task');
     expect(rig.store.getTask(taskId)).toBeNull();
     expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
@@ -632,7 +641,9 @@ describe('flake isolation wiring', { timeout: 90_000 }, () => {
 
     // No quarantine, no ship: the task burned its repair rounds and was
     // quarantined as verify_failed.
-    const flake = rig.store.getFlakyTests().find((f) => f.testId === 'test/flaky.test.ts › is flaky');
+    const flake = rig.store
+      .getFlakyTests()
+      .find((f) => f.testId === 'test/flaky.test.ts › is flaky');
     expect(flake?.quarantinedAtMs ?? null).toBeNull();
     expectQuarantined(rig, 'regression-task');
     expect(await rig.targetFile('src/a.ts')).toBe('export const a = 1;');
