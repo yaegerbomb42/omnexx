@@ -22,7 +22,13 @@ if [ "$1" = related ]; then
     esac
   done
 else
-  files=$(ls test/*.test.js)
+  # Real vitest honors an explicit file list in run mode too (vitest run <files>).
+  for a in "$@"; do
+    case "$a" in
+      *.test.js) files="$files $a" ;;
+    esac
+  done
+  [ -z "$files" ] && files=$(ls test/*.test.js)
 fi
 [ -z "$files" ] && { echo 'TAP version 13'; echo '1..0'; exit 0; }
 exec node --test --test-reporter=tap $files
