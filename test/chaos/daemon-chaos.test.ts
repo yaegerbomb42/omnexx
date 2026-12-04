@@ -345,6 +345,79 @@ describe('chaos: hung turns', { timeout: 120_000 }, () => {
     expect(Date.now() - started).toBeLessThan(60_000);
   });
 
+  // Regression for the daemon-v2 watchdog stall race: legitimate daemon
+  // work that takes longer than the stall threshold — the post-turn
+  // checkpoint (git spawns) and the post-VERIFY TOCTOU diff re-collection —
+  // used to run with no progress notes, so a healthy task false-stalled
+  // and was quarantined (the merged branch failed the test above ~5/7).
+  // Here both stretches are forced to 3× the stall threshold with the
+  // event loop responsive: only progress coverage can save the task.
+  it('slow checkpoint and diff re-collection do not false-stall a healthy task', async () => {
+    class SlowWorktrees extends WorktreeManager {
+      override async checkpointTree(
+        taskId: string,
+        message?: string,
+      ): Promise<{ commitSha: string; treeHash: string }> {
+        await sleep(1200);
+        return super.checkpointTree(taskId, message);
+      }
+    }
+    class SlowVerifier extends VerificationPipeline {
+      override async collectDiff(worktreePath: string) {
+        await sleep(1200);
+        return super.collectDiff(worktreePath);
+      }
+    }
+    const rig = await makeRig();
+    rig.enqueue('good-task');
+    const daemon = rig.makeDaemon({
+      watchdogStallMs: 400,
+      worktrees: new SlowWorktrees({ repoRoot: rig.repo }),
+      verifier: new SlowVerifier({ runCommand: greenCommands }),
+    });
+    await daemon.boot();
+    await daemon.runCycle();
+    await stopDaemon(rig, daemon);
+
+    expect(rig.store.getDoneEntry('good-task')).not.toBeNull();
+    expect(rig.store.getTombstone('good-task')).toBeNull();
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+  });
+
+  // The synchronous-block variant of the same race: a checkpoint that
+  // blocks the event loop for 3× the stall threshold starves the watchdog
+  // tick and every progress heartbeat alike. Stall time is measured in
+  // responsive loop time, so the blocked stretch must not count as
+  // silence — while the hung-turn test above proves a responsive-loop
+  // hang still quarantines promptly.
+  it('a checkpoint that blocks the event loop does not false-stall a healthy task', async () => {
+    class BlockingWorktrees extends WorktreeManager {
+      override async checkpointTree(
+        taskId: string,
+        message?: string,
+      ): Promise<{ commitSha: string; treeHash: string }> {
+        const until = Date.now() + 1200;
+        while (Date.now() < until) {
+          // Synchronous CPU work: no timer (watchdog, heartbeat) can fire.
+        }
+        return super.checkpointTree(taskId, message);
+      }
+    }
+    const rig = await makeRig();
+    rig.enqueue('good-task');
+    const daemon = rig.makeDaemon({
+      watchdogStallMs: 400,
+      worktrees: new BlockingWorktrees({ repoRoot: rig.repo }),
+    });
+    await daemon.boot();
+    await daemon.runCycle();
+    await stopDaemon(rig, daemon);
+
+    expect(rig.store.getDoneEntry('good-task')).not.toBeNull();
+    expect(rig.store.getTombstone('good-task')).toBeNull();
+    expect(await rig.targetFile('src/a.ts')).toBe('export const a = 2;');
+  });
+
   it('a bash command that hangs is group-killed on timeout; no grandchild survives', async () => {
     const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'omnexx-chaos-')));
     const session = await SandboxSession.create({ workspaceRoot: root });
@@ -369,7 +442,10 @@ describe('chaos: hung turns', { timeout: 120_000 }, () => {
   it('reading a FIFO fails fast instead of wedging the turn; mkfifo is policy-denied', async () => {
     const root = await tempDir('omnexx-fifo-');
     await new Promise<void>((resolve, reject) => {
-      execFile('mkfifo', [join(root, 'pipe')], (err) => (err ? reject(err) : resolve()));
+      execFile('mkfifo', [join(root, 'pipe')], (err) => {
+        if (err) reject(new Error(`mkfifo failed: ${err.message}`));
+        else resolve();
+      });
     });
     const ctx = await toolContext(root);
     const raced = await Promise.race([

@@ -142,6 +142,10 @@ const EVOLUTION_BUDGET_MS = 660_000; // evolution gate full check: 600s + slack
 const SHIP_BUDGET_MS = 600_000; // commit + push + PR creation
 const LEARN_BUDGET_MS = 300_000; // receipts / pattern learning
 const MACRO_AUDIT_BUDGET_MS = 1_800_000; // epoch E2E + bisect probes (per-step timeouts inside)
+const CHECKPOINT_BUDGET_MS = 1_080_000; // turn checkpoint: ~8 local git spawns × 120s + slack
+const DIFF_RECHECK_BUDGET_MS = 420_000; // TOCTOU diff re-collection: 3 git spawns × 120s + reads
+const TEARDOWN_BUDGET_MS = 600_000; // quarantine/park teardown: tree hash + blob hashes + archive + destroy
+const BIND_BUDGET_MS = 120_000; // task-run bind: registry writes + lock acquisition
 export const MAX_PLAN_SUB_STEPS = 5;
 
 /** Clamp a plan to the daemon's bounds (files ≤ 6, sub-steps ≤ 5). */
@@ -641,7 +645,7 @@ export class AutonomousDaemon {
     this.targetBranch = options.targetBranch ?? 'omnexx/auto-main';
     this.remote = options.remote ?? 'origin';
     this.macroAuditEveryShips = options.macroAuditEveryShips ?? 10;
-    this.notifyFn = options.notify ?? ((state: string) => sdNotify(state));
+    this.notifyFn = options.notify ?? ((state: string) => { sdNotify(state); });
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
       // The daemon's clock is the time source for stall detection (the real
@@ -653,7 +657,7 @@ export class AutonomousDaemon {
       intervalMs:
         options.watchdogIntervalMs ??
         Math.min(30_000, Math.max(50, Math.floor(this.watchdogStallMs / 4))),
-      onStall: async (info) => {
+      onStall: (info) => {
         this.logger.error(
           `[daemon] watchdog: no progress for ${Math.round(info.stalledForMs / 1000)}s` +
             (info.taskId ? ` on ${info.taskId}` : '') +
@@ -1336,8 +1340,14 @@ export class AutonomousDaemon {
     // go through stop()). When the loop's own finally calls us, loopSettled
     // is already true and this is skipped.
     if (!this.loopSettled && this.loopDone) {
-      await Promise.race([this.loopDone.catch(() => undefined), delay(this.shutdownGraceMs)]);
-      if (!this.loopSettled) {
+      const settled = await Promise.race([
+        this.loopDone.then(
+          () => true,
+          () => true,
+        ),
+        delay(this.shutdownGraceMs).then(() => false),
+      ]);
+      if (!settled) {
         this.logger.error(
           '[daemon] shutdown proceeding with the loop unsettled after grace; ' +
             'the in-flight turn may still be running',
@@ -1512,7 +1522,9 @@ export class AutonomousDaemon {
    * progress inside its bounds never trips the watchdog, and one stuck
    * past them always does. Phases with real progress events (PLAN
    * attempts, VERIFY stages, IMPLEMENT tool calls) note progress from
-   * those events instead of this timer.
+   * those events instead of this timer: PLAN attempts are bounded by the
+   * planner's per-attempt timeout, so attempt-boundary notes keep the
+   * watchdog fed while a hung attempt still stalls promptly.
    */
   private async withBoundedHeartbeat<T>(
     taskId: string,
@@ -1546,6 +1558,21 @@ export class AutonomousDaemon {
   }
 
   /**
+   * withBoundedHeartbeat for teardown work, active only while the watchdog
+   * monitors this task. Teardown outside monitoring (boot reconciliation)
+   * must not note progress — that would register a stale current task with
+   * the watchdog before the first cycle starts.
+   */
+  private async withTeardownHeartbeat<T>(
+    task: QueuedTask,
+    fn: () => Promise<T>,
+    budgetMs: number = TEARDOWN_BUDGET_MS,
+  ): Promise<T> {
+    if (this.currentTask?.taskId !== task.taskId) return fn();
+    return this.withBoundedHeartbeat(task.taskId, fn, budgetMs);
+  }
+
+  /**
    * Race a phase await against the task-level abort (watchdog stall): a
    * phase whose underlying call ignores its AbortSignal (a hung provider)
    * must not wedge processTask past the quarantine. The abandoned promise
@@ -1560,8 +1587,7 @@ export class AutonomousDaemon {
     }
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<never>((_, reject) => {
-      onAbort = () =>
-        reject(signal.reason instanceof Error ? signal.reason : new Error('task aborted'));
+      onAbort = () => { reject(signal.reason instanceof Error ? signal.reason : new Error('task aborted')); };
       signal.addEventListener('abort', onAbort, { once: true });
     });
     promise.catch(() => undefined);
@@ -1596,7 +1622,7 @@ export class AutonomousDaemon {
     // the task spawns (shells, servers, sandbox bridges) register under
     // runs/daemon-<taskId>, so task end kills them and a daemon crash
     // leaves them reapable instead of orphaned forever.
-    await this.bindTaskRun(task);
+    await this.withBoundedHeartbeat(task.taskId, () => this.bindTaskRun(task), BIND_BUDGET_MS);
     try {
       if (await this.operatorPauseBoundary(task)) return;
       const planSignal = AbortSignal.any([
@@ -1605,9 +1631,9 @@ export class AutonomousDaemon {
         pauseAbort.signal,
       ]);
       const plan = await this.raceTaskAbort(
-        this.planTask(task, planSignal, () => this.watchdog.noteProgress(task.taskId)),
+        this.planTask(task, planSignal, () => { this.watchdog.noteProgress(task.taskId); }),
       );
-      if (taskAbort.signal.aborted) {
+      if (signalAborted(taskAbort.signal)) {
         await this.consumePendingStall(task);
         return;
       }
@@ -1617,7 +1643,7 @@ export class AutonomousDaemon {
         () => this.prepareWorktree(task),
         PREPARE_BUDGET_MS,
       );
-      if (taskAbort.signal.aborted) {
+      if (signalAborted(taskAbort.signal)) {
         await this.consumePendingStall(task);
         return;
       }
@@ -1652,7 +1678,7 @@ export class AutonomousDaemon {
             () => this.verifyTask(task, plan, worktree, repairRound),
             VERIFY_BUDGET_MS,
           );
-          if (taskAbort.signal.aborted) {
+          if (signalAborted(taskAbort.signal)) {
             await this.consumePendingStall(task);
             return;
           }
@@ -1676,8 +1702,16 @@ export class AutonomousDaemon {
             await this.quarantineTask(task, 'verify_contract_violation');
             return;
           }
-          if (!(await this.runEvolutionCheck(task, verifiedFiles, worktree))) return;
-          const currentDiff = await this.verifiedDiffStillCurrent(worktree, v.result);
+          if (!(await this.withBoundedHeartbeat(
+            task.taskId,
+            () => this.runEvolutionCheck(task, verifiedFiles, worktree),
+            EVOLUTION_BUDGET_MS + DIFF_RECHECK_BUDGET_MS,
+          ))) return;
+          const currentDiff = await this.withBoundedHeartbeat(
+            task.taskId,
+            () => this.verifiedDiffStillCurrent(worktree, v.result),
+            DIFF_RECHECK_BUDGET_MS,
+          );
           if (currentDiff) {
             verification = v.result;
             verifiedDiff = currentDiff;
@@ -1702,7 +1736,7 @@ export class AutonomousDaemon {
         );
         // A watchdog stall during SHIP quarantines now that shipTask has
         // settled; do not run LEARN (markDone) over the tombstone.
-        if (taskAbort.signal.aborted) {
+        if (signalAborted(taskAbort.signal)) {
           await this.consumePendingStall(task);
           return;
         }
@@ -1728,7 +1762,7 @@ export class AutonomousDaemon {
         await this.parkTaskForOperatorPause(task);
         return;
       }
-      if (taskAbort.signal.aborted) {
+      if (signalAborted(taskAbort.signal)) {
         // Watchdog stall: the phase await settled via the abort, so the
         // pending stall can quarantine safely now; then unwind.
         await this.consumePendingStall(task);
@@ -1773,10 +1807,12 @@ export class AutonomousDaemon {
       // (best effort; never mask the task outcome). Context disposal is a
       // safety net here — quarantine/learn already disposed — so a task
       // context (sandbox session, scratch dir) never leaks on odd paths.
-      await this.unbindTaskRun(task).catch(() => undefined);
-      await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
-        () => undefined,
-      );
+      await this.withTeardownHeartbeat(task, async () => {
+        await this.unbindTaskRun(task).catch(() => undefined);
+        await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+          () => undefined,
+        );
+      });
       if (this.stallPendingTaskId === task.taskId) this.clearStallPending();
       // Deferred watchdog quarantine: the watchdog aborted the task and
       // marked it; the IMPLEMENT loop has now unwound, so destroying the
@@ -2035,9 +2071,8 @@ export class AutonomousDaemon {
               // Live child tracking: the watchdog holds the CURRENT child's
               // pgid from spawn to exit, so a stall group-kills the hung
               // command itself — not a stale pgid from a finished turn.
-              onChildSpawn: (info) =>
-                this.watchdog.registerChildProcessGroup(info.pgid, task.taskId),
-              onChildExit: (info) => this.watchdog.clearChildProcessGroup(info.pgid),
+              onChildSpawn: (info) => { this.watchdog.registerChildProcessGroup(info.pgid, task.taskId); },
+              onChildExit: (info) => { this.watchdog.clearChildProcessGroup(info.pgid); },
             },
           );
         } catch (err) {
@@ -2054,9 +2089,9 @@ export class AutonomousDaemon {
             await this.quarantineTask(task, 'watchdog_stall');
             return false;
           }
-          if (this.taskAbort?.signal.aborted) return false; // stall quarantine owns it.
+          if (signalAborted(this.taskAbort?.signal)) return false; // stall quarantine owns it.
           if (this.abortController.signal.aborted) return false; // daemon stop: shutdown owns it.
-          if (breaker.signal.aborted) break; // trip reason handled below.
+          if (signalAborted(breaker.signal)) break; // trip reason handled below.
           throw err;
         }
         // Stall consumed after settle: quarantine now that no tool is
@@ -2069,32 +2104,43 @@ export class AutonomousDaemon {
           return false;
         }
         if (this.quarantinedTaskIds.has(task.taskId)) return false;
+        // The turn settled: that is progress, noted before the checkpoint
+        // work below (git spawns whose latency under load must not read as
+        // a stall). The checkpoint itself runs under a bounded heartbeat
+        // mirroring its git-spawn timeouts.
+        this.watchdog.noteProgress(task.taskId);
         // Checkpoint the turn's tree state (also the boot-reconciliation
         // anchor). With a worktree manager, pin the tree in a GC-reachable
         // wip ref — a bare journal tree hash is prunable, and a pruned tree
         // used to brick boot reconciliation. checkpointTree stages with the
         // same semantics the journal/boot compare uses.
-        let treeHash: string | undefined;
-        if (result.mutatedFiles.length > 0 && this.worktrees) {
-          treeHash = await this.worktrees
-            .checkpointTree(task.taskId)
-            .then((c) => c.treeHash)
-            .catch(() => result.treeHash);
-        }
-        treeHash ??=
-          result.treeHash ??
-          (result.mutatedFiles.length > 0
-            ? await this.worktreeTreeHash(worktree, task.baseCommitSha ?? undefined)
-            : undefined);
-        const step: {
-          phase: string;
-          gitTreeHash?: string;
-          errorSignature?: string;
-        } = { phase: 'implement' };
-        if (treeHash !== undefined) step.gitTreeHash = treeHash;
-        step.errorSignature = `turn ${turn} complete${result.done ? ' (done)' : ''}`;
-        this.store.recordStep(task.taskId, step);
-        this.watchdog.noteProgress(task.taskId);
+        const treeHash = await this.withBoundedHeartbeat(
+          task.taskId,
+          async (): Promise<string | undefined> => {
+            let hash: string | undefined;
+            if (result.mutatedFiles.length > 0 && this.worktrees) {
+              hash = await this.worktrees
+                .checkpointTree(task.taskId)
+                .then((c) => c.treeHash)
+                .catch(() => result.treeHash);
+            }
+            hash ??=
+              result.treeHash ??
+              (result.mutatedFiles.length > 0
+                ? await this.worktreeTreeHash(worktree, task.baseCommitSha ?? undefined)
+                : undefined);
+            const step: {
+              phase: string;
+              gitTreeHash?: string;
+              errorSignature?: string;
+            } = { phase: 'implement' };
+            if (hash !== undefined) step.gitTreeHash = hash;
+            step.errorSignature = `turn ${turn} complete${result.done ? ' (done)' : ''}`;
+            this.store.recordStep(task.taskId, step);
+            return hash;
+          },
+          CHECKPOINT_BUDGET_MS,
+        );
 
         const evaluation = breaker.evaluateTurn({
           done: result.done,
@@ -2216,7 +2262,7 @@ export class AutonomousDaemon {
       durationHistory: this.qualityRatchet?.getDurationHistory(),
       // Stage transitions are real progress: feed the watchdog from them
       // (the bounded heartbeat covers the inside of a long stage).
-      onStage: () => this.watchdog.noteProgress(task.taskId),
+      onStage: () => { this.watchdog.noteProgress(task.taskId); },
     };
     let result = await this.verifier.verify(verificationTask, worktree, verifyOptions);
     if (result.health) {
@@ -2888,7 +2934,7 @@ export class AutonomousDaemon {
   /** Kill the task's registered children, release its run lock, unbind. */
   private async unbindTaskRun(task: QueuedTask): Promise<void> {
     const bound = this.taskRun;
-    if (!bound || bound.runId !== `r_daemon-${task.taskId}`) return;
+    if (bound?.runId !== `r_daemon-${task.taskId}`) return;
     this.taskRun = undefined;
     bound.stopHeartbeat();
     await killRunChildren(this.paths, bound.runId).catch(() => undefined);
@@ -2916,60 +2962,66 @@ export class AutonomousDaemon {
     // escalation timer can never tombstone it a second time.
     if (this.stallPendingTaskId === task.taskId) this.clearStallPending();
     this.consecutiveTaskFailures++;
-    try {
-      // The tree hash is best-effort diagnostics: a failure computing it
-      // must never skip the tombstone (it previously sat outside the try,
-      // so a git failure here left the task neither tombstoned nor
-      // released).
-      const treeHash = task.worktreePath
-        ? await this.worktreeTreeHash(task.worktreePath).catch(() => undefined)
-        : undefined;
-      const failure: {
-        failureStage: DaemonState;
-        failureReason: string;
-        lastDiffHash?: string;
-        targetBlobHashes: Record<string, string>;
-      } = {
-        failureStage: this.state,
-        failureReason: trip ? `${reason}: ${trip.detail}` : reason,
-        targetBlobHashes: task.worktreePath
-          ? await this.blobHashesForFiles(task.worktreePath, task.targetFiles)
-          : {},
-      };
-      if (treeHash !== undefined) failure.lastDiffHash = treeHash;
-      this.store.tombstone({
-        taskId: task.taskId,
-        fingerprint: task.fingerprint,
-        failure,
-      });
-    } catch (err) {
-      this.logger.error(`[daemon] tombstone failed for ${task.taskId}: ${(err as Error).message}`);
-    }
-    const tombstone = this.store.getTombstone(task.fingerprint);
-    try {
-      this.store.recordStep(task.taskId, {
-        phase: 'quarantine',
-        errorSignature:
-          `quarantined (strike ${tombstone?.strikeCount ?? '?'}, cooldown ` +
-          `${tombstone?.cooldownUntilMs === -1 ? 'permanent' : 'until ' + String(tombstone?.cooldownUntilMs ?? '?')})` +
-          `: ${reason}`,
-      });
-    } catch {
-      // The tombstone already deleted the task row; the step may fail. Best effort.
-    }
-    // Archive the quarantined diff before destroying the worktree: the
-    // tombstone keeps hashes, but a human debugging the quarantine needs
-    // the actual change.
-    if (task.worktreePath) {
-      await this.archiveQuarantineDiff(task).catch(() => undefined);
-    }
-    // Dispose the task context (sandbox session + scratch dir) BEFORE the
-    // worktree is removed: no sandboxed process may hold the tree while it
-    // is destroyed. (LEARN disposes too; quarantine previously leaked both.)
-    await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
-      () => undefined,
-    );
-    await this.releaseWorktree(task).catch(() => undefined);
+    // The tombstone bookkeeping below spawns git (tree hash, per-file blob
+    // hashes, diff archive) and destroys the worktree — legitimate teardown
+    // work that must keep the watchdog fed while this task is monitored, or
+    // a slow teardown false-stalls and double-escalates the quarantine.
+    await this.withTeardownHeartbeat(task, async () => {
+      try {
+        // The tree hash is best-effort diagnostics: a failure computing it
+        // must never skip the tombstone (it previously sat outside the try,
+        // so a git failure here left the task neither tombstoned nor
+        // released).
+        const treeHash = task.worktreePath
+          ? await this.worktreeTreeHash(task.worktreePath).catch(() => undefined)
+          : undefined;
+        const failure: {
+          failureStage: DaemonState;
+          failureReason: string;
+          lastDiffHash?: string;
+          targetBlobHashes: Record<string, string>;
+        } = {
+          failureStage: this.state,
+          failureReason: trip ? `${reason}: ${trip.detail}` : reason,
+          targetBlobHashes: task.worktreePath
+            ? await this.blobHashesForFiles(task.worktreePath, task.targetFiles)
+            : {},
+        };
+        if (treeHash !== undefined) failure.lastDiffHash = treeHash;
+        this.store.tombstone({
+          taskId: task.taskId,
+          fingerprint: task.fingerprint,
+          failure,
+        });
+      } catch (err) {
+        this.logger.error(`[daemon] tombstone failed for ${task.taskId}: ${(err as Error).message}`);
+      }
+      const tombstone = this.store.getTombstone(task.fingerprint);
+      try {
+        this.store.recordStep(task.taskId, {
+          phase: 'quarantine',
+          errorSignature:
+            `quarantined (strike ${tombstone?.strikeCount ?? '?'}, cooldown ` +
+            `${tombstone?.cooldownUntilMs === -1 ? 'permanent' : 'until ' + String(tombstone?.cooldownUntilMs ?? '?')})` +
+            `: ${reason}`,
+        });
+      } catch {
+        // The tombstone already deleted the task row; the step may fail. Best effort.
+      }
+      // Archive the quarantined diff before destroying the worktree: the
+      // tombstone keeps hashes, but a human debugging the quarantine needs
+      // the actual change.
+      if (task.worktreePath) {
+        await this.archiveQuarantineDiff(task).catch(() => undefined);
+      }
+      // Dispose the task context (sandbox session + scratch dir) BEFORE the
+      // worktree is removed: no sandboxed process may hold the tree while it
+      // is destroyed. (LEARN disposes too; quarantine previously leaked both.)
+      await Promise.resolve(this.executor?.disposeTaskContext?.(task.taskId)).catch(
+        () => undefined,
+      );
+      await this.releaseWorktree(task).catch(() => undefined);
+    });
     this.transition('quarantine', task.taskId);
     this.transition('idle', task.taskId);
     this.logger.warn(`[daemon] task ${task.taskId} quarantined: ${reason}`);
@@ -3003,22 +3055,28 @@ export class AutonomousDaemon {
     refusal: { code: string; detail: string; resumeAt?: number | undefined },
   ): Promise<void> {
     const worktreePath = task.worktreePath;
-    if (this.budgetGovernor) {
+    const governor = this.budgetGovernor;
+    if (governor) {
       try {
         const snap = this.executor?.freezeContext?.(task.taskId);
-        await this.budgetGovernor.freezeTask(task.taskId, {
-          messages: snap?.messages ?? [],
-          stepCursor: this.store.getSteps(task.taskId).length,
-          contextPath: daemonContextPath(this.repoRoot, task.taskId),
-          checkpoint: async () => {
-            if (this.worktrees && worktreePath) {
-              return this.worktrees.checkpoint(task.taskId, `budget freeze ${refusal.code}`);
-            }
-            return task.baseCommitSha ?? 'HEAD';
-          },
-          budgetCode: refusal.code,
-          ...(refusal.resumeAt !== undefined ? { resumeAt: refusal.resumeAt } : {}),
-        });
+        await this.withTeardownHeartbeat(
+          task,
+          () =>
+            governor.freezeTask(task.taskId, {
+              messages: snap?.messages ?? [],
+              stepCursor: this.store.getSteps(task.taskId).length,
+              contextPath: daemonContextPath(this.repoRoot, task.taskId),
+              checkpoint: async () => {
+                if (this.worktrees && worktreePath) {
+                  return this.worktrees.checkpoint(task.taskId, `budget freeze ${refusal.code}`);
+                }
+                return task.baseCommitSha ?? 'HEAD';
+              },
+              budgetCode: refusal.code,
+              ...(refusal.resumeAt !== undefined ? { resumeAt: refusal.resumeAt } : {}),
+            }),
+          CHECKPOINT_BUDGET_MS,
+        );
       } catch (err) {
         this.logger.error(
           `[daemon] budget freeze persistence failed for ${task.taskId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -3082,7 +3140,10 @@ export class AutonomousDaemon {
     // Kill the task's persistent shells first: a live bash in a worktree
     // about to be removed holds its cwd/files and outlives the task.
     if (task.worktreePath) defaultSessionPool.reset(task.worktreePath);
-    if (this.worktrees) await this.worktrees.destroy(task.taskId);
+    const worktrees = this.worktrees;
+    if (worktrees) {
+      await this.withTeardownHeartbeat(task, () => worktrees.destroy(task.taskId));
+    }
     // Minimal stub (no worktree manager): work was done in place; nothing to release.
   }
 
@@ -3228,6 +3289,16 @@ function delay(ms: number): Promise<void> {
     const t = setTimeout(resolve, ms);
     t.unref();
   });
+}
+
+/**
+ * Read an AbortSignal's state without control-flow narrowing: these
+ * signals are aborted by other actors (watchdog stall handler, pause
+ * poll, circuit breaker) while the daemon awaits, so a narrowed
+ * `signal.aborted` check would be unsound — TS cannot see the aliasing.
+ */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 /**

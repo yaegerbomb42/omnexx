@@ -470,4 +470,128 @@ describe('WatchdogMonitor', () => {
     expect(stalls).toBe(2);
     watchdog.stop();
   });
+
+  // Responsive-time accounting (the timer path, driven via tick()): stall
+  // time accrues only while the event loop can run timers. A tick that
+  // fires late in real time proves the loop was blocked — progress
+  // heartbeats were starved alongside the tick, so the blocked excess is
+  // not evidence of a hung turn. Lateness is measured on a real monotonic
+  // clock (tick's second argument), never on the injected clock: tests
+  // that jump a FakeClock must still see stalls. Regression for the
+  // daemon-v2 stall race: synchronous work in a turn (or a loaded loop)
+  // must not false-stall a healthy task, while a genuinely hung turn
+  // (loop responsive, no progress) still does.
+  describe('tick() responsive-time accounting', () => {
+    const makeWatchdog = (stalls: { stalledForMs: number }[]): WatchdogMonitor =>
+      new WatchdogMonitor({
+        intervalMs: 100,
+        stallMs: 400,
+        now: () => clock.now(),
+        onStall: (info) => {
+          stalls.push(info);
+        },
+      });
+
+    // Advance both clocks together (production: the injected clock is
+    // real time) and tick. A single large advance simulates a blocked
+    // loop: the tick due after 100ms arrives `advanceMs` late.
+    const tickAfter = async (
+      watchdog: WatchdogMonitor,
+      real: { now: number },
+      advanceMs: number,
+    ): Promise<boolean> => {
+      clock.advance(advanceMs);
+      real.now += advanceMs;
+      return watchdog.tick(clock.now(), real.now);
+    };
+
+    it('on-schedule ticks stall after stallMs of ticking silence', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      for (let i = 0; i < 3; i++) {
+        expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      expect(stalls).toEqual([{ taskId: 'task-1', stalledForMs: 400 }]);
+      watchdog.stop();
+    });
+
+    it('a late tick (loop blocked far past stallMs) does not stall', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      // The loop was blocked for 5s: the tick due 100ms after the prime
+      // fires 5000ms later. Only one interval of responsive time is
+      // credited for it (100 prime + 100 blocked tick = 200).
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      expect(watchdog.stalledForMs).toBe(200);
+      expect(stalls).toEqual([]);
+      watchdog.stop();
+    });
+
+    it('responsive silence after a block still stalls', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      // The loop is responsive again and the turn makes no progress:
+      // 200 more ms of ticking silence completes the 400ms stall budget.
+      expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      expect(stalls).toHaveLength(1);
+      watchdog.stop();
+    });
+
+    it('alternating blocks and yields still stall (responsive time accrues)', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      // Each tick arrives 200ms late (300ms wall per 100ms interval):
+      // responsive time accrues 100ms per tick, so the 3rd stalls.
+      for (let i = 0; i < 2; i++) {
+        expect(await tickAfter(watchdog, real, 300)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 300)).toBe(true);
+      watchdog.stop();
+    });
+
+    it('progress noted after a block resets the responsive clock', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      expect(await tickAfter(watchdog, real, 5000)).toBe(false);
+      watchdog.noteProgress('task-1');
+      for (let i = 0; i < 3; i++) {
+        expect(await tickAfter(watchdog, real, 100)).toBe(false);
+      }
+      expect(await tickAfter(watchdog, real, 100)).toBe(true);
+      watchdog.stop();
+    });
+
+    it('an injected-clock jump with on-schedule real ticks still stalls', async () => {
+      // FakeClock-driven embedders (daemon tests) jump the injected clock
+      // past the stall window while real ticks fire on schedule: the jump
+      // is silence, not a blocked loop, and must stall.
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      const real = { now: 0 };
+      watchdog.noteProgress('task-1');
+      expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
+      clock.advance(5000); // injected clock jumps; real time does not
+      real.now += 100;
+      expect(await watchdog.tick(clock.now(), real.now)).toBe(true);
+      expect(stalls).toHaveLength(1);
+      watchdog.stop();
+    });
+  });
 });

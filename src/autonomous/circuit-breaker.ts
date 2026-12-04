@@ -3,8 +3,9 @@
  *
  * The breaker is evaluated after every turn / tool call inside IMPLEMENT and trips the
  * task into QUARANTINE before a stuck loop can burn tokens or corrupt the worktree.
- * The watchdog is an independent wall-clock timer: if the daemon makes no state
- * progress for 300s it aborts the cycle, SIGKILLs the child process group, quarantines
+ * The watchdog is an independent timer: if the daemon makes no state
+ * progress for `stallMs` of responsive loop time (see WatchdogMonitor) it
+ * aborts the cycle, SIGKILLs the child process group, quarantines
  * the task and forces the daemon back to IDLE.
  *
  * Error-streak logic is ported from `src/core/doom-loop-ratchet.ts` (normalize +
@@ -422,6 +423,17 @@ export const defaultKillProcessGroup = (pgid: number): void => {
  * Independent wall-clock timer. Any state progress (a transition, a recorded step)
  * resets the clock via noteProgress(); silence for `stallMs` aborts the cycle.
  * `checkStall(now)` is public so tests can drive it without waiting on the timer.
+ *
+ * Stall time is measured in *responsive* loop time: the timer path (`tick`)
+ * discounts stretches where the event loop itself was blocked (a tick that
+ * fires late proves timers — including progress heartbeats — were starved,
+ * so progress was unobservable, not absent). Synchronous CPU work in a turn
+ * (context building, hashing) therefore cannot false-stall a healthy task,
+ * while a genuinely hung turn — loop responsive, no progress — still stalls
+ * after `stallMs` of ticking silence. A loop wedged in synchronous code
+ * forever never ticks at all; that failure belongs to the systemd watchdog
+ * and the breaker's wall-clock lease, not to this monitor. `checkStall`
+ * itself keeps pure wall-clock semantics for direct callers.
  */
 export class WatchdogMonitor {
   private readonly intervalMs: number;
@@ -432,6 +444,15 @@ export class WatchdogMonitor {
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastProgressMs: number;
+  /**
+   * Real monotonic time (performance.now) of the previous tick. Lateness
+   * is measured on this clock, never on the injected `now`: an injected
+   * clock may jump (tests drive a FakeClock in steps), and a jump is not
+   * evidence the event loop was blocked. Only real elapsed time between
+   * ticks proves timers were starved. Undefined until the first tick,
+   * which establishes the baseline (a first tick is never "late").
+   */
+  private lastTickRealMs: number | undefined;
   private currentTaskId: string | undefined;
   private currentPgid: number | undefined;
   private stalling = false;
@@ -448,10 +469,35 @@ export class WatchdogMonitor {
   start(): void {
     if (this.timer) return;
     this.lastProgressMs = this.now();
+    this.lastTickRealMs = undefined;
     this.timer = setInterval(() => {
-      this.checkStall(this.now()).catch(() => undefined);
+      this.tick(this.now()).catch(() => undefined);
     }, this.intervalMs);
     this.timer.unref();
+  }
+
+  /**
+   * One timer tick: discount loop-blocked time, then check for a stall.
+   * The tick was due one interval after the previous one; arriving later
+   * in real time means the event loop could not run timers (synchronous
+   * work, process suspension) for the excess — progress heartbeats were
+   * starved alongside this tick, so the excess is not evidence of a hung
+   * turn. Shifting the progress clock by the excess credits exactly one
+   * interval of responsive time per tick: silence must accumulate
+   * `stallMs` of *ticking* time to stall. Public so tests can drive the
+   * timer path deterministically (`realNowMs` defaults to the monotonic
+   * clock; tests pass it explicitly to simulate a blocked loop).
+   */
+  async tick(nowMs: number, realNowMs: number = performance.now()): Promise<boolean> {
+    const blockedMs =
+      this.lastTickRealMs === undefined
+        ? 0
+        : Math.max(0, realNowMs - this.lastTickRealMs - this.intervalMs);
+    if (blockedMs > 0) {
+      this.lastProgressMs = Math.min(nowMs, this.lastProgressMs + blockedMs);
+    }
+    this.lastTickRealMs = realNowMs;
+    return this.checkStall(nowMs);
   }
 
   stop(): void {
