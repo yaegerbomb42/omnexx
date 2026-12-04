@@ -6,7 +6,7 @@ import type { GateConfig } from '../config/schema.js';
 import { runShell, type Executor } from '../core/exec.js';
 import type { GateSnapshot } from '../core/run-store.js';
 import { sharedTestRerunGuard, workingTreeHash, type TestRerunGuard } from '../guard/test-rerun.js';
-import { isTestCommand } from '../tools/test-digest.js';
+import { isTestCommand } from './test-command.js';
 import {
   affectedCommand,
   selectAffectedTests,

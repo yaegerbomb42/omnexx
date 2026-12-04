@@ -16,15 +16,9 @@ const MAX_COLLAPSED_VISITED = 10_000;
 const MAX_LINE_COUNT_BYTES = 512 * 1024;
 
 const schema = z.strictObject({
-  path: z
-    .string()
-    .optional()
-    .describe('Directory to list, relative to the repo root (default: the root)'),
-  depth: z.number().int().min(1).max(8).optional().describe('How many levels down (default 3)'),
-  full: z
-    .boolean()
-    .optional()
-    .describe('Legacy flat full-path listing without annotations or budget packing'),
+  path: z.string().optional().describe('Relative dir (default: root)'),
+  depth: z.number().int().min(1).max(8).optional().describe('Max levels (default 3)'),
+  full: z.boolean().optional().describe('Flat paths, unpacked'),
 });
 
 interface FileNode {
@@ -317,7 +311,7 @@ export async function listTree(
 export const listTool: Tool<typeof schema> = {
   name: 'list',
   description:
-    'List files and folders grouped by folder with size and line counts (vendored folders collapse to counts). Prefer outline: a directory path returns the codebase-map slice (files and each file\'s top symbols).',
+    'List folder tree with sizes/lines (deps collapsed). Prefer outline for symbols.',
   schema,
   readOnly: true,
   concurrent: true,

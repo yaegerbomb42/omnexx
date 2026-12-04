@@ -176,7 +176,7 @@ async function listDirectoryAction(request: FastPathRequest): Promise<FastPathRe
   const root = request.ctx?.jail.root ?? request.root;
   const dir = request.path ? resolveInRoot(request, request.path) : root;
   try {
-    return envelope(request, await listTree(dir, root, request.depth ?? 3));
+    return envelope(request, await listTree(dir, root, request.depth ?? 3, { full: true }));
   } catch (err) {
     return envelope(request, `cannot list ${request.path ?? '.'}: ${errorMessage(err)}`, true);
   }

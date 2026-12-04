@@ -42,6 +42,9 @@ describe('CapabilityCatalog + synthetic 2k', () => {
     const loadMs = performance.now() - t0;
     expect(cat.size).toBe(2000);
 
+    // Warm-up: the first search pays JIT compilation of the search path, which is
+    // process-size dependent and not what this budget measures (steady-state search).
+    cat.search('warm up', 1);
     const t1 = performance.now();
     const hits = cat.search('create github issue pull request', 10);
     const searchMs = performance.now() - t1;

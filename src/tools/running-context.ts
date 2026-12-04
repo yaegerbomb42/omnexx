@@ -18,7 +18,7 @@ const schema = z.strictObject({
 export const runningContextTool: Tool<typeof schema> = {
   name: 'running_context',
   description:
-    "Add a short entry to this task's running context, reshown every cycle.",
+    'Append an entry to running context (shown every cycle).',
   schema,
   readOnly: true,
   async run(input, ctx) {

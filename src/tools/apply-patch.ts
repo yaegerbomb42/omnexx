@@ -859,7 +859,7 @@ const schema = z.strictObject({
 export const applyPatchTool: Tool<typeof schema> = {
   name: 'apply_patch',
   description:
-    'Apply a unified diff across files atomically; hunks tolerate drift; type errors rejected pre-write.',
+    'Apply unified diff across files atomically; type errors rejected pre-write.',
   schema,
   readOnly: false,
   normalize: (input) => {

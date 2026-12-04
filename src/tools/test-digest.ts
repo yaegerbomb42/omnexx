@@ -2,7 +2,10 @@ import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parseGoTest, parseJestLike, parsePytest } from '../verify/parsers/index.js';
 import { assertionOf, relevantLines } from '../verify/triage.js';
+import { testCommandKind, type TestCommandKind } from '../verify/test-command.js';
 import { testSummary } from './output-summary.js';
+
+export { isTestCommand } from '../verify/test-command.js';
 
 /**
  * Failure digest for a bash test command. `classify` / `renderTriage` take gate results, a
@@ -18,21 +21,6 @@ const MAX_DIGEST_CHARS = 1200;
 const PARSE = { gate: 'bash', exitCode: 1, cwd: '' };
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g');
 
-const ENV = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*`;
-const BIN = String.raw`(?:npx\s+|bunx\s+|pnpm\s+(?:exec\s+)?|yarn(?:\s+dlx)?\s+)?(?:\S*/)?`;
-const VITEST = new RegExp(String.raw`^${ENV}${BIN}vitest(?:\.m?js)?(?:\s|$)`);
-const JEST = new RegExp(String.raw`^${ENV}${BIN}jest(?:\.m?js)?(?:\s|$)`);
-const PYTEST = new RegExp(
-  String.raw`^${ENV}(?:(?:uv\s+run|poetry\s+run|pipenv\s+run)\s+)?(?:python3?\s+-m\s+)?(?:\S*/)?pytest(?:\s|$)`,
-);
-const GO_TEST = new RegExp(String.raw`^${ENV}go\s+test(?:\s|$)`);
-const CARGO_TEST = new RegExp(String.raw`^${ENV}cargo\s+test(?:\s|$)`);
-const NPM_TEST =
-  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:npm\s+t|(?:(?:npm|pnpm|yarn)(?:\s+run)?|bun(?:\s+run)?)\s+test(?:[:.-][\w.-]+)?)(?:\s|$)/;
-
-/** `&&`, pipes, and `;` hide which half failed. Redirections (`2>&1`) stay one command. */
-const COMPOUND = /&&|\|\||[;\n]|`|\$\(|(?:^|[^>])\||(?:^|[^>&])&(?!&)/;
-
 const FRAME_LINE = /^\s*(?:at |File "|\S+\.\w+:\d+)/;
 const PROJECT_LOC = /((?:[\w.@+-]+\/)*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs):\d+(?::\d+)?)/;
 const RUNNER_PATH =
@@ -42,7 +30,7 @@ const ASSERT_LINE =
 const DROP_LINE =
   /^(?:\s*(?:----+.*----|failures:|note: run with\b.*|running \d+ tests|=== RUN\b.*|--- (?:FAIL|PASS|SKIP):.*|thread '.*' panicked at .*|test \S+ \.\.\. (?:ok|FAILED)|[⎯─=]{3,}.*)\s*)$/;
 
-type Kind = 'vitest' | 'jest' | 'pytest' | 'go' | 'cargo' | 'script';
+type Kind = TestCommandKind;
 
 interface DigestFailure {
   name: string;
@@ -56,28 +44,6 @@ interface DigestFailure {
   frame?: string | undefined;
   /** The failing source line's text, read from disk when the output didn't show it. */
   sourceLine?: string | undefined;
-}
-
-function unquoted(command: string): string {
-  return command.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, '""');
-}
-
-/** Which runner this command is, or a package-manager `test` script. Compound commands are neither. */
-function testCommandKind(command: string): Kind | undefined {
-  const flat = command.trim().replace(/[ \t]+/g, ' ');
-  if (!flat || COMPOUND.test(unquoted(flat))) return undefined;
-  if (VITEST.test(flat)) return 'vitest';
-  if (JEST.test(flat)) return 'jest';
-  if (PYTEST.test(flat)) return 'pytest';
-  if (GO_TEST.test(flat)) return 'go';
-  if (CARGO_TEST.test(flat)) return 'cargo';
-  if (NPM_TEST.test(flat)) return 'script';
-  return undefined;
-}
-
-/** Whether `command` is a single recognized test run (the digest/guard notion of a test gate). */
-export function isTestCommand(command: string): boolean {
-  return testCommandKind(command) !== undefined;
 }
 
 function clipText(text: string, max = 300): string {

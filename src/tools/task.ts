@@ -10,15 +10,13 @@ const schema = z.strictObject({
   kind: z
     .enum(SUBAGENT_KINDS)
     .optional()
-    .describe(
-      'explore: find code and how it works (default); research: docs and the web; review: critique a diff or design',
-    ),
+    .describe('explore (default), research, or review'),
 });
 
 export const taskTool: Tool<typeof schema> = {
   name: 'task',
   description:
-    'Hand a read-only question to an isolated helper agent; returns a compact summary (findings, key files, confidence). Parallel calls run together. Helpers never edit or run commands.',
+    'Run a read-only question in an isolated helper agent (parallel-safe, no edits/commands).',
   schema,
   readOnly: true,
   async run(input, ctx) {
