@@ -53,7 +53,7 @@ describe('denySpecialFileCreation', () => {
     const ctx = await toolContext(root);
     const out = await bashTool.run({ command: 'mkfifo pipe' }, ctx);
     expect(out.isError).toBe(true);
-    expect(out.content).toMatch(/refused by policy \(special-file\)/);
+    expect(out.content).toMatch(/refused by policy \(deny:mkfifo\)/);
   });
 
   it('bash tool still runs ordinary commands mentioning mkfifo', async () => {
