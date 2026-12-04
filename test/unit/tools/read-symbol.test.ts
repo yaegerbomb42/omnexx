@@ -223,6 +223,11 @@ describe('read_symbol output cap', () => {
         callees: [],
         callerTotal: 0,
         calleeTotal: 0,
+        calleeBodies: [],
+        callSites: [],
+        callSiteTotal: 0,
+        unresolved: [],
+        unresolvedTotal: 0,
       },
       1,
     );
