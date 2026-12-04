@@ -59,11 +59,7 @@ import { PathJail } from '../security/paths.js';
 import { Redactor } from '../security/redact.js';
 import { readOnlyTools, workerTools, toolSpec } from '../tools/registry.js';
 import type { ToolWhere } from '../tools/extra/types.js';
-import {
-  helperCompactionSettings,
-  helperRunner,
-  helperSummarize,
-} from '../agent/subagent.js';
+import { helperCompactionSettings, helperRunner, helperSummarize } from '../agent/subagent.js';
 import { costUsd } from '../providers/pricing.js';
 import type { TodoItem } from '../tools/todo.js';
 import type { Tool, ToolContext } from '../tools/types.js';

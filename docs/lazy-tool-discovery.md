@@ -37,13 +37,13 @@ omnexx run "your goal" --tool-discovery full   # opt out of the lazy default
 
 Tools are organized into groups (from `TOOL_GROUPS` with `GROUP_PURPOSES`):
 
-| Group     | Purpose                  | Tools                                                                                  |
-| --------- | ------------------------ | -------------------------------------------------------------------------------------- |
-| `fs`      | read and edit files      | read, write_file, str_replace, multi_edit, replace_lines, outline, read_symbol, search |
-| `shell`   | run commands, read logs  | bash, read_log                                                                         |
-| `web`     | fetch pages, web search  | web_fetch, web_search                                                                  |
-| `memory`  | notes, recall, artifacts | remember, recall, context, running_context, query_artifact, repl_projection            |
-| `task`    | subtasks and todo list   | task, todo                                                                             |
+| Group    | Purpose                  | Tools                                                                                  |
+| -------- | ------------------------ | -------------------------------------------------------------------------------------- |
+| `fs`     | read and edit files      | read, write_file, str_replace, multi_edit, replace_lines, outline, read_symbol, search |
+| `shell`  | run commands, read logs  | bash, read_log                                                                         |
+| `web`    | fetch pages, web search  | web_fetch, web_search                                                                  |
+| `memory` | notes, recall, artifacts | remember, recall, context, running_context, query_artifact, repl_projection            |
+| `task`   | subtasks and todo list   | task, todo                                                                             |
 
 There is no separate `search`, `git`, or `core` group — search lives in `fs`, and core tools are distributed across groups.
 

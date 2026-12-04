@@ -152,7 +152,11 @@ describe('cached review prefix', () => {
     // A tool mounted after the freeze (extra_tool) was announced outside Slot 0, so it
     // is not in the prefix; swapping in the reviewer's answer tool would miss it all.
     const epochTools: ToolSpec[] = [
-      { name: 'call_capability', description: 'Run a mounted capability', inputSchema: { type: 'object' } },
+      {
+        name: 'call_capability',
+        description: 'Run a mounted capability',
+        inputSchema: { type: 'object' },
+      },
       { name: 'read', description: 'Read a file', inputSchema: { type: 'object' } },
     ];
     const epochWorker = { system: workerSystem, tools: epochTools, messages: workerMessages };

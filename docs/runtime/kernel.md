@@ -26,7 +26,7 @@ local_discovery = true
 public_skills = true
 ```
 
-Env: `OMNEXX_KERNEL_ENABLED`, `OMNEXX_KERNEL_OLLAMA_URL`, `OMNEXX_KERNEL_OLLAMA_MODEL`  
+Env: `OMNEXX_KERNEL_ENABLED`, `OMNEXX_KERNEL_OLLAMA_URL`, `OMNEXX_KERNEL_OLLAMA_MODEL`
 
 ## Capability catalog (dynamic MCP / skills)
 

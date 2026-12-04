@@ -118,8 +118,7 @@ describe('non-kernel ToolEpoch routing', () => {
     const prefixOf = (r: typeof r0) => JSON.stringify([r.tools, r.system, r.messages.slice(0, 1)]);
     expect(prefixOf(r1)).toBe(prefixOf(r0));
     const directive = r1.messages.at(-1);
-    const directiveText =
-      directive?.content[0]?.type === 'text' ? directive.content[0].text : '';
+    const directiveText = directive?.content[0]?.type === 'text' ? directive.content[0].text : '';
     expect(directiveText).toContain('[kernel:mounted_capabilities]');
     expect(directiveText).toContain('extra_tool(');
     expect(directiveText).toContain('mode?:"fast"|"deep"');
@@ -164,7 +163,12 @@ describe('non-kernel ToolEpoch routing', () => {
     const { provider, res } = await drive(
       ({ turn }) =>
         turn === 0
-          ? { tools: [{ name: 'activate', input: {} }, { name: 'big', input: {} }] }
+          ? {
+              tools: [
+                { name: 'activate', input: {} },
+                { name: 'big', input: {} },
+              ],
+            }
           : say('done'),
       mounted(),
       {

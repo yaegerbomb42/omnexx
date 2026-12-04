@@ -81,8 +81,7 @@ function enumFields(values: readonly unknown[]): Schema {
     });
   if (hasBool) branches.push({ type: 'boolean' });
   if (!branches.length) return nullable ? { nullable: true } : {};
-  const out: Schema =
-    branches.length === 1 ? { ...branches[0] } : { anyOf: branches };
+  const out: Schema = branches.length === 1 ? { ...branches[0] } : { anyOf: branches };
   if (nullable) out.nullable = true;
   return out;
 }

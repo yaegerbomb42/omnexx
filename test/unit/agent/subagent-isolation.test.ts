@@ -364,12 +364,23 @@ describe('Subagent Isolation & Research Sandbox', () => {
             name: 'mock',
             complete() {
               turn++;
-              const usage = { uncached: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 20 };
+              const usage = {
+                uncached: 10,
+                cacheWrite5m: 0,
+                cacheWrite1h: 0,
+                cacheRead: 0,
+                output: 20,
+              };
               return Promise.resolve(
                 turn <= 4
                   ? {
                       content: [
-                        { type: 'tool_use' as const, id: `t${String(turn)}`, name: 'read', input: {} },
+                        {
+                          type: 'tool_use' as const,
+                          id: `t${String(turn)}`,
+                          name: 'read',
+                          input: {},
+                        },
                       ],
                       stopReason: 'tool_use' as const,
                       usage,

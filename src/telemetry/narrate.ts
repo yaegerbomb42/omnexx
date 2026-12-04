@@ -15,7 +15,6 @@ function host(url: string): string {
 
 const clip = (t: string, n = 70): string => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
-
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 /** What a shell command is for, in words; falls back to the command itself. */

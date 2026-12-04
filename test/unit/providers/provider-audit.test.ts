@@ -336,7 +336,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const { bodies, fetchFn } = captureBodies([
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       await p.complete(reqAt('Clock: T1', tools));
       await p.complete(reqAt('Clock: T2', [...tools].reverse()));
 
@@ -363,7 +369,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const { bodies, fetchFn } = captureBodies([
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       await p.complete(reqAt('Clock: T1', tools));
       const input = (JSON.parse(bodies[0] ?? '{}') as { input: Record<string, unknown>[] }).input;
       const call = input.find((it) => it.type === 'function_call');
@@ -384,10 +396,20 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
           model: 'gpt-5',
           status: 'completed',
           output: [{ type: 'message', content: [{ type: 'output_text', text: 'hello' }] }],
-          usage: { input_tokens: 1000, output_tokens: 5, input_tokens_details: { cached_tokens: 800 } },
+          usage: {
+            input_tokens: 1000,
+            output_tokens: 5,
+            input_tokens_details: { cached_tokens: 800 },
+          },
         },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       const res = await p.complete(reqAt('Clock: T1', tools));
       expect(res.content).toEqual([{ type: 'text', text: 'hello' }]);
       expect(res.usage).toMatchObject({ uncached: 200, cacheRead: 800, output: 5 });
@@ -397,9 +419,18 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const { bodies, fetchFn } = captureBodies([
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       await p.complete({ ...reqAt('Clock: T1', tools), toolChoice: { type: 'none' } });
-      await p.complete({ ...reqAt('Clock: T1', tools), toolChoice: { type: 'tool', name: 'alpha' } });
+      await p.complete({
+        ...reqAt('Clock: T1', tools),
+        toolChoice: { type: 'tool', name: 'alpha' },
+      });
       expect((JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>).tool_choice).toBe('none');
       expect((JSON.parse(bodies[1] ?? '{}') as Record<string, unknown>).tool_choice).toEqual({
         type: 'function',
@@ -425,7 +456,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
         },
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       const res = await p.complete(reqAt('Clock: T1', tools));
       expect(res.reasoning).toBe('thinking');
       expect(res.content[0]).toMatchObject({ type: 'opaque', provider: 'responses' });
@@ -459,7 +496,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       const { bodies, fetchFn } = captureBodies([
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       await p.complete({
         ...reqAt('Clock: T1', tools),
         messages: [
@@ -500,7 +543,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
         },
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
-      const p = new ResponsesProvider({ name: 'openai', baseUrl: 'http://x', apiKey: 'k', timeoutMs: 5000, fetch: fetchFn });
+      const p = new ResponsesProvider({
+        name: 'openai',
+        baseUrl: 'http://x',
+        apiKey: 'k',
+        timeoutMs: 5000,
+        fetch: fetchFn,
+      });
       const res = await p.complete(reqAt('Clock: T1', tools));
       expect(res.content[0]).toMatchObject({ type: 'opaque', provider: 'responses' });
       await p.complete({
@@ -530,7 +579,11 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
           properties: {
             u: { type: ['string', 'null'] },
             c: { const: 'x' },
-            r: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'number' } },
+            r: {
+              type: 'object',
+              propertyNames: { type: 'string' },
+              additionalProperties: { type: 'number' },
+            },
             o: { oneOf: [{ type: 'string' }, { type: 'number' }] },
             f: { type: 'string', format: 'uuid' },
             n: { type: 'integer', enum: [1, 2] },
@@ -597,8 +650,13 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       expect(body).not.toContain('oneOf');
       expect(body).not.toContain('uuid');
 
-      const decls = (JSON.parse(body) as { tools: { functionDeclarations: { name: string; parameters: Record<string, unknown> }[] }[] })
-        .tools[0]?.functionDeclarations;
+      const decls = (
+        JSON.parse(body) as {
+          tools: {
+            functionDeclarations: { name: string; parameters: Record<string, unknown> }[];
+          }[];
+        }
+      ).tools[0]?.functionDeclarations;
       const zeta = decls?.find((d) => d.name === 'zeta');
       const props = zeta?.parameters.properties as Record<string, Record<string, unknown>>;
       expect(props.u).toMatchObject({ type: 'string', nullable: true });
@@ -667,14 +725,20 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
         messages: [
           { role: 'user', content: [{ type: 'text', text: 'hi' }] },
           { role: 'assistant', content: first.content },
-          { role: 'user', content: [{ type: 'tool_result', toolUseId: 'call_1', content: 'done' }] },
+          {
+            role: 'user',
+            content: [{ type: 'tool_result', toolUseId: 'call_1', content: 'done' }],
+          },
         ],
       });
       const body = JSON.parse(bodies[1] ?? '{}') as {
         contents: { role?: string; parts?: Record<string, unknown>[] }[];
       };
       const modelTurn = body.contents.find((c) => c.role === 'model');
-      expect(modelTurn?.parts?.[0]).toMatchObject({ thought: true, thoughtSignature: 'sig-thought' });
+      expect(modelTurn?.parts?.[0]).toMatchObject({
+        thought: true,
+        thoughtSignature: 'sig-thought',
+      });
       expect(modelTurn?.parts?.[1]).toMatchObject({ thoughtSignature: 'sig-call' });
       expect(modelTurn?.parts?.[1]?.functionCall).toMatchObject({ name: 'alpha' });
       const resultTurn = body.contents.at(-1);
@@ -688,7 +752,12 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       let idx = 0;
       const fetchFn: typeof fetch = (_url, init) => {
         bodies.push(typeof init?.body === 'string' ? init.body : '');
-        const payload = responses[idx++] ?? { model: 'gpt-5', status: 'completed', output: [], usage: {} };
+        const payload = responses[idx++] ?? {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [],
+          usage: {},
+        };
         return Promise.resolve(
           new Response(JSON.stringify(payload), {
             status: 200,
@@ -705,9 +774,7 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
         { text: 'static', volatile: false },
         { text: clockText, volatile: true },
       ],
-      tools: [
-        { name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } },
-      ],
+      tools: [{ name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } }],
       messages: [{ role: 'user', content: [{ type: 'text', text: 'do it' }] }],
       maxTokens: 100,
       messageBreakpoints: [],
@@ -727,7 +794,11 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
             },
             { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
           ],
-          usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 80 }, output_tokens: 12 },
+          usage: {
+            input_tokens: 100,
+            input_tokens_details: { cached_tokens: 80 },
+            output_tokens: 12,
+          },
         },
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
@@ -765,7 +836,11 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
               {
                 type: 'opaque',
                 provider: 'responses',
-                block: { type: 'reasoning', id: 'rs_dangling', summary: [{ type: 'summary_text', text: 'old' }] },
+                block: {
+                  type: 'reasoning',
+                  id: 'rs_dangling',
+                  summary: [{ type: 'summary_text', text: 'old' }],
+                },
               },
             ],
           },

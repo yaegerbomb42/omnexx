@@ -499,8 +499,8 @@ describe('trajectory routing inside a think-loop session', () => {
       'write_file',
     ]);
     // The think request never saw the trajectory header.
-    expect(
-      provider.requests[0]?.system.some((b) => b.text.includes('[TRAJECTORY_STATE]')),
-    ).toBe(false);
+    expect(provider.requests[0]?.system.some((b) => b.text.includes('[TRAJECTORY_STATE]'))).toBe(
+      false,
+    );
   });
 });

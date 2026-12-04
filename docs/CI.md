@@ -14,13 +14,13 @@ PRs still get the whole run.
 
 ## Slowest tests (local run, 1,994 tests, Oct 2026)
 
-| Time       | Test                                                                                                      |
-| ---------- | --------------------------------------------------------------------------------------------------------- |
-| 62 s file  | `test/chaos/chaos.test.ts` — 20 seeds × ~3 s, "finishes with 30 commits" 9 s                              |
-| 30 s file  | `test/integration/supervisor.test.ts` — stuck-task split 6 s, impossible-task 4 s                         |
-| 21 s       | `test/integration/bench-hard10.test.ts` — hidden checks fail/pass with reference                          |
-| 14 s file  | `test/integration/fast-path.test.ts`                                                                      |
-| 9 s file   | `test/integration/process.test.ts` — detach/pause/resume 6 s                                              |
+| Time      | Test                                                                              |
+| --------- | --------------------------------------------------------------------------------- |
+| 62 s file | `test/chaos/chaos.test.ts` — 20 seeds × ~3 s, "finishes with 30 commits" 9 s      |
+| 30 s file | `test/integration/supervisor.test.ts` — stuck-task split 6 s, impossible-task 4 s |
+| 21 s      | `test/integration/bench-hard10.test.ts` — hidden checks fail/pass with reference  |
+| 14 s file | `test/integration/fast-path.test.ts`                                              |
+| 9 s file  | `test/integration/process.test.ts` — detach/pause/resume 6 s                      |
 
 ## Prune / move candidates (nothing deleted)
 

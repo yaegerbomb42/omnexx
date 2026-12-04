@@ -1,10 +1,7 @@
 import { estimateTokens } from '../core/tokens.js';
 import { ProviderError } from '../errors.js';
 import { stableJsonStringify } from './cache-pinning.js';
-import {
-  estimateGeminiContentsTokens,
-  type GeminiCacheManager,
-} from './gemini-cache.js';
+import { estimateGeminiContentsTokens, type GeminiCacheManager } from './gemini-cache.js';
 import { toGeminiTools } from './gemini-schema.js';
 import { geminiThinking } from './turn-effort.js';
 import type {
@@ -59,7 +56,10 @@ function geminiOpaque(b: ContentBlock): GeminiOpaque | undefined {
 }
 
 /** One message as a Gemini content turn; undefined when nothing in it is sendable. */
-function messageContent(m: CompletionRequest['messages'][number], nameForId: Map<string, string>): GeminiContent | undefined {
+function messageContent(
+  m: CompletionRequest['messages'][number],
+  nameForId: Map<string, string>,
+): GeminiContent | undefined {
   const parts: GeminiPart[] = [];
   if (m.role === 'assistant') {
     let last: GeminiPart | undefined;
@@ -111,7 +111,10 @@ function mapMessages(req: CompletionRequest): (GeminiContent | undefined)[] {
 }
 
 /** Volatile system text rides the first user content, after any cached prefix. */
-function prependVolatile(contents: GeminiContent[], volatileTexts: readonly string[]): GeminiContent[] {
+function prependVolatile(
+  contents: GeminiContent[],
+  volatileTexts: readonly string[],
+): GeminiContent[] {
   if (!volatileTexts.length) return contents;
   const parts = volatileTexts.map((text) => ({ text }));
   const firstUser = contents.findIndex((c) => c.role === 'user');
@@ -156,9 +159,7 @@ export class GeminiProvider implements Provider {
 
     // The cacheable prefix ends at the last model turn at or before the last
     // message breakpoint, so the live request continues with a user turn.
-    const cachedLast = req.messageBreakpoints.length
-      ? Math.max(...req.messageBreakpoints)
-      : -1;
+    const cachedLast = req.messageBreakpoints.length ? Math.max(...req.messageBreakpoints) : -1;
     let prefixCount = 0;
     if (allContents[0]?.role === 'user') {
       let seen = 0;
@@ -269,8 +270,7 @@ export class GeminiProvider implements Provider {
     // Ids stay unique across turns (seeded by the calls already in history), so
     // functionResponse name resolution never confuses two turns' calls.
     let callSeq = 0;
-    for (const m of req.messages)
-      for (const b of m.content) if (b.type === 'tool_use') callSeq++;
+    for (const m of req.messages) for (const b of m.content) if (b.type === 'tool_use') callSeq++;
     for (const p of cand?.content?.parts ?? []) {
       if (p.thought) {
         if (p.text) reasoning += p.text;

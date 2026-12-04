@@ -270,9 +270,7 @@ describe('Step 2.6: Google Gemini Context Caching API Integration', () => {
       tokenCount: 45_000,
       expiresAt: Date.now() + 300_000,
     };
-    const spy = vi
-      .spyOn(manager, 'getOrCreateCache')
-      .mockResolvedValue({ entry, covered: 2 });
+    const spy = vi.spyOn(manager, 'getOrCreateCache').mockResolvedValue({ entry, covered: 2 });
 
     const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
       const body = JSON.parse(init?.body as string) as {
@@ -288,7 +286,11 @@ describe('Step 2.6: Google Gemini Context Caching API Integration', () => {
         json: () =>
           Promise.resolve({
             candidates: [{ content: { parts: [{ text: 'Answer' }] }, finishReason: 'STOP' }],
-            usageMetadata: { promptTokenCount: 45_100, cachedContentTokenCount: 45_000, candidatesTokenCount: 10 },
+            usageMetadata: {
+              promptTokenCount: 45_100,
+              cachedContentTokenCount: 45_000,
+              candidatesTokenCount: 10,
+            },
           }),
       });
     });

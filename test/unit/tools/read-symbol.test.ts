@@ -307,7 +307,11 @@ describe('symbolShownTargets / symbolRefFiles (prune coverage)', () => {
   });
 
   it('ambiguous and missing results show no byte blocks', () => {
-    expect(symbolShownTargets('2 definitions named helper; call again with path set to one:\n  src/a.ts:3  function helper() {}')).toEqual([]);
+    expect(
+      symbolShownTargets(
+        '2 definitions named helper; call again with path set to one:\n  src/a.ts:3  function helper() {}',
+      ),
+    ).toEqual([]);
     expect(symbolShownTargets('no definition of nope.')).toEqual([]);
     expect(symbolRefFiles('no definition of nope.')).toEqual([]);
   });

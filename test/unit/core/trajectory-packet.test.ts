@@ -56,9 +56,22 @@ describe('deriveMicroPacket', () => {
     const packet = deriveMicroPacket({
       task: task(),
       cycle: 1,
-      previousChangedFiles: ['src/a.ts', 'src/gone.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'],
+      previousChangedFiles: [
+        'src/a.ts',
+        'src/gone.ts',
+        'src/b.ts',
+        'src/c.ts',
+        'src/d.ts',
+        'src/e.ts',
+      ],
       gates: [],
-      fileInfo: files({ 'src/a.ts': 10, 'src/b.ts': 10, 'src/c.ts': 10, 'src/d.ts': 10, 'src/e.ts': 10 }),
+      fileInfo: files({
+        'src/a.ts': 10,
+        'src/b.ts': 10,
+        'src/c.ts': 10,
+        'src/d.ts': 10,
+        'src/e.ts': 10,
+      }),
     });
     expect(packet?.targetFiles).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']);
   });
@@ -213,8 +226,12 @@ describe('buildTrajectoryState + counter', () => {
   });
 
   it('a persisted counter for another task reads as 0', () => {
-    expect(trajectoryCounterFor({ taskId: 'M1.T01', consecutiveMicroFailures: 2 }, 'M1.T01')).toBe(2);
-    expect(trajectoryCounterFor({ taskId: 'M1.T01', consecutiveMicroFailures: 2 }, 'M1.T02')).toBe(0);
+    expect(trajectoryCounterFor({ taskId: 'M1.T01', consecutiveMicroFailures: 2 }, 'M1.T01')).toBe(
+      2,
+    );
+    expect(trajectoryCounterFor({ taskId: 'M1.T01', consecutiveMicroFailures: 2 }, 'M1.T02')).toBe(
+      0,
+    );
     expect(trajectoryCounterFor(undefined, 'M1.T01')).toBe(0);
   });
 

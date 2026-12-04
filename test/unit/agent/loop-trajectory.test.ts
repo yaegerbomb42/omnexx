@@ -89,7 +89,9 @@ const isMicro = (req: CompletionRequest): boolean =>
 const microTurn = (req: CompletionRequest): number =>
   req.messages.filter((m) => m.role === 'assistant').length;
 const textOf = (req: CompletionRequest): string =>
-  req.messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : []))).join('\n');
+  req.messages
+    .flatMap((m) => m.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])))
+    .join('\n');
 
 function packetState(over: Partial<TrajectoryState> = {}): TrajectoryState {
   return {
@@ -189,16 +191,30 @@ const digest = (reqs: CompletionRequest[]): string =>
 describe('trajectory loop wiring', () => {
   it('planner requests are byte-identical with the dep absent or pinned to planner', async () => {
     const script: Script = ({ turn }) =>
-      turn === 0 ? call('read', { path: 'a.ts' }) : turn === 1 ? call('read', { path: 'b.ts' }) : say('done');
+      turn === 0
+        ? call('read', { path: 'a.ts' })
+        : turn === 1
+          ? call('read', { path: 'b.ts' })
+          : say('done');
     const bare = await drive(script);
     const pinned = await drive(script, {
-      trajectory: { toggles: { mode: 'planner', priority: 'speed', context: 'pinned', verify: 'every-turn', autonomy: 'full' } },
+      trajectory: {
+        toggles: {
+          mode: 'planner',
+          priority: 'speed',
+          context: 'pinned',
+          verify: 'every-turn',
+          autonomy: 'full',
+        },
+      },
     });
     expect(bare.provider.snapshots).toHaveLength(3);
     expect(pinned.provider.snapshots).toHaveLength(3);
     expect(digest(pinned.provider.snapshots)).toBe(digest(bare.provider.snapshots));
     expect(pinned.events.filter((e) => e.type === 'trajectory.route')).toHaveLength(3);
-    expect(pinned.events.every((e) => e.type !== 'trajectory.route' || e.target === 'planner')).toBe(true);
+    expect(
+      pinned.events.every((e) => e.type !== 'trajectory.route' || e.target === 'planner'),
+    ).toBe(true);
   });
 
   it('runs a micro segment, leaves one outcome note, and keeps micro traffic out of planner messages', async () => {
@@ -224,11 +240,15 @@ describe('trajectory loop wiring', () => {
     ]);
     expect(textOf(microReq)).toContain('const a = 1;');
     expect(textOf(microReq)).not.toContain('Recent planner history');
-    const priced = estimateTokens(JSON.stringify([microReq.system, microReq.tools, microReq.messages]));
+    const priced = estimateTokens(
+      JSON.stringify([microReq.system, microReq.tools, microReq.messages]),
+    );
     expect(priced).toBeLessThanOrEqual(6_500);
     // Planner sees only the outcome note: no micro tool traffic.
     const plannerBlocks = plannerReq.messages.flatMap((m) => m.content);
-    expect(plannerBlocks.some((b) => b.type === 'tool_use' || b.type === 'tool_result')).toBe(false);
+    expect(plannerBlocks.some((b) => b.type === 'tool_use' || b.type === 'tool_result')).toBe(
+      false,
+    );
     expect(textOf(plannerReq)).toContain('[trajectory] Micro task M1.T01@c1 PASSED');
     expect(toolCtx.edited.has('src/a.ts')).toBe(true);
     expect(res.trajectory).toEqual({ segments: 1, microTurns: 1, consecutiveMicroFailures: 0 });
@@ -246,7 +266,13 @@ describe('trajectory loop wiring', () => {
       },
       {
         trajectory: {
-          toggles: { mode: 'auto', priority: 'speed', context: 'pinned', verify: 'end-only', autonomy: 'full' },
+          toggles: {
+            mode: 'auto',
+            priority: 'speed',
+            context: 'pinned',
+            verify: 'end-only',
+            autonomy: 'full',
+          },
         },
         verify: () => Promise.resolve({ pass: false, output: 'still red' }),
       },
@@ -268,7 +294,13 @@ describe('trajectory loop wiring', () => {
           : say('planner done'),
       {
         trajectory: {
-          toggles: { mode: 'auto', priority: 'speed', context: 'pinned', verify: 'off', autonomy: 'full' },
+          toggles: {
+            mode: 'auto',
+            priority: 'speed',
+            context: 'pinned',
+            verify: 'off',
+            autonomy: 'full',
+          },
         },
       },
     );
@@ -304,7 +336,13 @@ describe('trajectory loop wiring', () => {
       },
       {
         trajectory: {
-          toggles: { mode: 'auto', priority: 'speed', context: 'pinned', verify: 'end-only', autonomy: 'checkpoint' },
+          toggles: {
+            mode: 'auto',
+            priority: 'speed',
+            context: 'pinned',
+            verify: 'end-only',
+            autonomy: 'checkpoint',
+          },
         },
         verify: () => Promise.resolve({ pass: false, output: 'red' }),
       },
@@ -345,7 +383,13 @@ describe('trajectory loop wiring', () => {
       ({ request }) => (isMicro(request) ? say('micro done') : say('planner done')),
       {
         trajectory: {
-          toggles: { mode: 'auto', priority: 'speed', context: 'full', verify: 'off', autonomy: 'full' },
+          toggles: {
+            mode: 'auto',
+            priority: 'speed',
+            context: 'full',
+            verify: 'off',
+            autonomy: 'full',
+          },
         },
         slices: { 'src/a.ts': 'x'.repeat(120_000) },
       },
@@ -354,7 +398,9 @@ describe('trajectory loop wiring', () => {
     expect(isMicro(microReq)).toBe(true);
     expect(textOf(microReq)).toContain('Recent planner history');
     expect(textOf(microReq)).toContain('file truncated to fit budget');
-    const priced = estimateTokens(JSON.stringify([microReq.system, microReq.tools, microReq.messages]));
+    const priced = estimateTokens(
+      JSON.stringify([microReq.system, microReq.tools, microReq.messages]),
+    );
     expect(priced).toBeLessThanOrEqual(6_500);
   });
 });

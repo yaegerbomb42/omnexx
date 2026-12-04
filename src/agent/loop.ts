@@ -833,16 +833,22 @@ export async function runAgentLoop(
           const probe = await deps.provider.complete(probeReq).catch(() => undefined);
           if (probe) {
             // The probe is a real billed call: attribute it too, or spend would have a hole.
-            await deps.onUsage(probe.usage, costUsd(probe.usage, m.price), probe.model, m.provider, {
-              purpose: 'verification',
-              ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
-              ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
-              turn: meta.turn,
-              step: `c${String(deps.cycle?.() ?? 0)}.probe`,
-              attempt: callAttempts,
-              promptTokens: 16,
-              previousPromptTokens: 0,
-            });
+            await deps.onUsage(
+              probe.usage,
+              costUsd(probe.usage, m.price),
+              probe.model,
+              m.provider,
+              {
+                purpose: 'verification',
+                ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
+                ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
+                turn: meta.turn,
+                step: `c${String(deps.cycle?.() ?? 0)}.probe`,
+                attempt: callAttempts,
+                promptTokens: 16,
+                previousPromptTokens: 0,
+              },
+            );
             // The provider is up: send the real request once more, cooling or not.
             try {
               const req = buildReq(m);
@@ -876,11 +882,9 @@ export async function runAgentLoop(
         // cost minutes a run). Hard blocks (a spending cap) always hold.
         const blockOf = (m: (typeof order)[number]): string | undefined =>
           deps.providerBlocked?.(m.provider);
-        const cooling = (b: string | undefined): boolean =>
-          b?.startsWith('cooling down') === true;
+        const cooling = (b: string | undefined): boolean => b?.startsWith('cooling down') === true;
         const benched = (m: (typeof order)[number]): boolean =>
-          skipsOutModels(deps.strategy) &&
-          deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
+          skipsOutModels(deps.strategy) && deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
         const soft = (m: (typeof order)[number]): boolean => benched(m) || cooling(blockOf(m));
         const hard = (m: (typeof order)[number]): boolean => {
           const b = blockOf(m);
@@ -1459,7 +1463,12 @@ export async function runAgentLoop(
         results.push({ type: 'text', text: msg });
       }
     }
-    return { results, finished: finished.now, riskyToolFailed: branchState.riskyToolFailed, mutated };
+    return {
+      results,
+      finished: finished.now,
+      riskyToolFailed: branchState.riskyToolFailed,
+      mutated,
+    };
   };
 
   type MicroSegmentResult =
@@ -1576,7 +1585,9 @@ export async function runAgentLoop(
       seg.editsSinceVerify = false;
       return v.pass;
     };
-    const verifyArmed = Boolean(packet.verifyCommand && dep.runVerify && dep.toggles.verify !== 'off');
+    const verifyArmed = Boolean(
+      packet.verifyCommand && dep.runVerify && dep.toggles.verify !== 'off',
+    );
     const finalVerify = async (
       stoppedReason: string,
     ): Promise<{ success: boolean; reason: string }> => {
@@ -1726,9 +1737,7 @@ export async function runAgentLoop(
       microMessages.push({ role: 'user', content: exec.results });
       const newEdits = [...deps.toolCtx.edited].filter((p) => !editedBefore.has(p));
       if (newEdits.length) seg.editsSinceVerify = true;
-      const violation = newEdits.find(
-        (p) => !packet.targetFiles.includes(p) && !isTestPath(p),
-      );
+      const violation = newEdits.find((p) => !packet.targetFiles.includes(p) && !isTestPath(p));
       if (violation) {
         seg.outcome = { success: false, reason: `scope violation: ${violation}` };
         break;
@@ -2147,10 +2156,7 @@ export async function runAgentLoop(
               potential: Number(choice.currentPotential.toFixed(3)),
               stalls: consecutiveStalls,
             });
-            if (
-              choice.best.id === 'micro_patch' &&
-              deps.hamiltonian.microModels?.length
-            ) {
+            if (choice.best.id === 'micro_patch' && deps.hamiltonian.microModels?.length) {
               turnModels = deps.hamiltonian.microModels;
             } else if (
               choice.best.id === 'planner_step' &&
@@ -2188,13 +2194,12 @@ export async function runAgentLoop(
             : rawOrder;
           const warmPrimary = Boolean(
             lastWarmRef &&
-              order[0] &&
-              `${order[0].provider}:${order[0].id}` === lastWarmRef &&
-              lastPreviousPrompt >= 3_000,
+            order[0] &&
+            `${order[0].provider}:${order[0].id}` === lastWarmRef &&
+            lastPreviousPrompt >= 3_000,
           );
           const baseHedgeMs =
-            deps.hedgeDelayMs ??
-            (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
           const hedgeMs = warmPrimary
             ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
             : baseHedgeMs;
@@ -2222,7 +2227,9 @@ export async function runAgentLoop(
             // A forced-summary turn locks tools the same way: toolChoice 'none' keeps Slot 0
             // (and the cached prefix) intact instead of clearing the tool list.
             const isTerminalTurn =
-              turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn || forcedSummaryTurn;
+              turns >= deps.budget.max_turns_per_cycle - 1 ||
+              forceConcludeTurn ||
+              forcedSummaryTurn;
             const buildReq = (cand: (typeof order)[number]) =>
               turnRequest(
                 liveCtx,
@@ -3024,7 +3031,13 @@ export async function runAgentLoop(
         return true;
       return false;
     };
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
+    if (
+      !batchHinted &&
+      !changedSomething &&
+      lone &&
+      EXPLORE_TOOLS.has(lone.name) &&
+      !isBatchedCall(lone)
+    ) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });

@@ -63,14 +63,10 @@ export function readTargets(input: unknown): ReadTarget[] {
     return o.files.flatMap((f: unknown) => {
       if (typeof f !== 'object' || f === null) return [];
       const { path, start, end } = f as Record<string, unknown>;
-      return typeof path === 'string'
-        ? [{ path, start: num(start), end: num(end) }]
-        : [];
+      return typeof path === 'string' ? [{ path, start: num(start), end: num(end) }] : [];
     });
   }
-  return typeof o.path === 'string'
-    ? [{ path: o.path, start: num(o.start), end: num(o.end) }]
-    : [];
+  return typeof o.path === 'string' ? [{ path: o.path, start: num(o.start), end: num(o.end) }] : [];
 }
 
 /** A read result's numbered rows (`    2  two`): the lines actually shown, per section. */
@@ -258,8 +254,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )

@@ -89,9 +89,7 @@ export function computeGeminiCacheKey(
 }
 
 /** Rough token estimate of cacheable contents, for the 32k gate and delta sizing. */
-export function estimateGeminiContentsTokens(
-  contents: readonly GeminiCacheContent[],
-): number {
+export function estimateGeminiContentsTokens(contents: readonly GeminiCacheContent[]): number {
   let tokens = 0;
   for (const c of contents) {
     for (const p of c.parts ?? []) {
@@ -176,9 +174,7 @@ export class GeminiCacheManager {
       }
     }
     // A matched entry stays usable if creating a fuller one fails below.
-    const fallback = matched
-      ? { entry: matched, covered: matched.prefixCount }
-      : undefined;
+    const fallback = matched ? { entry: matched, covered: matched.prefixCount } : undefined;
 
     // Only context >= 32,768 tokens qualifies for Gemini context caching
     if (params.estimatedTokens < GEMINI_MIN_CACHE_TOKENS) {

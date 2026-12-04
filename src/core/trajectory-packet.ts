@@ -2,11 +2,7 @@ import type { GateConfig, OmnexxConfig } from '../config/schema.js';
 import { knownWindow } from '../providers/context-windows.js';
 import { resolveModel, type ResolvedModel } from '../providers/pricing.js';
 import type { PlanNode } from './plan.js';
-import type {
-  MicroTaskPacket,
-  TrajectoryState,
-  TrajectoryToggles,
-} from './trajectory-router.js';
+import type { MicroTaskPacket, TrajectoryState, TrajectoryToggles } from './trajectory-router.js';
 
 /** The fixed tool set a micro segment may use (specs priced into the packet estimate). */
 export const MICRO_TOOL_NAMES = [
@@ -148,8 +144,7 @@ export function deriveMicroPacket(i: PacketInput): MicroTaskPacket | undefined {
   const intent = i.task.lastRejection
     ? `${i.task.title} — fix the rejection: ${i.task.lastRejection}`.slice(0, 240)
     : i.task.title;
-  const verifyCommand =
-    i.task.checks[0] ?? i.gates.find((g) => g.kind === 'command' && g.run)?.run;
+  const verifyCommand = i.task.checks[0] ?? i.gates.find((g) => g.kind === 'command' && g.run)?.run;
   return {
     id: `${i.task.id}@c${i.cycle}`,
     targetFiles: targets,
@@ -286,7 +281,8 @@ export function resolveMicroChain(config: OmnexxConfig): MicroChainResolution {
       dropped.push({ ref, reason: 'no tool use' });
       continue;
     }
-    const window = profile?.context ?? knownWindow(ref) ?? knownWindow(`${model.provider}:${model.id}`);
+    const window =
+      profile?.context ?? knownWindow(ref) ?? knownWindow(`${model.provider}:${model.id}`);
     if (window !== undefined && window < MICRO_MIN_CONTEXT) {
       dropped.push({ ref, reason: `context ${window} < ${MICRO_MIN_CONTEXT}` });
       continue;

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { checkMcpToolPolicy, checkWorkerWorktreePolicy } from '../../../src/security/policy-extra.js';
+import {
+  checkMcpToolPolicy,
+  checkWorkerWorktreePolicy,
+} from '../../../src/security/policy-extra.js';
 
 describe('policy-extra: extended security controls', () => {
   describe('checkMcpToolPolicy', () => {
