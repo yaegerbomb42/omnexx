@@ -92,6 +92,10 @@ describe('loop checks on related tests', () => {
       pausePollMs: 10,
     });
     const events = await readEvents(t.run.store.eventsPath);
+    const diag = events
+      .filter((e) => ['loop.gates', 'loop.check', 'loop.speculative_hit', 'loop.speculative_miss', 'loop.speculative_ready'].includes(e.type))
+      .map((e) => ({ type: e.type, settled: e.settled, related: e.related, speculative: e.speculative, pass: e.pass }));
+    throw new Error('DIAG ' + JSON.stringify(diag));
     expect(out.status).toBe('finished');
     expect(events.filter((e) => e.type === 'loop.check').map((e) => e.pass)).toEqual([
       false,
