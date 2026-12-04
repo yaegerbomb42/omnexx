@@ -161,10 +161,7 @@ export async function buildFullToolList(
  */
 export function createRequestToolsTool(state: LoadedToolsState): Tool {
   const schema = z.strictObject({
-    groups: z
-      .array(z.string())
-      .optional()
-      .describe('Tool groups to load (e.g., "memory", "web")'),
+    groups: z.array(z.string()).optional().describe('Tool groups to load (e.g., "memory", "web")'),
     tools: z
       .array(z.string())
       .optional()

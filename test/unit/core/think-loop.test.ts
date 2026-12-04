@@ -381,7 +381,14 @@ describe('continueWith', () => {
             seg.first,
             {
               role: 'assistant',
-              content: [{ type: 'tool_use', id: 'm1', name: 'multi_edit', input: { path: 'a.ts', edits: [] } }],
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'm1',
+                  name: 'multi_edit',
+                  input: { path: 'a.ts', edits: [] },
+                },
+              ],
             },
             {
               role: 'user',

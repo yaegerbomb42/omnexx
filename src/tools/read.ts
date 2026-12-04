@@ -194,8 +194,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )

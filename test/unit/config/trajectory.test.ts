@@ -159,8 +159,7 @@ describe('resolveTrajectorySettings: flag > env > config > default', () => {
 });
 
 describe('withResolvedTrajectory: the env a run hands the router', () => {
-  const io = (env: NodeJS.ProcessEnv, cwd: string): CliIO =>
-    ({ env, cwd }) as unknown as CliIO;
+  const io = (env: NodeJS.ProcessEnv, cwd: string): CliIO => ({ env, cwd }) as unknown as CliIO;
 
   it('a [trajectory] table in omnexx.toml reaches the router as OMNEXX_TRAJECTORY_*', async () => {
     const { cwd, env } = await setup(

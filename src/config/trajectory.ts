@@ -1,7 +1,4 @@
-import {
-  DEFAULT_TRAJECTORY_TOGGLES,
-  type TrajectoryToggles,
-} from '../core/trajectory-router.js';
+import { DEFAULT_TRAJECTORY_TOGGLES, type TrajectoryToggles } from '../core/trajectory-router.js';
 import { ConfigError } from '../errors.js';
 import {
   TRAJECTORY_MODEL_REF,

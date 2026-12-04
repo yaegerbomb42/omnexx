@@ -283,7 +283,12 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
       let idx = 0;
       const fetchFn: typeof fetch = (_url, init) => {
         bodies.push(typeof init?.body === 'string' ? init.body : '');
-        const payload = responses[idx++] ?? { model: 'gpt-5', status: 'completed', output: [], usage: {} };
+        const payload = responses[idx++] ?? {
+          model: 'gpt-5',
+          status: 'completed',
+          output: [],
+          usage: {},
+        };
         return Promise.resolve(
           new Response(JSON.stringify(payload), {
             status: 200,
@@ -300,9 +305,7 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
         { text: 'static', volatile: false },
         { text: clockText, volatile: true },
       ],
-      tools: [
-        { name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } },
-      ],
+      tools: [{ name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } }],
       messages: [{ role: 'user', content: [{ type: 'text', text: 'do it' }] }],
       maxTokens: 100,
       messageBreakpoints: [],
@@ -322,7 +325,11 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
             },
             { type: 'function_call', call_id: 'c9', name: 'alpha', arguments: '{}' },
           ],
-          usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 80 }, output_tokens: 12 },
+          usage: {
+            input_tokens: 100,
+            input_tokens_details: { cached_tokens: 80 },
+            output_tokens: 12,
+          },
         },
         { model: 'gpt-5', status: 'completed', output: [], usage: {} },
       ]);
@@ -360,7 +367,11 @@ describe('Subsystem 3 Audit: Provider Wire Protocols, Dual-Breakpoints & KV-Cach
               {
                 type: 'opaque',
                 provider: 'responses',
-                block: { type: 'reasoning', id: 'rs_dangling', summary: [{ type: 'summary_text', text: 'old' }] },
+                block: {
+                  type: 'reasoning',
+                  id: 'rs_dangling',
+                  summary: [{ type: 'summary_text', text: 'old' }],
+                },
               },
             ],
           },

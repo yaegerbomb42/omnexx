@@ -95,10 +95,7 @@ export function computePotential(
 /**
  * Compute Kinetic / Action Cost T(u): normalized resource cost of taking candidate action u.
  */
-export function computeActionCost(
-  action: ActionCandidate,
-  weights: PromptIntentWeights,
-): number {
+export function computeActionCost(action: ActionCandidate, weights: PromptIntentWeights): number {
   const tokenTerm = (action.expectedUncachedTokens / 4_000) * (0.5 + weights.wSpeed);
   const latencyTerm = (action.expectedLatencyMs / 2_000) * weights.wSpeed;
   const usdTerm = action.expectedUsd * 40 * (0.5 + weights.wSpeed);
@@ -180,8 +177,10 @@ export function sectionsForTrajectory(
   context: TrajectoryContextToggle,
 ): SectionModes {
   if (context === 'balanced') return base;
-  const pick = (mode: SectionModes[keyof SectionModes], fallback: SectionModes[keyof SectionModes]) =>
-    mode === 'hidden' ? 'hidden' : fallback;
+  const pick = (
+    mode: SectionModes[keyof SectionModes],
+    fallback: SectionModes[keyof SectionModes],
+  ) => (mode === 'hidden' ? 'hidden' : fallback);
   if (context === 'tight') {
     return {
       role: pick(base.role, 'optional'),

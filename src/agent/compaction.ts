@@ -631,7 +631,8 @@ function prune(messages: Message[], settings: CompactionSettings, emit: Emit, fo
   const after = contextTokens(r.messages);
   if (!force && tokens <= settings.clearAt) {
     const firstDiff = firstChangedMessageIndex(messages, r.messages);
-    const bustedTokens = firstDiff < r.messages.length ? contextTokens(r.messages.slice(firstDiff)) : 0;
+    const bustedTokens =
+      firstDiff < r.messages.length ? contextTokens(r.messages.slice(firstDiff)) : 0;
     const freedTokens = Math.max(0, tokens - after);
     // Keep 6-turn amortization math: 0.1x cache savings across 6 turns must exceed 0.9x suffix miss cost.
     if (freedTokens * 6 * CACHED_PRICE <= bustedTokens * (1 - CACHED_PRICE)) {

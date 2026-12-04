@@ -15,7 +15,11 @@ export async function steerRun(
   now = Date.now(),
 ): Promise<string> {
   const note = text.trim();
-  if (!note) throw new UsageError('nothing to steer with', '/steer focus on the API first (or type it in run mode)');
+  if (!note)
+    throw new UsageError(
+      'nothing to steer with',
+      '/steer focus on the API first (or type it in run mode)',
+    );
   const store = await pickRun(resolvePaths(io.env), runId);
   const goal = (await store.readGoal()).text.trimEnd();
   const stamp = new Date(now).toISOString().slice(0, 16).replace('T', ' ');
