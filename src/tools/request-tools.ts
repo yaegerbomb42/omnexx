@@ -174,7 +174,7 @@ export function createRequestToolsTool(state: LoadedToolsState): Tool {
   return {
     name: 'request_tools',
     description:
-      'Load full definitions for tool groups or specific tools. In lazy mode, only core tools are loaded by default. Call this to access specialized tools like memory, web, etc.',
+      'Load full definitions for tool groups or specific tools (lazy mode loads only core tools by default).',
     schema,
     readOnly: true,
     run(input) {

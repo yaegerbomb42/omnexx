@@ -97,15 +97,15 @@ const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
   command: z.string().min(1).describe('Shell command'),
-  timeout: z.string().optional().describe('Default 2m, max 10m; bare number = ms'),
+  timeout: z.string().optional().describe('Timeout (default 2m, max 10m)'),
   session: z
     .enum(SESSION_NAMES)
     .optional()
-    .describe('Named session ("main" default, "test", "repl")'),
+    .describe('Session name (main/test/repl)'),
   reset_session: z
     .boolean()
     .optional()
-    .describe('Reset session to a clean repo-root shell first'),
+    .describe('Reset session first'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;

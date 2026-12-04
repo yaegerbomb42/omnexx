@@ -10,6 +10,7 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     'read',
     'outline',
     'read_symbol',
+    'rename_symbol',
     'search',
     'str_replace',
     'multi_edit',

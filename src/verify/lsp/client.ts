@@ -119,6 +119,15 @@ export class PersistentLspClient {
         if (child.pid !== undefined) unregisterChild(child.pid);
         this.closed = true;
       });
+      // A missing binary (ENOENT) surfaces as an 'error' event; without a listener Node
+      // throws it as an uncaught exception. Diagnostics are best-effort: mark closed.
+      child.on('error', () => {
+        if (child.pid !== undefined) unregisterChild(child.pid);
+        this.closed = true;
+      });
+      child.stdin?.on('error', () => {
+        this.closed = true;
+      });
     }
     if (this.input) this.attachInput(this.input);
     this.started = true;

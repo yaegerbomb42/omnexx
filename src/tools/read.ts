@@ -45,8 +45,8 @@ const schema = z.strictObject({
     .max(MAX_READ_FILES)
     .optional()
     .describe(`Files/ranges (max ${MAX_READ_FILES})`),
-  anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
-  note: z.string().max(280).optional().describe('What you learned; shown on unchanged re-reads'),
+  anchors: z.boolean().optional().describe('Hash-tag lines'),
+  note: z.string().max(280).optional().describe('Lesson shown on unchanged re-reads'),
   refresh: z.boolean().optional().describe('Force fresh bytes'),
 });
 

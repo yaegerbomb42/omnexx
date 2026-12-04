@@ -788,7 +788,7 @@ const strReplaceSchema = z.strictObject({
   old_str: z
     .string()
     .min(1)
-    .describe('Text to replace; must occur once (indent drift tolerated)'),
+    .describe('Exact text to replace (must occur once)'),
   new_str: z.string(),
   alternatives: z
     .array(z.string())
@@ -820,7 +820,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet. Type-error edits are rejected pre-write with diagnostic + fix — repair same turn. alternatives races replacements; first clean wins.',
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write. alternatives races replacements; first clean wins.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -863,7 +863,7 @@ const multiSchema = z.strictObject({
     .array(z.array(editSchema).min(1).max(30))
     .max(3)
     .optional()
-    .describe('Alternative edit sets: first passing syntax + type checks is written atomically.'),
+    .describe('Alternative edit sets; first passing checks wins.'),
 });
 
 /** Map an edit's key aliases to old_str/new_str, keeping its per-edit path when present. */
@@ -875,7 +875,7 @@ function normalizeEdit(e: unknown): unknown {
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply str_replace edits atomically (all or nothing). Edits may carry path to span files. candidates races edit sets — first passing wins.',
+    'Apply str_replace edits atomically. Edits may carry path to span files. candidates races edit sets — first passing wins.',
   schema: multiSchema,
   readOnly: false,
   // Models repeat `path` inside each edit, or send files: [{path, edits}]: both normalize to
@@ -969,7 +969,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit. Type-error writes are rejected pre-write.`,
+  description: `Create a file, or overwrite one under ${WRITE_MAX_LINES} lines; larger: str_replace/multi_edit. Type-error writes rejected pre-write.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {

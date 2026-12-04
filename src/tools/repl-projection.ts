@@ -22,7 +22,7 @@ type Input = z.infer<typeof inputSchema>;
 export const replProjectionTool: Tool<typeof inputSchema> = {
   name: 'repl_projection',
   description:
-    'Evaluate pure JS transforms in an isolated sandbox; context stays append-only.',
+    'Evaluate pure JS transforms (map/filter/reduce/regex) in an isolated sandbox.',
   readOnly: true,
   schema: inputSchema,
   run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

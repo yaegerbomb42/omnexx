@@ -84,7 +84,7 @@ function normalizeRemember(input: unknown): unknown {
 export const rememberTool: Tool<typeof schema> = {
   name: 'remember',
   description:
-    'Record a durable repo lesson (e.g. "tests need DATABASE_URL"); replace/remove by id when full.',
+    'Record a durable repo lesson for later cycles. When full, replace or remove one by id.',
   schema,
   readOnly: true,
   normalize: normalizeRemember,
