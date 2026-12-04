@@ -80,7 +80,7 @@ export function classifyTask(objective: string): TaskProfile {
 }
 
 const VERIFY_CMD =
-  /\b(vitest|jest|mocha|pytest|tox|nox|go test|cargo (test|check|clippy)|tsc\b|typecheck|eslint|biome|ruff|mypy|pyright|flake8|lint|make (test|check)|gradle\w* test|mvn (test|verify)|dotnet test|rspec|phpunit|npm (run )?(test|build|check)|pnpm (run )?(test|build|check)|yarn (test|build|check)|bun test|build)\b/i;
+  /\b(vitest|jest|mocha|pytest|tox|nox|go test|cargo (test|check|clippy)|tsc\b|typecheck|eslint|biome|ruff|mypy|pyright|flake8|lint|make (test|check)|gradle\w* test|mvn (test|verify)|dotnet test|rspec|phpunit|npm (run )?(test|build|check)|pnpm (run )?(test|build|check)|yarn (test|build|check)|bun test|build)\b|\bnode\s+(?:--test\b|[^\s;|&]*test[^\s;|&]*\.(?:m?[jt]s))/i;
 const TRIVIAL_CMD = /^\s*(echo|ls|pwd|cat|true|printf|which|whoami|date|head|tail|wc)\b/i;
 
 /** A tool call counts as verification only when it runs a real checker (never echo/ls). */
