@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { budgetSchema } from '../../../src/config/schema.js';
 import { runAgentLoop, type LoopDeps, type TrajectoryLoopDep } from '../../../src/agent/loop.js';
+import type { TrajectoryLoopToggles } from '../../../src/core/trajectory-packet.js';
 import { toolSpec } from '../../../src/tools/registry.js';
 import type { Tool } from '../../../src/tools/types.js';
 import type { CompletionRequest, Provider } from '../../../src/providers/types.js';
@@ -21,6 +22,16 @@ import { makeRepo } from '../../support/harness.js';
 
 const price = { id: 'm', input: 0, output: 0, cache_write_5m: 0, cache_write_1h: 0, cache_read: 0 };
 const model = { provider: 'scripted', alias: 'm', id: 'm', price };
+
+/** Trajectory toggles with per-test overrides. */
+const toggles = (over: Partial<TrajectoryLoopToggles> = {}): TrajectoryLoopToggles => ({
+  mode: 'auto',
+  priority: 'speed',
+  context: 'pinned',
+  verify: 'every-turn',
+  autonomy: 'full',
+  ...over,
+});
 
 const read: Tool = {
   name: 'read',
@@ -128,14 +139,7 @@ async function drive(script: Script, opts: DriveOpts = {}) {
   const trajectory: TrajectoryLoopDep | undefined = opts.trajectory
     ? {
         state: opts.trajectory.state ?? packetState(),
-        toggles: {
-          mode: 'auto',
-          priority: 'speed',
-          context: 'pinned',
-          verify: 'every-turn',
-          autonomy: 'full',
-          ...opts.trajectory.toggles,
-        },
+        toggles: toggles(opts.trajectory.toggles),
         plannerChain: [model],
         microChain: [model],
         microTools: TOOLS,
@@ -199,13 +203,7 @@ describe('trajectory loop wiring', () => {
     const bare = await drive(script);
     const pinned = await drive(script, {
       trajectory: {
-        toggles: {
-          mode: 'planner',
-          priority: 'speed',
-          context: 'pinned',
-          verify: 'every-turn',
-          autonomy: 'full',
-        },
+        toggles: toggles({ mode: 'planner' }),
       },
     });
     expect(bare.provider.snapshots).toHaveLength(3);
@@ -266,13 +264,7 @@ describe('trajectory loop wiring', () => {
       },
       {
         trajectory: {
-          toggles: {
-            mode: 'auto',
-            priority: 'speed',
-            context: 'pinned',
-            verify: 'end-only',
-            autonomy: 'full',
-          },
+          toggles: toggles({ verify: 'end-only' }),
         },
         verify: () => Promise.resolve({ pass: false, output: 'still red' }),
       },
@@ -294,13 +286,7 @@ describe('trajectory loop wiring', () => {
           : say('planner done'),
       {
         trajectory: {
-          toggles: {
-            mode: 'auto',
-            priority: 'speed',
-            context: 'pinned',
-            verify: 'off',
-            autonomy: 'full',
-          },
+          toggles: toggles({ verify: 'off' }),
         },
       },
     );
@@ -336,13 +322,7 @@ describe('trajectory loop wiring', () => {
       },
       {
         trajectory: {
-          toggles: {
-            mode: 'auto',
-            priority: 'speed',
-            context: 'pinned',
-            verify: 'end-only',
-            autonomy: 'checkpoint',
-          },
+          toggles: toggles({ verify: 'end-only', autonomy: 'checkpoint' }),
         },
         verify: () => Promise.resolve({ pass: false, output: 'red' }),
       },
@@ -383,13 +363,7 @@ describe('trajectory loop wiring', () => {
       ({ request }) => (isMicro(request) ? say('micro done') : say('planner done')),
       {
         trajectory: {
-          toggles: {
-            mode: 'auto',
-            priority: 'speed',
-            context: 'full',
-            verify: 'off',
-            autonomy: 'full',
-          },
+          toggles: toggles({ context: 'full', verify: 'off' }),
         },
         slices: { 'src/a.ts': 'x'.repeat(120_000) },
       },

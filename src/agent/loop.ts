@@ -19,7 +19,12 @@ import { applyTokenRatio, estimateTokens } from '../core/tokens.js';
 import { preflight, type BudgetStop } from '../guard/budget.js';
 import type { TaskGovernor } from '../guard/task-governor.js';
 import { costUsd, type ResolvedModel } from '../providers/pricing.js';
-import { ProvidersUnavailable, StopRequested, withRetry } from '../providers/retry.js';
+import {
+  ProvidersUnavailable,
+  StopRequested,
+  withRetry,
+  type RetryHooks,
+} from '../providers/retry.js';
 import type { CallMeta, CallPurpose } from '../providers/usage-ledger.js';
 import { narrateTool } from '../telemetry/narrate.js';
 import { shouldFailover } from '../providers/router.js';
@@ -781,6 +786,15 @@ export async function runAgentLoop(
   // Kernel: the full tool pool it allocates from (byName narrows to the mounted set).
   let kernelPool: Tool[] = [...deps.tools];
   const toolEpoch = new ToolEpoch();
+  /** Plan a tool epoch for a mounted set against the current prefix/fold state. */
+  const planToolEpoch = (mounted: readonly Tool[]) =>
+    toolEpoch.plan({
+      mounted,
+      fold: pendingFold,
+      suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
+      foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
+      expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
+    });
   let pendingFold = false;
   let forcedSummaryTurn = false;
   let turnDirective = '';
@@ -791,6 +805,366 @@ export async function runAgentLoop(
     estimate: number;
     attempts: number;
   }
+
+  /**
+   * Mutable bookkeeping for one logical chain call, shared by the planner call
+   * path and trajectory micro segments so their failover semantics cannot drift.
+   */
+  interface ChainAttemptState {
+    callAttempts: number;
+    lastEstimate: number;
+    serverFailures: number;
+    badRequests: number;
+    lastServerFailure?: ResolvedModel;
+    attempted?: { provider: string; id: string };
+    chosen?: ResolvedModel;
+    learned?: { model: string; raw: number };
+  }
+  const newChainState = (): ChainAttemptState => ({
+    callAttempts: 1,
+    lastEstimate: 0,
+    serverFailures: 0,
+    badRequests: 0,
+  });
+
+  /**
+   * After a few server errors, check whether the provider answers a trivial
+   * request. If it does and this request still fails, the request itself is the
+   * problem: an outage fails both, and one that just ended lets this attempt
+   * through. Returns the resent response, or undefined to fall through to the
+   * chain walk. Throws PoisonedRequest when the provider is up but this
+   * request keeps failing with 5xx.
+   */
+  const poisonProbe = async (
+    cs: ChainAttemptState,
+    buildReqFor: (m: ResolvedModel) => CompletionRequest,
+    turn: number,
+  ): Promise<CompletionResponse | undefined> => {
+    if (cs.serverFailures < POISON_PROBE_AFTER || !cs.lastServerFailure) return undefined;
+    const m = cs.lastServerFailure;
+    const probeReq: CompletionRequest = {
+      model: m.id,
+      route: m.provider,
+      system: [{ text: 'Reply with: ok' }],
+      tools: [],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
+      maxTokens: 16,
+      messageBreakpoints: [],
+    };
+    const probe = await deps.provider.complete(probeReq).catch(() => undefined);
+    if (!probe) return undefined;
+    // The probe is a real billed call: attribute it too, or spend would have a hole.
+    await deps.onUsage(probe.usage, costUsd(probe.usage, m.price), probe.model, m.provider, {
+      purpose: 'verification',
+      ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
+      ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
+      turn,
+      step: `c${String(deps.cycle?.() ?? 0)}.probe`,
+      attempt: cs.callAttempts,
+      promptTokens: 16,
+      previousPromptTokens: 0,
+    });
+    // The provider is up: send the real request once more, cooling or not.
+    try {
+      const req = buildReqFor(m);
+      const quote = pricedPrompt(tokenRatios, m, req);
+      const r = await deps.provider.complete({
+        ...req,
+        route: m.provider,
+        ...(deps.signal ? { signal: deps.signal } : {}),
+      });
+      cs.chosen = m;
+      cs.learned = { model: quote.key, raw: quote.raw };
+      cs.lastEstimate = quote.estimate;
+      return r;
+    } catch (err) {
+      if (err instanceof ProviderError && (err.status ?? 0) >= 500)
+        throw new PoisonedRequest(
+          `${m.provider}:${m.id} answers other requests but failed this one ${cs.serverFailures + 1} times`,
+        );
+      throw err;
+    }
+  };
+
+  /**
+   * Soft blocks (a model out of quota or rate-limited, a provider cooling down
+   * after a failure) are skipped while another model can take the call; when
+   * none can, they are tried anyway: one real retry beats sitting out the
+   * window with nothing to call (each cost minutes a run). Hard blocks (a
+   * spending cap) always hold.
+   */
+  const chainBlocks = (order: readonly ResolvedModel[]) => {
+    const blockOf = (m: ResolvedModel): string | undefined => deps.providerBlocked?.(m.provider);
+    const cooling = (b: string | undefined): boolean => b?.startsWith('cooling down') === true;
+    const benched = (m: ResolvedModel): boolean =>
+      skipsOutModels(deps.strategy) && deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
+    const soft = (m: ResolvedModel): boolean => benched(m) || cooling(blockOf(m));
+    const hard = (m: ResolvedModel): boolean => {
+      const b = blockOf(m);
+      return b !== undefined && !cooling(b);
+    };
+    const anyFree = order.some((m) => !soft(m) && !hard(m));
+    return { blockOf, benched, soft, hard, anyFree };
+  };
+  type ChainBlocks = ReturnType<typeof chainBlocks>;
+
+  /** Why a model is skipped this attempt, or undefined to try it. */
+  const skipFor = (
+    m: ResolvedModel,
+    blocks: ChainBlocks,
+  ): { line: string; keepOnlyBudget: boolean } | undefined => {
+    const blocked = blocks.blockOf(m);
+    if (blocks.hard(m)) {
+      return {
+        line: `${m.provider}: ${blocked ?? ''}`,
+        keepOnlyBudget: blocked?.includes('max_usd') === true,
+      };
+    }
+    if (blocks.anyFree && blocks.soft(m)) {
+      return {
+        line: blocks.benched(m)
+          ? `${m.provider}:${m.id}: out of quota`
+          : `${m.provider}: ${blocked ?? ''}`,
+        keepOnlyBudget: false,
+      };
+    }
+    return undefined;
+  };
+
+  /** Price one candidate call and run the run-level budget pre-flight. */
+  const priceModelCall = (
+    m: ResolvedModel,
+    req: { system: unknown; tools: unknown; messages: unknown },
+    maxOutputTokens: number,
+  ) => {
+    const quote = pricedPrompt(tokenRatios, m, req);
+    const pf = preflight(deps.budget, {
+      spentUsd: deps.spentUsd(),
+      ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
+      cycle: { turns, tokens: cycleTokens },
+      estimatedInputTokens: quote.estimate,
+      maxOutputTokens,
+      price: m.price,
+    });
+    return { quote, estimate: quote.estimate, pf };
+  };
+  const enforcePreflight = (pf: ReturnType<typeof priceModelCall>['pf']): void => {
+    if (!pf.ok) throw new BudgetStopSignal(pf.stop, pf.detail);
+  };
+
+  // Planning/between-task calls belong to the run, not to the previous task.
+  const taskBudgetFor = (m: ResolvedModel, estimate: number, maxOutputTokens: number) => {
+    const taskId = deps.taskId?.();
+    const tb =
+      taskId && deps.purpose !== 'planning'
+        ? deps.taskBudget?.check({
+            taskId,
+            promptTokens: estimate,
+            maxOutputTokens,
+            price: m.price,
+          })
+        : undefined;
+    return { tb, taskId };
+  };
+  const enforceTaskBudget = (
+    tb: ReturnType<typeof taskBudgetFor>['tb'],
+    taskId: string | undefined,
+  ): void => {
+    if (tb && !tb.allowed)
+      throw new BudgetStopSignal(tb.kind ?? 'task_max_tokens', tb.detail ?? 'task cap');
+    if (tb?.warning)
+      deps.events.emit('budget.task_warn', {
+        task: taskId,
+        cap: tb.warning.cap,
+        fraction: tb.warning.fraction,
+        cycle: deps.cycle?.(),
+      });
+  };
+
+  /**
+   * Failover bookkeeping for one failed candidate: out of quota benches only
+   * this model (the provider's other models may still have some); a content
+   * filter refused this request only, so the provider stays usable; transient
+   * trouble cools the provider briefly, key/model problems much longer.
+   */
+  const recordFailover = (m: ResolvedModel, err: ProviderError, cs: ChainAttemptState): void => {
+    if (deps.markExhausted && isQuotaError(err)) deps.markExhausted(`${m.provider}:${m.id}`);
+    else if (!err.contentFilter)
+      deps.coolProvider?.(m.provider, err.retryable ? 60_000 : 30 * 60_000);
+    // Fallback lists stay off a rate-limited model until it recovers, across sessions.
+    if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
+      deps.markRateLimited?.(`${m.provider}:${m.id}`, RATE_LIMITED_FOR_MS);
+    deps.events.emit('provider.failover', {
+      provider: m.provider,
+      model: m.id,
+      error: err.message,
+      status: err.status,
+      purpose: deps.purpose ?? 'main',
+      estimatedInputTokens: cs.lastEstimate,
+    });
+  };
+
+  /**
+   * A 400 is usually our own mistake, but behind a model pool the next try can
+   * land on a different model: give it two more chances before failing the call.
+   */
+  const throwIfRetryable400 = (err: unknown, m: ResolvedModel, cs: ChainAttemptState): void => {
+    if (
+      err instanceof ProviderError &&
+      err.status === 400 &&
+      !err.contentFilter &&
+      !isQuotaError(err) &&
+      cs.badRequests++ < BAD_REQUEST_RETRIES
+    ) {
+      deps.events.emit('provider.retry_400', {
+        provider: m.provider,
+        error: err.message,
+      });
+      throw new ProviderError(err.message, { retryable: true, status: 400 });
+    }
+  };
+
+  const chainRetryOptions = (cs: ChainAttemptState): RetryHooks => ({
+    clock: deps.clock,
+    shouldStop: async () => {
+      const c = await deps.control();
+      return c === 'stop' || c === 'stop-now';
+    },
+    onRetry: (i) => {
+      cs.callAttempts = Math.max(cs.callAttempts, i.attempt + 1);
+      deps.events.emit('provider.retry', {
+        attempt: i.attempt,
+        delayMs: i.delayMs,
+        error: i.error,
+        outageMs: i.outageMs,
+        purpose: deps.purpose ?? 'main',
+        estimatedInputTokens: cs.lastEstimate,
+        provider: cs.attempted?.provider ?? 'unknown',
+        model: cs.attempted?.id ?? 'unknown',
+      });
+    },
+    onOutage: (ms) => {
+      deps.events.emit('provider.outage', { outageMs: ms });
+      deps.retry?.onOutage?.(ms);
+    },
+    onRecovered: (ms, attempts) =>
+      deps.events.emit('provider.recovered', { outageMs: ms, attempts }),
+    ...(deps.retry?.baseDelayMs !== undefined ? { baseDelayMs: deps.retry.baseDelayMs } : {}),
+    ...(deps.retry?.maxDelayMs !== undefined ? { maxDelayMs: deps.retry.maxDelayMs } : {}),
+    ...(deps.retry?.giveUpAfterMs !== undefined ? { giveUpAfterMs: deps.retry.giveUpAfterMs } : {}),
+    ...(deps.signal ? { signal: deps.signal } : {}),
+  });
+
+  /** Per-attempt chain-walk bookkeeping (one withRetry attempt over the chain). */
+  interface ChainAttempt {
+    sawServerError: boolean;
+    triedAny: boolean;
+    onlyBudget: boolean;
+  }
+  const newChainAttempt = (): ChainAttempt => ({
+    sawServerError: false,
+    triedAny: false,
+    onlyBudget: true,
+  });
+
+  /**
+   * One candidate failed: 400s get their pool retries, non-failover errors
+   * propagate, and failover errors update the attempt bookkeeping.
+   */
+  const handleChainFailure = (
+    err: unknown,
+    m: ResolvedModel,
+    cs: ChainAttemptState,
+    attempt: ChainAttempt,
+    skipped: string[],
+  ): void => {
+    throwIfRetryable400(err, m, cs);
+    if (!shouldFailover(err)) throw err;
+    attempt.onlyBudget = false;
+    if ((err.status ?? 0) >= 500) {
+      attempt.sawServerError = true;
+      cs.lastServerFailure = m;
+    }
+    recordFailover(m, err, cs);
+    skipped.push(`${m.provider}: ${err.message}`);
+  };
+
+  /** End of one chain attempt where no candidate produced a response: always throws. */
+  const finishChainAttempt = (
+    cs: ChainAttemptState,
+    attempt: ChainAttempt,
+    skipped: readonly string[],
+  ): never => {
+    // Attempts where every provider was cooling down tried nothing: they don't reset it.
+    if (attempt.sawServerError) cs.serverFailures++;
+    else if (attempt.triedAny) cs.serverFailures = 0;
+    if (skipped.length && attempt.onlyBudget)
+      throw new BudgetStopSignal(
+        'max_usd',
+        `every provider in the chain is over its own cap (${skipped.join('; ')})`,
+      );
+    throw new ProviderError(`no provider in the chain could take the call: ${skipped.join('; ')}`, {
+      retryable: true,
+    });
+  };
+
+  /** Persist the learned token-ratio calibration from a successful call. */
+  const learnTokenRatio = async (cs: ChainAttemptState, res: CompletionResponse): Promise<void> => {
+    if (!cs.learned || !deps.calibrationFile) return;
+    const next = observeTokenRatio(
+      tokenRatios,
+      cs.learned.model,
+      cs.learned.raw,
+      totalInput(res.usage),
+    );
+    const ratio = next?.[cs.learned.model];
+    if (next && ratio !== undefined) {
+      tokenRatios = next;
+      await saveTokenRatio(deps.calibrationFile, cs.learned.model, ratio).catch(() => undefined);
+    }
+  };
+
+  /** Send one candidate request and record the win (chosen/learned/response telemetry). */
+  const completeCandidate = async (
+    m: ResolvedModel,
+    req: Omit<CompletionRequest, 'signal'>,
+    quote: { key: string; raw: number; estimate: number },
+    cs: ChainAttemptState,
+  ): Promise<CompletionResponse> => {
+    const ref = `${m.provider}:${m.id}`;
+    const sentAt = deps.clock.now();
+    deps.onRequest?.({ model: ref, inputTokens: quote.estimate });
+    const r = await deps.provider.complete({
+      ...req,
+      route: m.provider,
+      ...(deps.onDelta ? { onDelta: deps.onDelta } : {}),
+      ...(deps.signal ? { signal: deps.signal } : {}),
+    });
+    cs.chosen = m;
+    cs.learned = { model: quote.key, raw: quote.raw };
+    deps.onResponse?.({ model: ref, inputTokens: quote.estimate, ms: deps.clock.now() - sentAt });
+    return r;
+  };
+
+  const emitGiveUp = (err: ProvidersUnavailable): void => {
+    deps.events.emit('provider.give_up', { waitedMs: err.waitedMs, error: err.lastError });
+  };
+  const poisonedFinding = (err: PoisonedRequest): StuckFinding => {
+    const finding: StuckFinding = { signal: 'poisoned_request', detail: err.message };
+    deps.events.emit('stuck.in_cycle', {
+      signal: finding.signal,
+      detail: finding.detail,
+      turn: turns,
+    });
+    return finding;
+  };
+  const emitBudgetStop = (err: BudgetStopSignal): void => {
+    deps.events.emit('budget.preflight_stop', {
+      stop: err.stop,
+      detail: err.detail,
+      turn: turns,
+    });
+  };
 
   /**
    * One logical model call over a failover chain for micro segments: budget
@@ -806,265 +1180,41 @@ export async function runAgentLoop(
     meta: { turn: number },
   ): Promise<ChainCallResult> => {
     if (!chain.length) throw new ProviderError('empty model chain', { retryable: false });
-    let chosen: ResolvedModel | undefined;
-    let learned: { model: string; raw: number } | undefined;
-    let callAttempts = 1;
-    let lastEstimate = 0;
-    let serverFailures = 0;
-    let badRequests = 0;
-    let lastServerFailure: ResolvedModel | undefined;
-    let attempted: { provider: string; id: string } | undefined;
-    const res = await withRetry(
-      async () => {
-        // After a few server errors, check whether the provider answers a trivial request.
-        // If it does and this request still fails, the request itself is the problem: an
-        // outage fails both, and one that just ended lets this attempt through.
-        if (serverFailures >= POISON_PROBE_AFTER && lastServerFailure) {
-          const m = lastServerFailure;
-          const probeReq: CompletionRequest = {
-            model: m.id,
-            route: m.provider,
-            system: [{ text: 'Reply with: ok' }],
-            tools: [],
-            messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
-            maxTokens: 16,
-            messageBreakpoints: [],
-          };
-          const probe = await deps.provider.complete(probeReq).catch(() => undefined);
-          if (probe) {
-            // The probe is a real billed call: attribute it too, or spend would have a hole.
-            await deps.onUsage(
-              probe.usage,
-              costUsd(probe.usage, m.price),
-              probe.model,
-              m.provider,
-              {
-                purpose: 'verification',
-                ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
-                ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
-                turn: meta.turn,
-                step: `c${String(deps.cycle?.() ?? 0)}.probe`,
-                attempt: callAttempts,
-                promptTokens: 16,
-                previousPromptTokens: 0,
-              },
-            );
-            // The provider is up: send the real request once more, cooling or not.
-            try {
-              const req = buildReq(m);
-              const quote = pricedPrompt(tokenRatios, m, req);
-              const r = await deps.provider.complete({
-                ...req,
-                route: m.provider,
-                ...(deps.signal ? { signal: deps.signal } : {}),
-              });
-              chosen = m;
-              learned = { model: quote.key, raw: quote.raw };
-              lastEstimate = quote.estimate;
-              return r;
-            } catch (err) {
-              if (err instanceof ProviderError && (err.status ?? 0) >= 500)
-                throw new PoisonedRequest(
-                  `${m.provider}:${m.id} answers other requests but failed this one ${serverFailures + 1} times`,
-                );
-              throw err;
-            }
-          }
+    const cs = newChainState();
+    const res = await withRetry(async () => {
+      const probed = await poisonProbe(cs, (m) => buildReq(m), meta.turn);
+      if (probed) return probed;
+      const attempt = newChainAttempt();
+      const skipped: string[] = [];
+      const order = callOrder(chain, deps.strategy);
+      const blocks = chainBlocks(order);
+      for (const m of order) {
+        const skip = skipFor(m, blocks);
+        if (skip) {
+          if (!skip.keepOnlyBudget) attempt.onlyBudget = false;
+          skipped.push(skip.line);
+          continue;
         }
-        let sawServerError = false;
-        let triedAny = false;
-        const skipped: string[] = [];
-        let onlyBudget = true;
-        const order = callOrder(chain, deps.strategy);
-        // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
-        // failure) are skipped while another model can take the call; when none can, they are
-        // tried anyway: one real retry beats sitting out the window with nothing to call (each
-        // cost minutes a run). Hard blocks (a spending cap) always hold.
-        const blockOf = (m: (typeof order)[number]): string | undefined =>
-          deps.providerBlocked?.(m.provider);
-        const cooling = (b: string | undefined): boolean => b?.startsWith('cooling down') === true;
-        const benched = (m: (typeof order)[number]): boolean =>
-          skipsOutModels(deps.strategy) && deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
-        const soft = (m: (typeof order)[number]): boolean => benched(m) || cooling(blockOf(m));
-        const hard = (m: (typeof order)[number]): boolean => {
-          const b = blockOf(m);
-          return b !== undefined && !cooling(b);
-        };
-        const anyFree = order.some((m) => !soft(m) && !hard(m));
-        for (const m of order) {
-          const blocked = blockOf(m);
-          if (hard(m)) {
-            if (!blocked?.includes('max_usd')) onlyBudget = false;
-            skipped.push(`${m.provider}: ${blocked ?? ''}`);
-            continue;
-          }
-          if (anyFree && soft(m)) {
-            onlyBudget = false;
-            skipped.push(
-              benched(m)
-                ? `${m.provider}:${m.id}: out of quota`
-                : `${m.provider}: ${blocked ?? ''}`,
-            );
-            continue;
-          }
-          const req = buildReq(m);
-          const quote = pricedPrompt(tokenRatios, m, req);
-          const estimate = quote.estimate;
-          lastEstimate = estimate;
-          const pf = preflight(deps.budget, {
-            spentUsd: deps.spentUsd(),
-            ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
-            cycle: { turns, tokens: cycleTokens },
-            estimatedInputTokens: estimate,
-            maxOutputTokens: req.maxTokens,
-            price: m.price,
-          });
-          if (!pf.ok) throw new BudgetStopSignal(pf.stop, pf.detail);
-          const taskId = deps.taskId?.();
-          // Planning/between-task calls belong to the run, not to the previous task.
-          const tb =
-            taskId && deps.purpose !== 'planning'
-              ? deps.taskBudget?.check({
-                  taskId,
-                  promptTokens: estimate,
-                  maxOutputTokens: req.maxTokens,
-                  price: m.price,
-                })
-              : undefined;
-          if (tb && !tb.allowed)
-            throw new BudgetStopSignal(tb.kind ?? 'task_max_tokens', tb.detail ?? 'task cap');
-          if (tb?.warning)
-            deps.events.emit('budget.task_warn', {
-              task: taskId,
-              cap: tb.warning.cap,
-              fraction: tb.warning.fraction,
-              cycle: deps.cycle?.(),
-            });
-          triedAny = true;
-          attempted = { provider: m.provider, id: m.id };
-          const ref = `${m.provider}:${m.id}`;
-          const sentAt = deps.clock.now();
-          deps.onRequest?.({ model: ref, inputTokens: estimate });
-          try {
-            const r = await deps.provider.complete({
-              ...req,
-              route: m.provider,
-              ...(deps.onDelta ? { onDelta: deps.onDelta } : {}),
-              ...(deps.signal ? { signal: deps.signal } : {}),
-            });
-            chosen = m;
-            learned = { model: quote.key, raw: quote.raw };
-            deps.onResponse?.({
-              model: ref,
-              inputTokens: estimate,
-              ms: deps.clock.now() - sentAt,
-            });
-            return r;
-          } catch (err) {
-            // A 400 is usually our own mistake, but behind a model pool the next try can land on
-            // a different model: give it two more chances before failing the call.
-            if (
-              err instanceof ProviderError &&
-              err.status === 400 &&
-              !err.contentFilter &&
-              !isQuotaError(err) &&
-              badRequests++ < BAD_REQUEST_RETRIES
-            ) {
-              deps.events.emit('provider.retry_400', {
-                provider: m.provider,
-                error: err.message,
-              });
-              throw new ProviderError(err.message, { retryable: true, status: 400 });
-            }
-            if (!shouldFailover(err)) throw err;
-            onlyBudget = false;
-            if ((err.status ?? 0) >= 500) {
-              sawServerError = true;
-              lastServerFailure = m;
-            }
-            // Out of quota: only this model is done, the provider's other models may still have some.
-            if (deps.markExhausted && isQuotaError(err))
-              deps.markExhausted(`${m.provider}:${m.id}`);
-            // A content filter refused this request only: the provider stays usable.
-            // Transient trouble: retry this provider soon. Key or model problems: much later.
-            else if (!err.contentFilter)
-              deps.coolProvider?.(m.provider, err.retryable ? 60_000 : 30 * 60_000);
-            // Fallback lists stay off a rate-limited model until it recovers, across sessions.
-            if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
-              deps.markRateLimited?.(`${m.provider}:${m.id}`, RATE_LIMITED_FOR_MS);
-            deps.events.emit('provider.failover', {
-              provider: m.provider,
-              model: m.id,
-              error: err.message,
-              status: err.status,
-              purpose: deps.purpose ?? 'main',
-              estimatedInputTokens: lastEstimate,
-            });
-            skipped.push(`${m.provider}: ${err.message}`);
-          }
+        const req = buildReq(m);
+        const priced = priceModelCall(m, req, req.maxTokens);
+        cs.lastEstimate = priced.estimate;
+        enforcePreflight(priced.pf);
+        const { tb, taskId } = taskBudgetFor(m, priced.estimate, req.maxTokens);
+        enforceTaskBudget(tb, taskId);
+        attempt.triedAny = true;
+        cs.attempted = { provider: m.provider, id: m.id };
+        try {
+          return await completeCandidate(m, req, priced.quote, cs);
+        } catch (err) {
+          handleChainFailure(err, m, cs, attempt, skipped);
         }
-        // Attempts where every provider was cooling down tried nothing: they don't reset it.
-        if (sawServerError) serverFailures++;
-        else if (triedAny) serverFailures = 0;
-        if (skipped.length && onlyBudget)
-          throw new BudgetStopSignal(
-            'max_usd',
-            `every provider in the chain is over its own cap (${skipped.join('; ')})`,
-          );
-        throw new ProviderError(
-          `no provider in the chain could take the call: ${skipped.join('; ')}`,
-          { retryable: true },
-        );
-      },
-      {
-        clock: deps.clock,
-        shouldStop: async () => {
-          const c = await deps.control();
-          return c === 'stop' || c === 'stop-now';
-        },
-        onRetry: (i) => {
-          callAttempts = Math.max(callAttempts, i.attempt + 1);
-          deps.events.emit('provider.retry', {
-            attempt: i.attempt,
-            delayMs: i.delayMs,
-            error: i.error,
-            outageMs: i.outageMs,
-            purpose: deps.purpose ?? 'main',
-            estimatedInputTokens: lastEstimate,
-            provider: attempted?.provider ?? 'unknown',
-            model: attempted?.id ?? 'unknown',
-          });
-        },
-        onOutage: (ms) => {
-          deps.events.emit('provider.outage', { outageMs: ms });
-          deps.retry?.onOutage?.(ms);
-        },
-        onRecovered: (ms, attempts) =>
-          deps.events.emit('provider.recovered', { outageMs: ms, attempts }),
-        ...(deps.retry?.baseDelayMs !== undefined ? { baseDelayMs: deps.retry.baseDelayMs } : {}),
-        ...(deps.retry?.maxDelayMs !== undefined ? { maxDelayMs: deps.retry.maxDelayMs } : {}),
-        ...(deps.retry?.giveUpAfterMs !== undefined
-          ? { giveUpAfterMs: deps.retry.giveUpAfterMs }
-          : {}),
-        ...(deps.signal ? { signal: deps.signal } : {}),
-      },
-    );
-    if (learned && deps.calibrationFile) {
-      const next = observeTokenRatio(
-        tokenRatios,
-        learned.model,
-        learned.raw,
-        totalInput(res.usage),
-      );
-      const ratio = next?.[learned.model];
-      if (next && ratio !== undefined) {
-        tokenRatios = next;
-        await saveTokenRatio(deps.calibrationFile, learned.model, ratio).catch(() => undefined);
       }
-    }
-    const model = chosen ?? chain[0];
+      return finishChainAttempt(cs, attempt, skipped);
+    }, chainRetryOptions(cs));
+    await learnTokenRatio(cs, res);
+    const model = cs.chosen ?? chain[0];
     if (!model) throw new ProviderError('empty model chain', { retryable: false });
-    return { res, model, estimate: lastEstimate, attempts: callAttempts };
+    return { res, model, estimate: cs.lastEstimate, attempts: cs.callAttempts };
   };
 
   /** Pause blocks here at a turn boundary; stop signals pass through. */
@@ -1088,33 +1238,117 @@ export async function runAgentLoop(
     finished: boolean;
     riskyToolFailed: boolean;
     mutated: boolean;
+    ratchetInterventions: string[];
+    kernelConstraints: string[];
+  }
+
+  /** How one batch of tool calls reaches its execution environment. */
+  interface ExecEnv {
+    getToolMap: () => ReadonlyMap<string, Tool>;
+    getMessages: () => Message[];
+    setMessages: (m: Message[]) => void;
+    /** Harder per-result cap (micro segments live in a small budget). */
+    resultCapChars?: number;
+    /** Planner-only pre-resolution hook (lazy tool auto-load). */
+    beforeResolve?: (call: Extract<ContentBlock, { type: 'tool_use' }>) => void;
+    /** Planner-only clean-verify hit accounting. */
+    onCleanVerifyHit?: () => void;
+    /** Planner-only batching override (task fan-out). */
+    batchCalls?: (
+      calls: readonly Extract<ContentBlock, { type: 'tool_use' }>[],
+    ) => Extract<ContentBlock, { type: 'tool_use' }>[][];
   }
 
   /**
-   * Execute one micro turn's tool calls through the shared tool context (jail,
-   * policy, telemetry, ratchet, kernel hooks) against the fixed micro tool map.
-   * Mirrors the planner execution path's guards and short-circuits; planner-only
-   * steering (hints, lazy auto-load, epoch re-planning) does not apply.
+   * Account one completed model call: advance the turn counter, fold usage
+   * into the run totals, and attribute the spend. Shared by planner turns and
+   * micro turns (which add their segment counters around it).
    */
-  const executeMicroCalls = async (
-    calls: readonly Extract<ContentBlock, { type: 'tool_use' }>[],
-    opts: {
-      toolMap: ReadonlyMap<string, Tool>;
-      getMessages: () => Message[];
-      setMessages: (m: Message[]) => void;
-      resultCapChars?: number;
+  const accountTurnUsage = async (
+    res: CompletionResponse,
+    model: ResolvedModel,
+    meta: {
+      stepKind: string;
+      attempt: number;
+      promptTokens: number;
+      previousPromptTokens: number;
     },
+  ): Promise<number> => {
+    turns++;
+    deps.toolCtx.turn = turns;
+    const cost = costUsd(res.usage, model.price);
+    usd += cost;
+    for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += res.usage[k];
+    cycleTokens += budgetTokens(res.usage);
+    const attributedTask = deps.taskId?.();
+    const attributedCycle = deps.cycle?.();
+    await deps.onUsage(res.usage, cost, res.model, model.provider, {
+      purpose: deps.purpose ?? 'main',
+      ...(attributedTask ? { taskId: attributedTask } : {}),
+      ...(attributedCycle !== undefined ? { cycle: attributedCycle } : {}),
+      turn: turns,
+      step: `c${String(attributedCycle ?? 0)}.${meta.stepKind}${String(turns)}`,
+      attempt: meta.attempt,
+      promptTokens: meta.promptTokens,
+      previousPromptTokens: meta.previousPromptTokens,
+    });
+    return cost;
+  };
+
+  /** Emit the per-turn telemetry event (token breakdown + segment estimate). */
+  const emitTurnEvent = (
+    res: CompletionResponse,
+    model: ResolvedModel,
+    callStart: number,
+    segments: Record<string, unknown>,
+    cost: number,
+    trajectory?: string,
+  ): void => {
+    const input = totalInput(res.usage);
+    deps.events.emit('turn', {
+      turn: turns,
+      model: res.model,
+      provider: model.provider,
+      ms: deps.clock.now() - callStart,
+      stopReason: res.stopReason,
+      tokens: {
+        uncached: res.usage.uncached,
+        cacheWrite: res.usage.cacheWrite5m + res.usage.cacheWrite1h,
+        cacheRead: res.usage.cacheRead,
+        output: res.usage.output,
+      },
+      cacheReadShare: input ? res.usage.cacheRead / input : 0,
+      segments,
+      usd: cost,
+      ...(trajectory ? { trajectory } : {}),
+    });
+  };
+
+  /**
+   * Execute one turn's tool calls through the shared tool context (jail, policy,
+   * telemetry, ratchet, kernel hooks): input repair, deadline refusal,
+   * turn-efficiency short-circuits, checkpoint arming, result shaping, and the
+   * post-call ratchet/kernel bookkeeping. The planner loop and trajectory micro
+   * segments both run through here; their genuine differences (tool map, message
+   * store, planner-only steering hooks) arrive via `env`. Ratchet/kernel texts
+   * are returned, not appended — each caller interleaves them in its own order.
+   */
+  const executeToolCalls = async (
+    calls: readonly Extract<ContentBlock, { type: 'tool_use' }>[],
+    env: ExecEnv,
   ): Promise<ExecOutcome> => {
     const finished = { now: false };
     const branchState = { riskyToolFailed: false };
     const ratchetInterventions: string[] = [];
     const kernelConstraints: string[] = [];
     const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
-      const tool = resolveTool(opts.toolMap, call.name);
+      env.beforeResolve?.(call);
+      const tool = resolveTool(env.getToolMap(), call.name);
       let content: string;
       let isError: boolean;
       let miss = false;
       let savedTokens = 0;
+      let cleanVerifyHit = false;
       toolSeq += 1;
       const shellCmd =
         (tool?.name === 'bash' || tool?.name === 'shell' || tool?.name === 'run') &&
@@ -1143,7 +1377,7 @@ export async function runAgentLoop(
         ),
       });
       if (!tool) {
-        content = `unknown tool ${call.name}; the tools are: ${[...opts.toolMap.keys()].join(', ')}${opts.toolMap.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        content = `unknown tool ${call.name}; the tools are: ${[...env.getToolMap().keys()].join(', ')}${env.getToolMap().has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
         isError = true;
       } else {
         const prepare = (v: unknown) => (tool.normalize ? tool.normalize(v) : v);
@@ -1234,6 +1468,7 @@ export async function runAgentLoop(
                 const normCmd = normalizeVerifyCommand(cmd);
                 const cachedPass = normCmd ? cleanVerifyPasses.get(normCmd) : undefined;
                 if (cachedPass !== undefined) {
+                  cleanVerifyHit = true;
                   shortCircuit = `[short-circuit — already verified cleanly] "${normCmd}" already exited 0 with no workspace edits since:\n${cachedPass}\n\n[harness:ready_to_finish] Verification already passed. Stop re-running unchanged checks; finish now unless another file still needs edits.`;
                   deps.events.emit('tool.short_circuit_clean_verify', {
                     command: normCmd,
@@ -1265,13 +1500,13 @@ export async function runAgentLoop(
                 await deps.kernel.beforeMutatingTool(
                   call.name,
                   parsed.data,
-                  opts.getMessages().length,
+                  env.getMessages().length,
                 );
               }
               // Step 3.7: arm a speculative checkpoint before a risky mutating tool runs,
               // so a failed verification or stuck turn can roll the workspace back.
               if (deps.rollback && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
-                await deps.rollback.armCheckpoint(turns, opts.getMessages());
+                await deps.rollback.armCheckpoint(turns, env.getMessages());
               }
               const out = await tool.run(parsed.data, deps.toolCtx);
               if (reminder) clearInterval(reminder);
@@ -1317,8 +1552,8 @@ export async function runAgentLoop(
         }
       }
       // Micro segments cap results harder: the whole segment lives in a small budget.
-      if (opts.resultCapChars && content.length > opts.resultCapChars) {
-        const keep = opts.resultCapChars;
+      if (env.resultCapChars && content.length > env.resultCapChars) {
+        const keep = env.resultCapChars;
         const head = Math.floor(keep * 0.6);
         content = `${content.slice(0, head)}\n...[micro: result truncated to fit budget]...\n${content.slice(-(keep - head))}`;
       }
@@ -1329,6 +1564,7 @@ export async function runAgentLoop(
           ms >= 60_000 ? `${(ms / 60_000).toFixed(1)}m` : `${Math.round(ms / 1000)}s`;
         content += `\n\n(${fmt(toolMs)}; ${fmt(remainingMs)} left)`;
       }
+      if (cleanVerifyHit) env.onCleanVerifyHit?.();
       deps.events.emit('tool.call', {
         tool: call.name,
         input: summarizeInput(call.input),
@@ -1399,7 +1635,7 @@ export async function runAgentLoop(
       if (deps.kernel) {
         const progress = toolStateProgress({
           name: call.name,
-          readOnly: opts.toolMap.get(call.name)?.readOnly,
+          readOnly: env.getToolMap().get(call.name)?.readOnly,
           isError,
         });
         const rolled = await deps.kernel.afterTool(
@@ -1410,10 +1646,10 @@ export async function runAgentLoop(
             content: rawToolOutput,
             ...(progress ? { stateProgress: progress } : {}),
           },
-          opts.getMessages(),
+          env.getMessages(),
         );
         if (rolled?.constraint) {
-          opts.setMessages(rolled.messages);
+          env.setMessages(rolled.messages);
           kernelConstraints.push(rolled.constraint);
         }
       }
@@ -1426,9 +1662,11 @@ export async function runAgentLoop(
     };
     /**
      * Every tool_use block must produce a tool_result at the same position in the
-     * next message, or the provider rejects the next call (400). Convert any
-     * failure inside runCallInner into an error envelope instead; only
-     * StopRequested (a control-flow abort) propagates.
+     * next message, or the provider rejects the next call (400). A throw anywhere
+     * inside runCallInner (tool.run, a systemOne/kernel hook, the ratchet) used to
+     * escape through Promise.all and abort the turn with the assistant tool_use
+     * already pushed and no tool_result appended. Convert any failure into an error
+     * envelope instead; only StopRequested (a control-flow abort) propagates.
      */
     const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
       try {
@@ -1447,28 +1685,48 @@ export async function runAgentLoop(
     const results: ContentBlock[] = [];
     // Runs of consecutive concurrency-safe calls (reads, searches) go out together;
     // every other call runs alone, in order, so writes and commands never interleave.
-    const batches = concurrentRuns(
-      calls,
-      (name) => resolveTool(opts.toolMap, name)?.concurrent === true,
-    );
+    const batches = env.batchCalls
+      ? env.batchCalls(calls)
+      : concurrentRuns(calls, (name) => resolveTool(env.getToolMap(), name)?.concurrent === true);
     for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
-    const mutated = calls.some((c) => resolveTool(opts.toolMap, c.name)?.readOnly !== true);
-    if (ratchetInterventions.length) {
-      for (const msg of ratchetInterventions) {
-        results.push({ type: 'text', text: msg });
-      }
-    }
-    if (kernelConstraints.length) {
-      for (const msg of kernelConstraints) {
-        results.push({ type: 'text', text: msg });
-      }
-    }
+    const mutated = calls.some((c) => resolveTool(env.getToolMap(), c.name)?.readOnly !== true);
     return {
       results,
       finished: finished.now,
       riskyToolFailed: branchState.riskyToolFailed,
       mutated,
+      ratchetInterventions,
+      kernelConstraints,
     };
+  };
+
+  /**
+   * Execute one micro turn's tool calls against the fixed micro tool map.
+   * Planner-only steering (hints, lazy auto-load, epoch re-planning) does not
+   * apply; ratchet/kernel texts trail the results.
+   */
+  const executeMicroCalls = async (
+    calls: readonly Extract<ContentBlock, { type: 'tool_use' }>[],
+    opts: {
+      toolMap: ReadonlyMap<string, Tool>;
+      getMessages: () => Message[];
+      setMessages: (m: Message[]) => void;
+      resultCapChars?: number;
+    },
+  ): Promise<ExecOutcome> => {
+    const outcome = await executeToolCalls(calls, {
+      getToolMap: () => opts.toolMap,
+      getMessages: opts.getMessages,
+      setMessages: opts.setMessages,
+      ...(opts.resultCapChars !== undefined ? { resultCapChars: opts.resultCapChars } : {}),
+    });
+    for (const msg of outcome.ratchetInterventions) {
+      outcome.results.push({ type: 'text', text: msg });
+    }
+    for (const msg of outcome.kernelConstraints) {
+      outcome.results.push({ type: 'text', text: msg });
+    }
+    return outcome;
   };
 
   type MicroSegmentResult =
@@ -1648,22 +1906,12 @@ export async function runAgentLoop(
       } catch (err) {
         if (err instanceof StopRequested) seg.endLoop = { kind: 'end', end: 'stop' };
         else if (err instanceof ProvidersUnavailable) {
-          deps.events.emit('provider.give_up', { waitedMs: err.waitedMs, error: err.lastError });
+          emitGiveUp(err);
           seg.endLoop = { kind: 'end', end: 'providers_unavailable', detail: err.lastError };
         } else if (err instanceof PoisonedRequest) {
-          const finding: StuckFinding = { signal: 'poisoned_request', detail: err.message };
-          deps.events.emit('stuck.in_cycle', {
-            signal: finding.signal,
-            detail: finding.detail,
-            turn: turns,
-          });
-          seg.endLoop = { kind: 'end', end: 'stuck', stuck: finding };
+          seg.endLoop = { kind: 'end', end: 'stuck', stuck: poisonedFinding(err) };
         } else if (err instanceof BudgetStopSignal) {
-          deps.events.emit('budget.preflight_stop', {
-            stop: err.stop,
-            detail: err.detail,
-            turn: turns,
-          });
+          emitBudgetStop(err);
           seg.endLoop = { kind: 'end', end: err.stop };
         } else if (deps.signal?.aborted) seg.endLoop = { kind: 'end', end: 'stop-now' };
         else throw err;
@@ -1671,49 +1919,27 @@ export async function runAgentLoop(
       }
       const res = called.res;
       const model = called.model;
-      turns++;
       segTurns++;
-      deps.toolCtx.turn = turns;
-      const cost = costUsd(res.usage, model.price);
-      usd += cost;
-      for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += res.usage[k];
-      cycleTokens += budgetTokens(res.usage);
       segTokens += budgetTokens(res.usage);
-      const attributedTask = deps.taskId?.();
-      const attributedCycle = deps.cycle?.();
-      await deps.onUsage(res.usage, cost, res.model, model.provider, {
-        purpose: deps.purpose ?? 'main',
-        ...(attributedTask ? { taskId: attributedTask } : {}),
-        ...(attributedCycle !== undefined ? { cycle: attributedCycle } : {}),
-        turn: turns,
-        step: `c${String(attributedCycle ?? 0)}.micro.t${String(turns)}`,
+      const cost = await accountTurnUsage(res, model, {
+        stepKind: 'micro.t',
         attempt: called.attempts,
         promptTokens: called.estimate,
         previousPromptTokens: microPreviousPromptTokens,
       });
-      const input = totalInput(res.usage);
-      microPreviousPromptTokens = input;
-      deps.events.emit('turn', {
-        turn: turns,
-        model: res.model,
-        provider: model.provider,
-        ms: deps.clock.now() - callStart,
-        stopReason: res.stopReason,
-        tokens: {
-          uncached: res.usage.uncached,
-          cacheWrite: res.usage.cacheWrite5m + res.usage.cacheWrite1h,
-          cacheRead: res.usage.cacheRead,
-          output: res.usage.output,
-        },
-        cacheReadShare: input ? res.usage.cacheRead / input : 0,
-        segments: {
+      microPreviousPromptTokens = totalInput(res.usage);
+      emitTurnEvent(
+        res,
+        model,
+        callStart,
+        {
           system: estimateTokens(system[0]?.text ?? ''),
           tools: estimateTokens(JSON.stringify(specs)),
           ...messageSegments(microMessages),
         },
-        usd: cost,
-        trajectory: 'micro',
-      });
+        cost,
+        'micro',
+      );
       microMessages.push({ role: 'assistant', content: res.content });
       if (res.stopReason === 'refusal') {
         seg.outcome = { success: false, reason: 'model refusal' };
@@ -1869,13 +2095,7 @@ export async function runAgentLoop(
     // Route non-kernel refreshTools through ToolEpoch so Slot 0 stays prefix-cached until a fold.
     if (deps.refreshTools && !deps.kernel) {
       const { tools: freshTools } = deps.refreshTools();
-      const ep = toolEpoch.plan({
-        mounted: freshTools,
-        fold: pendingFold,
-        suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
-        foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
-        expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
-      });
+      const ep = planToolEpoch(freshTools);
       pendingFold = false;
       byName = ep.byName;
       kernelPool = [...freshTools];
@@ -1913,13 +2133,7 @@ export async function runAgentLoop(
       // Prompt cache: req.tools and req.system stay byte-identical within an epoch. Newly
       // mounted capabilities go into the per-turn terminal directive (after the cached last
       // message) and run by name or via call_capability; tools re-bake only at a fold.
-      const ep = toolEpoch.plan({
-        mounted: plan.tools,
-        fold: pendingFold,
-        suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
-        foldBustTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
-        expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
-      });
+      const ep = planToolEpoch(plan.tools);
       pendingFold = false;
       byName = ep.byName;
       liveCtx = { ...liveCtx, system: ctx.system, tools: ep.specs };
@@ -1953,17 +2167,7 @@ export async function runAgentLoop(
         ...(plan.toolNameCollisions?.length ? { collisions: plan.toolNameCollisions } : {}),
       });
     }
-    let signal = await deps.control();
-    if (signal === 'pause') {
-      deps.events.emit('control.paused', { turn: turns });
-      deps.onPauseChange?.(true);
-      while (signal === 'pause') {
-        await deps.clock.sleep(deps.pausePollMs ?? 1_000);
-        signal = await deps.control();
-      }
-      deps.onPauseChange?.(false);
-      deps.events.emit('control.resumed', { turn: turns });
-    }
+    const signal = await checkControl();
     if (signal === 'stop' || signal === 'stop-now') return end(signal);
     if (deps.signal?.aborted) return end('stop-now');
 
@@ -2026,14 +2230,11 @@ export async function runAgentLoop(
       );
     }
 
-    let chosen: ResolvedModel | undefined;
     let res: CompletionResponse;
-    let learned: { model: string; raw: number } | undefined;
     const callStart = deps.clock.now();
     // One logical turn can make several provider attempts (failover, retry). The successful
     // provider still bills once; failures are recorded as retry waste if the signature repeats.
-    let callAttempts = 1;
-    let lastEstimate = 0;
+    const cs = newChainState();
     if (consecutiveStalls >= 2 && !forcedSummaryTurn) {
       const stallHint =
         '[harness:stall_pivot] Last 2 turns had errors or zero edits. Inspect the failing symbol/error or make a concrete edit next turn; avoid repeating probes.';
@@ -2041,574 +2242,296 @@ export async function runAgentLoop(
     }
 
     const lastPreviousPrompt = previousPromptTokens;
-    // Attempts in a row where some provider answered 5xx, and the last one that did.
-    let serverFailures = 0;
-    let badRequests = 0;
     let overflowFolded = false;
-    let lastServerFailure: ResolvedModel | undefined;
-    let attempted: { provider: string; id: string } | undefined;
     try {
-      res = await withRetry(
-        async () => {
-          // After a few server errors, check whether the provider answers a trivial request.
-          // If it does and this request still fails, the request itself is the problem: an
-          // outage fails both, and one that just ended lets this attempt through.
-          if (serverFailures >= POISON_PROBE_AFTER && lastServerFailure) {
-            const m = lastServerFailure;
-            const probeReq: CompletionRequest = {
-              model: m.id,
-              route: m.provider,
-              system: [{ text: 'Reply with: ok' }],
-              tools: [],
-              messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
-              maxTokens: 16,
-              messageBreakpoints: [],
-            };
-            const probe = await deps.provider.complete(probeReq).catch(() => undefined);
-            if (probe) {
-              // The probe is a real billed call: attribute it too, or spend would have a hole.
-              await deps.onUsage(
-                probe.usage,
-                costUsd(probe.usage, m.price),
-                probe.model,
-                m.provider,
-                {
-                  purpose: 'verification',
-                  ...(deps.taskId?.() ? { taskId: deps.taskId() } : {}),
-                  ...(deps.cycle?.() !== undefined ? { cycle: deps.cycle() } : {}),
-                  turn: turns,
-                  step: `c${String(deps.cycle?.() ?? 0)}.probe`,
-                  attempt: callAttempts,
-                  promptTokens: 16,
-                  previousPromptTokens: 0,
-                },
-              );
-              // The provider is up: send the real request once more, cooling or not.
-              try {
-                const req = {
-                  ...turnRequest(
-                    liveCtx,
-                    messages,
-                    m.id,
-                    turnMaxTokens,
-                    deps.cacheKey,
-                    turnDirective ? { terminalDirective: turnDirective } : undefined,
-                  ),
-                  route: m.provider,
-                  ...(deps.signal ? { signal: deps.signal } : {}),
-                };
-                const quote = pricedPrompt(tokenRatios, m, req);
-                const r = await deps.provider.complete(req);
-                chosen = m;
-                learned = { model: quote.key, raw: quote.raw };
-                lastEstimate = quote.estimate;
-                return r;
-              } catch (err) {
-                if (err instanceof ProviderError && (err.status ?? 0) >= 500)
-                  throw new PoisonedRequest(
-                    `${m.provider}:${m.id} answers other requests but failed this one ${serverFailures + 1} times`,
-                  );
-                throw err;
-              }
-            }
-          }
-          let sawServerError = false;
-          let triedAny = false;
-          const skipped: string[] = [];
-          let onlyBudget = true;
-          // With the trajectory dep, per-turn routing already picked the planner for
-          // this turn: planner turns run the dep's planner chain, not deps.models
-          // (which the cycle may have set to the micro chain).
-          let turnModels = traj ? traj.plannerChain : deps.models;
-          let hamiltonianAction: ActionCandidate['id'] | undefined;
-          if (deps.hamiltonian) {
-            const hState = {
-              failingChecks: deps.hamiltonian.failingChecks ?? (consecutiveStalls > 0 ? 1 : 0),
-              openTasks: deps.hamiltonian.openTasks ?? 1,
-              consecutiveStalls,
-              uncachedTokensSpent: usage.uncached,
-              elapsedMs: deps.clock.now() - loopStartedAt,
-            };
-            const candidates: ActionCandidate[] = [
-              {
-                id: 'micro_patch',
-                expectedDeltaChecks: consecutiveStalls >= 1 ? 0 : 1,
-                expectedDeltaTasks: consecutiveStalls >= 1 ? 0 : 1,
-                expectedUncachedTokens: 2_500,
-                expectedLatencyMs: 500,
-                expectedUsd: 0.0004,
-              },
-              {
-                id: 'planner_step',
-                expectedDeltaChecks: 1,
-                expectedDeltaTasks: 1,
-                expectedUncachedTokens: 16_000,
-                expectedLatencyMs: 4_000,
-                expectedUsd: 0.04,
-              },
-            ];
-            const choice = selectOptimalAction(hState, deps.hamiltonian.weights, candidates);
-            hamiltonianAction = choice.best.id;
-            deps.events.emit('hamiltonian.step', {
-              turn: turns + 1,
-              action: choice.best.id,
-              hamiltonian: Number(choice.hamiltonian.toFixed(3)),
-              potential: Number(choice.currentPotential.toFixed(3)),
-              stalls: consecutiveStalls,
-            });
-            if (choice.best.id === 'micro_patch' && deps.hamiltonian.microModels?.length) {
-              turnModels = deps.hamiltonian.microModels;
-            } else if (
-              choice.best.id === 'planner_step' &&
-              deps.hamiltonian.plannerModels?.length
-            ) {
-              turnModels = deps.hamiltonian.plannerModels;
-            }
-          }
-          const rawOrder = callOrder(turnModels, deps.strategy);
-          // Soft blocks (a model out of quota or rate-limited, a provider cooling down after a
-          // failure) are skipped while another model can take the call; when none can, they are
-          // tried anyway: one real retry beats sitting out the window with nothing to call (each
-          // cost minutes a run). Hard blocks (a spending cap) always hold.
-          const blockOf = (m: (typeof rawOrder)[number]): string | undefined =>
-            deps.providerBlocked?.(m.provider);
-          const cooling = (b: string | undefined): boolean =>
-            b?.startsWith('cooling down') === true;
-          const benched = (m: (typeof rawOrder)[number]): boolean =>
-            skipsOutModels(deps.strategy) &&
-            deps.modelExhausted?.(`${m.provider}:${m.id}`) === true;
-          const soft = (m: (typeof rawOrder)[number]): boolean => benched(m) || cooling(blockOf(m));
-          const hard = (m: (typeof rawOrder)[number]): boolean => {
-            const b = blockOf(m);
-            return b !== undefined && !cooling(b);
+      res = await withRetry(async () => {
+        const probed = await poisonProbe(
+          cs,
+          (m) =>
+            turnRequest(
+              liveCtx,
+              messages,
+              m.id,
+              turnMaxTokens,
+              deps.cacheKey,
+              turnDirective ? { terminalDirective: turnDirective } : undefined,
+            ),
+          turns,
+        );
+        if (probed) return probed;
+        const attempt = newChainAttempt();
+        const skipped: string[] = [];
+        // With the trajectory dep, per-turn routing already picked the planner for
+        // this turn: planner turns run the dep's planner chain, not deps.models
+        // (which the cycle may have set to the micro chain).
+        let turnModels = traj ? traj.plannerChain : deps.models;
+        let hamiltonianAction: ActionCandidate['id'] | undefined;
+        if (deps.hamiltonian) {
+          const hState = {
+            failingChecks: deps.hamiltonian.failingChecks ?? (consecutiveStalls > 0 ? 1 : 0),
+            openTasks: deps.hamiltonian.openTasks ?? 1,
+            consecutiveStalls,
+            uncachedTokensSpent: usage.uncached,
+            elapsedMs: deps.clock.now() - loopStartedAt,
           };
-          const anyFree = rawOrder.some((m) => !soft(m) && !hard(m));
-          // Float the warm KV-cached winner to index 0 within the selected tier until it fails or escalates.
-          const warmMatch = lastWarmRef
-            ? rawOrder.find(
-                (m) => `${m.provider}:${m.id}` === lastWarmRef && !hard(m) && !(anyFree && soft(m)),
-              )
-            : undefined;
-          const order = warmMatch
-            ? [warmMatch, ...rawOrder.filter((m) => m !== warmMatch)]
-            : rawOrder;
-          const warmPrimary = Boolean(
-            lastWarmRef &&
-            order[0] &&
-            `${order[0].provider}:${order[0].id}` === lastWarmRef &&
-            lastPreviousPrompt >= 3_000,
-          );
-          const baseHedgeMs =
-            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
-          const hedgeMs = warmPrimary
-            ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
-            : baseHedgeMs;
-          let hedgedThisAttempt = false;
-          const hedgedTried = new Set<(typeof order)[number]>();
-          for (let orderIdx = 0; orderIdx < order.length; orderIdx++) {
-            const m = order[orderIdx];
-            if (!m || hedgedTried.has(m)) continue;
-            const blocked = blockOf(m);
-            if (hard(m)) {
-              if (!blocked?.includes('max_usd')) onlyBudget = false;
-              skipped.push(`${m.provider}: ${blocked ?? ''}`);
-              continue;
-            }
-            if (anyFree && soft(m)) {
-              onlyBudget = false;
-              skipped.push(
-                benched(m)
-                  ? `${m.provider}:${m.id}: out of quota`
-                  : `${m.provider}: ${blocked ?? ''}`,
-              );
-              continue;
-            }
-            // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth.
-            // A forced-summary turn locks tools the same way: toolChoice 'none' keeps Slot 0
-            // (and the cached prefix) intact instead of clearing the tool list.
-            const isTerminalTurn =
-              turns >= deps.budget.max_turns_per_cycle - 1 ||
-              forceConcludeTurn ||
-              forcedSummaryTurn;
-            const buildReq = (cand: (typeof order)[number]) =>
-              turnRequest(
-                liveCtx,
-                messages,
-                cand.id,
-                turnMaxTokens,
-                deps.cacheKey,
-                isTerminalTurn
-                  ? {
-                      toolChoice: 'none',
-                      terminalDirective: [
-                        turnDirective,
-                        forceConcludeTurn
-                          ? '[harness:ready_to_finish] All verification commands already passed without intervening edits. Stop calling tools now and provide your final summary.'
-                          : '[harness:terminal_step]',
-                      ]
-                        .filter(Boolean)
-                        .join('\n\n'),
-                    }
-                  : turnDirective
-                    ? { terminalDirective: turnDirective }
-                    : undefined,
-              );
-            const checkBudget = (
-              cand: (typeof order)[number],
-              reqForCand: ReturnType<typeof buildReq>,
-            ) => {
-              const candQuote = pricedPrompt(tokenRatios, cand, reqForCand);
-              const est = candQuote.estimate;
-              const pf = preflight(deps.budget, {
-                spentUsd: deps.spentUsd(),
-                ...(deps.spentTodayUsd ? { spentTodayUsd: deps.spentTodayUsd() } : {}),
-                cycle: { turns, tokens: cycleTokens },
-                estimatedInputTokens: est,
-                maxOutputTokens: turnMaxTokens,
-                price: cand.price,
-              });
-              const taskId = deps.taskId?.();
-              const tb =
-                taskId && deps.purpose !== 'planning'
-                  ? deps.taskBudget?.check({
-                      taskId,
-                      promptTokens: est,
-                      maxOutputTokens: turnMaxTokens,
-                      price: cand.price,
-                    })
-                  : undefined;
-              return { candQuote, est, pf, tb, taskId };
-            };
-            const req = buildReq(m);
-            const checked = checkBudget(m, req);
-            const quote = checked.candQuote;
-            const estimate = checked.est;
-            lastEstimate = estimate;
-            if (!checked.pf.ok) throw new BudgetStopSignal(checked.pf.stop, checked.pf.detail);
-            if (checked.tb && !checked.tb.allowed)
-              throw new BudgetStopSignal(
-                checked.tb.kind ?? 'task_max_tokens',
-                checked.tb.detail ?? 'task cap',
-              );
-            if (checked.tb?.warning)
-              deps.events.emit('budget.task_warn', {
-                task: checked.taskId,
-                cap: checked.tb.warning.cap,
-                fraction: checked.tb.warning.fraction,
-                cycle: deps.cycle?.(),
-              });
-            const eligibleBackups =
-              !deps.onDelta && !hedgedThisAttempt && hedgeMs > 0
-                ? order.slice(orderIdx + 1).filter((cand) => {
-                    if (hard(cand) || (anyFree && soft(cand)) || !canHedgePair(m, cand, hedgeMs)) {
-                      return false;
-                    }
-                    const bReq = buildReq(cand);
-                    const bChk = checkBudget(cand, bReq);
-                    return bChk.pf.ok && (!bChk.tb || bChk.tb.allowed);
-                  })
-                : [];
-            // Prefer hedging onto a distinct provider before adding duplicate concurrency to the primary endpoint.
-            const backupEntry =
-              eligibleBackups.find((cand) => cand.provider !== m.provider) ?? eligibleBackups[0];
-            triedAny = true;
-            attempted = { provider: m.provider, id: m.id };
-            const ref = `${m.provider}:${m.id}`;
-            const sentAt = deps.clock.now();
-            deps.onRequest?.({ model: ref, inputTokens: estimate });
-            const coolFailedCandidate = (cand: (typeof order)[number], err: unknown): void => {
-              if (!shouldFailover(err)) return;
-              if (deps.markExhausted && isQuotaError(err))
-                deps.markExhausted(`${cand.provider}:${cand.id}`);
-              else if (!err.contentFilter)
-                deps.coolProvider?.(cand.provider, err.retryable ? 60_000 : 30 * 60_000);
-              if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
-                deps.markRateLimited?.(`${cand.provider}:${cand.id}`, RATE_LIMITED_FOR_MS);
-              deps.events.emit('provider.failover', {
-                provider: cand.provider,
-                model: cand.id,
-                error: err.message,
-                status: err.status,
-                purpose: deps.purpose ?? 'main',
-                estimatedInputTokens: lastEstimate,
-              });
-            };
-            try {
-              if (backupEntry) {
-                hedgedThisAttempt = true;
-                hedgedTried.add(backupEntry);
-                const out = await completeWithHedge({
-                  primary: m,
-                  backup: backupEntry,
-                  delayMs: hedgeMs,
-                  ...(deps.signal ? { signal: deps.signal } : {}),
-                  canFailover: shouldFailover,
-                  onAttemptError: (cand, err) => {
-                    coolFailedCandidate(cand, err);
-                  },
-                  now: () => deps.clock.now(),
-                  run: async (cand, sig) => {
-                    const cReq = cand === m ? req : buildReq(cand);
-                    const cQuote = cand === m ? quote : pricedPrompt(tokenRatios, cand, cReq);
-                    if (cand !== m) {
-                      deps.onRequest?.({
-                        model: `${cand.provider}:${cand.id}`,
-                        inputTokens: cQuote.estimate,
-                      });
-                    }
-                    const resForCand = await deps.provider.complete({
-                      ...cReq,
-                      route: cand.provider,
-                      signal: sig,
-                    });
-                    return { res: resForCand, quote: cQuote, cand };
-                  },
-                });
-                const winCand = out.response.cand;
-                const winQuote = out.response.quote;
-                chosen = winCand;
-                learned = { model: winQuote.key, raw: winQuote.raw };
-                lastEstimate = winQuote.estimate;
-                if (out.hedged) {
-                  deps.events.emit('provider.hedged', {
-                    winner: out.winner,
-                    primary: ref,
-                    hedge: `${backupEntry.provider}:${backupEntry.id}`,
-                    winnerModel: `${winCand.provider}:${winCand.id}`,
-                    ms: out.elapsedMs,
-                    turn: turns + 1,
-                  });
-                }
-                deps.onResponse?.({
-                  model: `${winCand.provider}:${winCand.id}`,
-                  inputTokens: winQuote.estimate,
-                  ms: deps.clock.now() - sentAt,
-                });
-                return out.response.res;
-              }
-              const r = await deps.provider.complete({
-                ...req,
-                route: m.provider,
-                ...(deps.onDelta ? { onDelta: deps.onDelta } : {}),
+          const candidates: ActionCandidate[] = [
+            {
+              id: 'micro_patch',
+              expectedDeltaChecks: consecutiveStalls >= 1 ? 0 : 1,
+              expectedDeltaTasks: consecutiveStalls >= 1 ? 0 : 1,
+              expectedUncachedTokens: 2_500,
+              expectedLatencyMs: 500,
+              expectedUsd: 0.0004,
+            },
+            {
+              id: 'planner_step',
+              expectedDeltaChecks: 1,
+              expectedDeltaTasks: 1,
+              expectedUncachedTokens: 16_000,
+              expectedLatencyMs: 4_000,
+              expectedUsd: 0.04,
+            },
+          ];
+          const choice = selectOptimalAction(hState, deps.hamiltonian.weights, candidates);
+          hamiltonianAction = choice.best.id;
+          deps.events.emit('hamiltonian.step', {
+            turn: turns + 1,
+            action: choice.best.id,
+            hamiltonian: Number(choice.hamiltonian.toFixed(3)),
+            potential: Number(choice.currentPotential.toFixed(3)),
+            stalls: consecutiveStalls,
+          });
+          if (choice.best.id === 'micro_patch' && deps.hamiltonian.microModels?.length) {
+            turnModels = deps.hamiltonian.microModels;
+          } else if (choice.best.id === 'planner_step' && deps.hamiltonian.plannerModels?.length) {
+            turnModels = deps.hamiltonian.plannerModels;
+          }
+        }
+        const rawOrder = callOrder(turnModels, deps.strategy);
+        const blocks = chainBlocks(rawOrder);
+        const { hard, soft, anyFree } = blocks;
+        // Float the warm KV-cached winner to index 0 within the selected tier until it fails or escalates.
+        const warmMatch = lastWarmRef
+          ? rawOrder.find(
+              (m) => `${m.provider}:${m.id}` === lastWarmRef && !hard(m) && !(anyFree && soft(m)),
+            )
+          : undefined;
+        const order = warmMatch
+          ? [warmMatch, ...rawOrder.filter((m) => m !== warmMatch)]
+          : rawOrder;
+        const warmPrimary = Boolean(
+          lastWarmRef &&
+          order[0] &&
+          `${order[0].provider}:${order[0].id}` === lastWarmRef &&
+          lastPreviousPrompt >= 3_000,
+        );
+        const baseHedgeMs =
+          deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+        const hedgeMs = warmPrimary
+          ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
+          : baseHedgeMs;
+        let hedgedThisAttempt = false;
+        const hedgedTried = new Set<(typeof order)[number]>();
+        for (let orderIdx = 0; orderIdx < order.length; orderIdx++) {
+          const m = order[orderIdx];
+          if (!m || hedgedTried.has(m)) continue;
+          const skip = skipFor(m, blocks);
+          if (skip) {
+            if (!skip.keepOnlyBudget) attempt.onlyBudget = false;
+            skipped.push(skip.line);
+            continue;
+          }
+          // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth.
+          // A forced-summary turn locks tools the same way: toolChoice 'none' keeps Slot 0
+          // (and the cached prefix) intact instead of clearing the tool list.
+          const isTerminalTurn =
+            turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn || forcedSummaryTurn;
+          const buildReq = (cand: (typeof order)[number]) =>
+            turnRequest(
+              liveCtx,
+              messages,
+              cand.id,
+              turnMaxTokens,
+              deps.cacheKey,
+              isTerminalTurn
+                ? {
+                    toolChoice: 'none',
+                    terminalDirective: [
+                      turnDirective,
+                      forceConcludeTurn
+                        ? '[harness:ready_to_finish] All verification commands already passed without intervening edits. Stop calling tools now and provide your final summary.'
+                        : '[harness:terminal_step]',
+                    ]
+                      .filter(Boolean)
+                      .join('\n\n'),
+                  }
+                : turnDirective
+                  ? { terminalDirective: turnDirective }
+                  : undefined,
+            );
+          const req = buildReq(m);
+          const priced = priceModelCall(m, req, turnMaxTokens);
+          const { tb, taskId } = taskBudgetFor(m, priced.estimate, turnMaxTokens);
+          const quote = priced.quote;
+          const estimate = priced.estimate;
+          cs.lastEstimate = estimate;
+          enforcePreflight(priced.pf);
+          enforceTaskBudget(tb, taskId);
+          const eligibleBackups =
+            !deps.onDelta && !hedgedThisAttempt && hedgeMs > 0
+              ? order.slice(orderIdx + 1).filter((cand) => {
+                  if (hard(cand) || (anyFree && soft(cand)) || !canHedgePair(m, cand, hedgeMs)) {
+                    return false;
+                  }
+                  const bReq = buildReq(cand);
+                  const bPriced = priceModelCall(cand, bReq, turnMaxTokens);
+                  const bTb = taskBudgetFor(cand, bPriced.estimate, turnMaxTokens).tb;
+                  return bPriced.pf.ok && (!bTb || bTb.allowed);
+                })
+              : [];
+          // Prefer hedging onto a distinct provider before adding duplicate concurrency to the primary endpoint.
+          const backupEntry =
+            eligibleBackups.find((cand) => cand.provider !== m.provider) ?? eligibleBackups[0];
+          attempt.triedAny = true;
+          cs.attempted = { provider: m.provider, id: m.id };
+          const ref = `${m.provider}:${m.id}`;
+          const sentAt = deps.clock.now();
+          const coolFailedCandidate = (cand: (typeof order)[number], err: unknown): void => {
+            if (!shouldFailover(err)) return;
+            recordFailover(cand, err, cs);
+          };
+          try {
+            if (backupEntry) {
+              deps.onRequest?.({ model: ref, inputTokens: estimate });
+              hedgedThisAttempt = true;
+              hedgedTried.add(backupEntry);
+              const out = await completeWithHedge({
+                primary: m,
+                backup: backupEntry,
+                delayMs: hedgeMs,
                 ...(deps.signal ? { signal: deps.signal } : {}),
+                canFailover: shouldFailover,
+                onAttemptError: (cand, err) => {
+                  coolFailedCandidate(cand, err);
+                },
+                now: () => deps.clock.now(),
+                run: async (cand, sig) => {
+                  const cReq = cand === m ? req : buildReq(cand);
+                  const cQuote = cand === m ? quote : pricedPrompt(tokenRatios, cand, cReq);
+                  if (cand !== m) {
+                    deps.onRequest?.({
+                      model: `${cand.provider}:${cand.id}`,
+                      inputTokens: cQuote.estimate,
+                    });
+                  }
+                  const resForCand = await deps.provider.complete({
+                    ...cReq,
+                    route: cand.provider,
+                    signal: sig,
+                  });
+                  return { res: resForCand, quote: cQuote, cand };
+                },
               });
-              chosen = m;
-              learned = { model: quote.key, raw: quote.raw };
+              const winCand = out.response.cand;
+              const winQuote = out.response.quote;
+              cs.chosen = winCand;
+              cs.learned = { model: winQuote.key, raw: winQuote.raw };
+              cs.lastEstimate = winQuote.estimate;
+              if (out.hedged) {
+                deps.events.emit('provider.hedged', {
+                  winner: out.winner,
+                  primary: ref,
+                  hedge: `${backupEntry.provider}:${backupEntry.id}`,
+                  winnerModel: `${winCand.provider}:${winCand.id}`,
+                  ms: out.elapsedMs,
+                  turn: turns + 1,
+                });
+              }
               deps.onResponse?.({
-                model: ref,
-                inputTokens: estimate,
+                model: `${winCand.provider}:${winCand.id}`,
+                inputTokens: winQuote.estimate,
                 ms: deps.clock.now() - sentAt,
               });
-              return r;
-            } catch (err) {
-              // Context overflow 400: emergency fold old turns once instead of retrying the identical oversized prompt.
-              if (
-                err instanceof ProviderError &&
-                err.status === 400 &&
-                OVERFLOW_400_RE.test(err.message) &&
-                !overflowFolded &&
-                messages.length > 3
-              ) {
-                overflowFolded = true;
-                const beforeTokens = contextTokens(messages);
-                const fallbackSettings: CompactionSettings = {
-                  clearAt: 1,
-                  keepToolResults: 2,
-                  compactAt: 1,
-                  keepTurns: 2,
-                };
-                const folded = deps.compaction
-                  ? await manageContext(
-                      messages,
-                      ctx.anchor ?? ctx.first,
-                      ctx.pinned ? { ...fallbackSettings, pinned: ctx.pinned } : fallbackSettings,
-                      deps.compaction.summarize,
-                      ({ kind, ...rest }) => {
-                        deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
-                      },
-                    )
-                  : messages[0]
-                    ? [messages[0], ...messages.slice(-2)]
-                    : messages.slice(-2);
-                messages = folded;
-                pendingFold = true;
-                pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
-                deps.events.emit('context.overflow_recovered', {
-                  turn: turns,
-                  beforeTokens,
-                  afterTokens: contextTokens(messages),
-                  provider: m.provider,
-                });
-                throw new ProviderError(err.message, { retryable: true, status: 400 });
-              }
-              // A 400 is usually our own mistake, but behind a model pool the next try can land on
-              // a different model: give it two more chances before failing the call.
-              if (
-                err instanceof ProviderError &&
-                err.status === 400 &&
-                !err.contentFilter &&
-                !isQuotaError(err) &&
-                badRequests++ < BAD_REQUEST_RETRIES
-              ) {
-                deps.events.emit('provider.retry_400', {
-                  provider: m.provider,
-                  error: err.message,
-                });
-                throw new ProviderError(err.message, { retryable: true, status: 400 });
-              }
-              if (!shouldFailover(err)) throw err;
-              onlyBudget = false;
-              if ((err.status ?? 0) >= 500) {
-                sawServerError = true;
-                lastServerFailure = m;
-              }
-              // Out of quota: only this model is done, the provider's other models may still have some.
-              if (deps.markExhausted && isQuotaError(err))
-                deps.markExhausted(`${m.provider}:${m.id}`);
-              // A content filter refused this request only: the provider stays usable.
-              // Transient trouble: retry this provider soon. Key or model problems: much later.
-              else if (!err.contentFilter)
-                deps.coolProvider?.(m.provider, err.retryable ? 60_000 : 30 * 60_000);
-              // Fallback lists stay off a rate-limited model until it recovers, across sessions.
-              if (err.status === 429 && !isQuotaError(err) && sticksOnRateLimit(deps.strategy))
-                deps.markRateLimited?.(`${m.provider}:${m.id}`, RATE_LIMITED_FOR_MS);
-              deps.events.emit('provider.failover', {
-                provider: m.provider,
-                model: m.id,
-                error: err.message,
-                status: err.status,
-                purpose: deps.purpose ?? 'main',
-                estimatedInputTokens: lastEstimate,
-              });
-              skipped.push(`${m.provider}: ${err.message}`);
+              return out.response.res;
             }
+            return await completeCandidate(m, req, quote, cs);
+          } catch (err) {
+            // Context overflow 400: emergency fold old turns once instead of retrying the identical oversized prompt.
+            if (
+              err instanceof ProviderError &&
+              err.status === 400 &&
+              OVERFLOW_400_RE.test(err.message) &&
+              !overflowFolded &&
+              messages.length > 3
+            ) {
+              overflowFolded = true;
+              const beforeTokens = contextTokens(messages);
+              const fallbackSettings: CompactionSettings = {
+                clearAt: 1,
+                keepToolResults: 2,
+                compactAt: 1,
+                keepTurns: 2,
+              };
+              const folded = deps.compaction
+                ? await manageContext(
+                    messages,
+                    ctx.anchor ?? ctx.first,
+                    ctx.pinned ? { ...fallbackSettings, pinned: ctx.pinned } : fallbackSettings,
+                    deps.compaction.summarize,
+                    ({ kind, ...rest }) => {
+                      deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
+                    },
+                  )
+                : messages[0]
+                  ? [messages[0], ...messages.slice(-2)]
+                  : messages.slice(-2);
+              messages = folded;
+              pendingFold = true;
+              pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+              deps.events.emit('context.overflow_recovered', {
+                turn: turns,
+                beforeTokens,
+                afterTokens: contextTokens(messages),
+                provider: m.provider,
+              });
+              throw new ProviderError(err.message, { retryable: true, status: 400 });
+            }
+            handleChainFailure(err, m, cs, attempt, skipped);
           }
-          // Attempts where every provider was cooling down tried nothing: they don't reset it.
-          if (sawServerError) serverFailures++;
-          else if (triedAny) serverFailures = 0;
-          if (skipped.length && onlyBudget)
-            throw new BudgetStopSignal(
-              'max_usd',
-              `every provider in the chain is over its own cap (${skipped.join('; ')})`,
-            );
-          throw new ProviderError(
-            `no provider in the chain could take the call: ${skipped.join('; ')}`,
-            { retryable: true },
-          );
-        },
-        {
-          clock: deps.clock,
-          shouldStop: async () => {
-            const c = await deps.control();
-            return c === 'stop' || c === 'stop-now';
-          },
-          onRetry: (i) => {
-            callAttempts = Math.max(callAttempts, i.attempt + 1);
-            deps.events.emit('provider.retry', {
-              attempt: i.attempt,
-              delayMs: i.delayMs,
-              error: i.error,
-              outageMs: i.outageMs,
-              purpose: deps.purpose ?? 'main',
-              estimatedInputTokens: lastEstimate,
-              provider: attempted?.provider ?? 'unknown',
-              model: attempted?.id ?? 'unknown',
-            });
-          },
-          onOutage: (ms) => {
-            deps.events.emit('provider.outage', { outageMs: ms });
-            deps.retry?.onOutage?.(ms);
-          },
-          onRecovered: (ms, attempts) =>
-            deps.events.emit('provider.recovered', { outageMs: ms, attempts }),
-          ...(deps.retry?.baseDelayMs !== undefined ? { baseDelayMs: deps.retry.baseDelayMs } : {}),
-          ...(deps.retry?.maxDelayMs !== undefined ? { maxDelayMs: deps.retry.maxDelayMs } : {}),
-          ...(deps.retry?.giveUpAfterMs !== undefined
-            ? { giveUpAfterMs: deps.retry.giveUpAfterMs }
-            : {}),
-          ...(deps.signal ? { signal: deps.signal } : {}),
-        },
-      );
+        }
+        return finishChainAttempt(cs, attempt, skipped);
+      }, chainRetryOptions(cs));
     } catch (err) {
       if (err instanceof StopRequested) return end('stop');
       if (err instanceof ProvidersUnavailable) {
-        deps.events.emit('provider.give_up', { waitedMs: err.waitedMs, error: err.lastError });
+        emitGiveUp(err);
         return { ...end('providers_unavailable'), detail: err.lastError };
       }
       // Esc in chat: end the turn cleanly, keeping every completed step.
       if (deps.signal?.aborted) return end('stop-now');
       if (err instanceof PoisonedRequest) {
-        const finding: StuckFinding = { signal: 'poisoned_request', detail: err.message };
-        deps.events.emit('stuck.in_cycle', {
-          signal: finding.signal,
-          detail: finding.detail,
-          turn: turns,
-        });
-        return { ...end('stuck'), stuck: finding };
+        return { ...end('stuck'), stuck: poisonedFinding(err) };
       }
       if (err instanceof BudgetStopSignal) {
-        deps.events.emit('budget.preflight_stop', {
-          stop: err.stop,
-          detail: err.detail,
-          turn: turns,
-        });
+        emitBudgetStop(err);
         return end(err.stop);
       }
       throw err;
     }
-    if (learned && deps.calibrationFile) {
-      const next = observeTokenRatio(
-        tokenRatios,
-        learned.model,
-        learned.raw,
-        totalInput(res.usage),
-      );
-      const ratio = next?.[learned.model];
-      if (next && ratio !== undefined) {
-        tokenRatios = next;
-        await saveTokenRatio(deps.calibrationFile, learned.model, ratio).catch(() => undefined);
-      }
-    }
-    const model = chosen ?? deps.models[0];
+    await learnTokenRatio(cs, res);
+    const model = cs.chosen ?? deps.models[0];
     if (!model) throw new ProviderError('empty model chain', { retryable: false });
     lastWarmRef = `${model.provider}:${model.id}`;
-    turns++;
-    deps.toolCtx.turn = turns;
-    const cost = costUsd(res.usage, model.price);
-    usd += cost;
-    for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += res.usage[k];
-    cycleTokens += budgetTokens(res.usage);
-    const attributedTask = deps.taskId?.();
-    const attributedCycle = deps.cycle?.();
-    await deps.onUsage(res.usage, cost, res.model, model.provider, {
-      purpose: deps.purpose ?? 'main',
-      ...(attributedTask ? { taskId: attributedTask } : {}),
-      ...(attributedCycle !== undefined ? { cycle: attributedCycle } : {}),
-      turn: turns,
-      step: `c${String(attributedCycle ?? 0)}.t${String(turns)}`,
-      attempt: callAttempts,
-      promptTokens: lastEstimate,
+    const cost = await accountTurnUsage(res, model, {
+      stepKind: 't',
+      attempt: cs.callAttempts,
+      promptTokens: cs.lastEstimate,
       previousPromptTokens: lastPreviousPrompt,
     });
     const input = totalInput(res.usage);
     deps.kernel?.telemetry.setPromptTokens(input);
-    deps.events.emit('turn', {
-      turn: turns,
-      model: res.model,
-      provider: model.provider,
-      ms: deps.clock.now() - callStart,
-      stopReason: res.stopReason,
-      tokens: {
-        uncached: res.usage.uncached,
-        cacheWrite: res.usage.cacheWrite5m + res.usage.cacheWrite1h,
-        cacheRead: res.usage.cacheRead,
-        output: res.usage.output,
-      },
-      cacheReadShare: input ? res.usage.cacheRead / input : 0,
-      // Estimated input by segment, to see where the tokens go (W8 "measure first").
-      segments: { ...prefixTokens, ...messageSegments(messages) },
-      usd: cost,
-    });
+    // Estimated input by segment, to see where the tokens go (W8 "measure first").
+    emitTurnEvent(res, model, callStart, { ...prefixTokens, ...messageSegments(messages) }, cost);
     const miss = cacheShortfall(turns, previousPromptTokens, res.usage.cacheRead);
     if (miss) {
       cacheMisses++;
@@ -2651,376 +2574,48 @@ export async function runAgentLoop(
       continue;
     }
 
-    const finished = { now: false };
-    const branchState = { riskyToolFailed: false };
     let cleanVerifyTurnHits = 0;
-    const runCallInner = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
-      // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
-      if (deps.loadedToolsState?.toolToGroup.has(call.name)) {
-        const loadedGroup = autoLoadToolGroup(deps.loadedToolsState, call.name);
-        if (loadedGroup) {
-          deps.events.emit('tool.autoload', { tool: call.name, group: loadedGroup });
-          if (deps.refreshTools) {
-            const { tools: freshTools } = deps.refreshTools();
-            kernelPool = [...freshTools];
-            if (!deps.kernel) {
-              const ep = toolEpoch.plan({
-                mounted: freshTools,
-                fold: pendingFold,
-                suffixTokens: estimateJsonTokens(ctx.system) + estimateJsonTokens(messages),
-                foldBustTokens:
-                  estimateJsonTokens(ctx.system) + estimateJsonTokens(messages.slice(0, 1)),
-                expectedRemainingTurns: Math.max(1, deps.budget.max_turns_per_cycle - turns),
-              });
-              byName = ep.byName;
-              liveCtx = { ...liveCtx, tools: ep.specs };
-            } else {
-              byName = buildToolMap(freshTools, warnDup);
-            }
-          }
-        }
-      }
-
-      const tool = resolveTool(byName, call.name);
-      let content: string;
-      let isError: boolean;
-      let miss = false;
-      let savedTokens = 0;
-      let cleanVerifyHit = false;
-      toolSeq += 1;
-      const shellCmd =
-        (tool?.name === 'bash' || tool?.name === 'shell' || tool?.name === 'run') &&
-        typeof call.input === 'object' &&
-        call.input !== null &&
-        typeof (call.input as { command?: unknown }).command === 'string'
-          ? (call.input as { command: string }).command
-          : undefined;
-      const verifyNormCmd =
-        shellCmd !== undefined &&
-        isRealVerification('bash', { command: shellCmd }) &&
-        !SHELL_MUTATE_RE.test(shellCmd)
-          ? normalizeVerifyCommand(shellCmd)
-          : '';
-      const isReadOnlyVerifyShell = verifyNormCmd.length > 0;
-      const mutationTool = tool?.readOnly !== true && !isReadOnlyVerifyShell;
-      const toolStart = deps.clock.now();
-      deps.events.emit('tool.start', {
-        tool: call.name,
-        // An invented name (print_tree) is narrated as the tool that actually runs (outline).
-        doing: narrateTool(
-          tool?.name ?? call.name,
-          typeof call.input === 'object' && call.input !== null
-            ? (call.input as Record<string, unknown>)
-            : {},
-        ),
-      });
-      if (!tool) {
-        content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
-        isError = true;
-      } else {
-        const prepare = (v: unknown) => (tool.normalize ? tool.normalize(v) : v);
-        let parsed = tool.schema.safeParse(prepare(call.input));
-        // Models often send a nested array or object as a JSON string ("milestones": "[{…}]").
-        // Decode before normalizing: a normalizer may reshape the string beyond recovery.
-        if (!parsed.success) {
-          const decoded = decodeJsonStrings(call.input);
-          if (decoded !== call.input) {
-            const again = tool.schema.safeParse(prepare(decoded));
-            if (again.success) parsed = again;
-          }
-        }
-        // Models name arguments their own way (line_start, file_path) and add extras (max_results).
-        if (!parsed.success) {
-          const lenient = lenientInput(tool.schema, call.input);
-          if (lenient !== undefined) {
-            const again = tool.schema.safeParse(prepare(lenient));
-            if (again.success) parsed = again;
-          }
-        }
-        if (!parsed.success) {
-          content = `invalid input for ${call.name}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`;
-          isError = true;
-        } else {
-          // Phase 2 enforcement: never let a tool ask for more time than the run has left.
-          const timeoutKeys = [
-            'timeout',
-            'timeoutMs',
-            'timeout_ms',
-            'waitMs',
-            'wait_ms',
-            'duration',
-            'durationMs',
-            'maxMs',
-          ];
-          let refused = false;
-          let hint = '';
-          if (deps.deadlineMs) {
-            const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());
-            for (const k of timeoutKeys) {
-              const v = (parsed.data as Record<string, unknown>)[k];
-              if (typeof v === 'number' && v > remainingMs) {
-                refused = true;
-                hint = `${Math.round(remainingMs / 1000)}s left, but ${k}=${v}ms; use a smaller timeout or split the work`;
-                break;
-              }
-            }
-            if (!refused && remainingMs < 60_000) {
-              refused = true;
-              hint = `only ${Math.round(remainingMs / 1000)}s left; finish, verify and report instead of starting more work`;
-            }
-          }
-          if (refused) {
-            content = `refused: ${hint}`;
-            isError = true;
-          } else {
-            // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
-            let shortCircuit: string | undefined;
-            let shortCircuitError = false;
-            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
-              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
-              : undefined;
-            if (callSig !== undefined) {
-              const priorErr = failedDeterministicCalls.get(callSig);
-              if (priorErr !== undefined) {
-                shortCircuit = `[blocked: identical ${tool.name} call already failed (${priorErr}); try a different path, line range, or snippet]`;
-                shortCircuitError = true;
-                deps.events.emit('tool.short_circuit_repeat_error', {
-                  tool: tool.name,
-                  turn: turns,
-                });
-              }
-            }
-            // Unchanged re-reads are handled by the read tool's own guard, which reports the
-            // tokens saved so the usage ledger records them as repeat_read savings.
-            // Redundant verification: short-circuit identical passing checks while no edits
-            // occurred since, or back-to-back identical checks before re-spawning the shell.
-            if (!shortCircuit) {
-              const cmd = (parsed.data as { command?: unknown }).command;
-              const isShell = tool.name === 'bash' || tool.name === 'shell' || tool.name === 'run';
-              if (
-                isShell &&
-                typeof cmd === 'string' &&
-                isRealVerification('bash', { command: cmd }) &&
-                !SHELL_MUTATE_RE.test(cmd)
-              ) {
-                const normCmd = normalizeVerifyCommand(cmd);
-                const cachedPass = normCmd ? cleanVerifyPasses.get(normCmd) : undefined;
-                if (cachedPass !== undefined) {
-                  cleanVerifyHit = true;
-                  shortCircuit = `[short-circuit — already verified cleanly] "${normCmd}" already exited 0 with no workspace edits since:\n${cachedPass}\n\n[harness:ready_to_finish] Verification already passed. Stop re-running unchanged checks; finish now unless another file still needs edits.`;
-                  deps.events.emit('tool.short_circuit_clean_verify', {
-                    command: normCmd,
-                    turn: turns,
-                  });
-                } else if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
-                  shortCircuit =
-                    '[harness:verification] this exact verification ran green on the current tree already (no changes since); proceeding without re-running.';
-                }
-              }
-            }
-            if (shortCircuit) {
-              content = shortCircuit;
-              isError = shortCircuitError;
-              miss = false;
-            } else {
-              const deadlineMs = deps.deadlineMs;
-              const reminder = deadlineMs
-                ? setInterval(() => {
-                    deps.events.emit('time.reminder', {
-                      tool: call.name,
-                      elapsed_s: Math.round((deps.clock.now() - toolStart) / 1000),
-                      remaining_s: Math.max(0, Math.round((deadlineMs - deps.clock.now()) / 1000)),
-                    });
-                  }, 60_000)
-                : undefined;
-              if (reminder) reminder.unref();
-              if (deps.kernel) {
-                await deps.kernel.beforeMutatingTool(call.name, parsed.data, messages.length);
-              }
-              // Step 3.7: arm a speculative checkpoint before a risky mutating tool runs,
-              // so a failed verification or stuck turn can roll the workspace back.
-              if (deps.rollback && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
-                await deps.rollback.armCheckpoint(turns, messages);
-              }
-              const out = await tool.run(parsed.data, deps.toolCtx);
-              if (reminder) clearInterval(reminder);
-              content = out.content;
-              isError = out.isError === true;
-              miss = out.miss === true;
-              savedTokens = out.savedTokens ?? 0;
-              if (mutationTool && (!isError || shellCmd !== undefined)) {
-                verificationCoalescer.invalidate();
-                cleanVerifyPasses.clear();
-                lastMutationSeq = toolSeq;
-              } else if (!isError && verifyNormCmd) {
-                cleanVerifyPasses.set(verifyNormCmd, content.slice(0, 600));
-              }
-              if (!isError && !tool.readOnly) {
-                failedDeterministicCalls.clear();
-              } else if (isError && callSig !== undefined) {
-                failedDeterministicCalls.set(callSig, content.slice(0, 160));
-              }
-              if (out.final && !isError) finished.now = true;
-              if (isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
-                branchState.riskyToolFailed = true;
-              } else if (!isError && RISKY_CHECKPOINT_TOOLS.has(tool.name)) {
-                // Success: checkpoint served its purpose; don't let stale checkpoints accumulate.
-                deps.rollback?.disarmLatest();
+    const execOutcome = await executeToolCalls(calls, {
+      getToolMap: () => byName,
+      getMessages: () => messages,
+      setMessages: (m) => {
+        messages = m;
+      },
+      beforeResolve: (call) => {
+        // Lazy mode: auto-load tool group and execute immediately on the same turn (avoid wasted retry turns).
+        if (deps.loadedToolsState?.toolToGroup.has(call.name)) {
+          const loadedGroup = autoLoadToolGroup(deps.loadedToolsState, call.name);
+          if (loadedGroup) {
+            deps.events.emit('tool.autoload', { tool: call.name, group: loadedGroup });
+            if (deps.refreshTools) {
+              const { tools: freshTools } = deps.refreshTools();
+              kernelPool = [...freshTools];
+              if (!deps.kernel) {
+                const ep = planToolEpoch(freshTools);
+                byName = ep.byName;
+                liveCtx = { ...liveCtx, tools: ep.specs };
+              } else {
+                byName = buildToolMap(freshTools, warnDup);
               }
             }
           }
         }
-      }
-      const rawToolOutput = content;
-      content = deps.toolCtx.redactor.text(content);
-      // Per-tool ceiling from the turn-budget plan: one huge result must not eat the turn.
-      if (budgetPlan) {
-        const capped = capToolOutput(content, budgetPlan.toolOutputCeiling);
-        if (capped.omitted > 0) {
-          content = capped.content;
-          deps.events.emit('tool.output_capped', {
-            tool: call.name,
-            omittedChars: capped.omitted,
-            ceilingTokens: budgetPlan.toolOutputCeiling,
-          });
-        }
-      }
-      if (deps.deadlineMs && !isError) {
-        const toolMs = deps.clock.now() - toolStart;
-        const remainingMs = Math.max(0, deps.deadlineMs - deps.clock.now());
-        const fmt = (ms: number): string =>
-          ms >= 60_000 ? `${(ms / 60_000).toFixed(1)}m` : `${Math.round(ms / 1000)}s`;
-        content += `\n\n(${fmt(toolMs)}; ${fmt(remainingMs)} left)`;
-      }
-      if (cleanVerifyHit) cleanVerifyTurnHits += 1;
-      deps.events.emit('tool.call', {
-        tool: call.name,
-        input: summarizeInput(call.input),
-        isError,
-        ...(miss ? { miss: true } : {}),
-        ...(savedTokens ? { savedTokens } : {}),
-        // Already redacted above. Enough to see why it failed without opening the transcript.
-        ...(isError ? { error: content.slice(0, 500) } : {}),
-        bytes: content.length,
-        ms: deps.clock.now() - toolStart,
-      });
-      if (deps.doomLoopRatchet) {
-        if (
-          [
-            'write_file',
-            'str_replace',
-            'multi_edit',
-            'replace_lines',
-            'apply_patch',
-            'patch',
-          ].includes(call.name) &&
-          !isError
-        ) {
-          const path = (call.input as { path?: unknown }).path;
-          if (typeof path === 'string') deps.doomLoopRatchet.recordFileModified(path);
-        }
-        if (isError) {
-          const path = (call.input as { path?: unknown }).path;
-          const contextKey = `${call.name}${typeof path === 'string' && path ? `::${path}` : ''}`;
-          const intervention = await deps.doomLoopRatchet.recordToolFailure(
-            call.name,
-            contextKey,
-            content,
-          );
-          if (intervention.action !== 'none' && intervention.message) {
-            ratchetInterventions.push(intervention.message);
-          }
-        } else {
-          deps.doomLoopRatchet.recordToolSuccess();
-          if (call.name === 'bash') {
-            const cmd = (call.input as { command?: unknown }).command;
-            if (typeof cmd === 'string') {
-              const intervention = await deps.doomLoopRatchet.recordVerificationResult(
-                cmd,
-                false,
-                content,
-              );
-              if (intervention.action !== 'none' && intervention.message) {
-                ratchetInterventions.push(intervention.message);
-              }
-            }
-          }
-        }
-        if (call.name === 'bash' && isError) {
-          const cmd = (call.input as { command?: unknown }).command;
-          if (typeof cmd === 'string') {
-            const intervention = await deps.doomLoopRatchet.recordVerificationResult(
-              cmd,
-              true,
-              content,
-            );
-            if (intervention.action !== 'none' && intervention.message) {
-              ratchetInterventions.push(intervention.message);
-            }
-          }
-        }
-      }
-      if (deps.kernel) {
-        const progress = toolStateProgress({
-          name: call.name,
-          readOnly: byName.get(call.name)?.readOnly,
-          isError,
-        });
-        const rolled = await deps.kernel.afterTool(
-          {
-            tool: call.name,
-            input: call.input,
-            isError,
-            content: rawToolOutput,
-            ...(progress ? { stateProgress: progress } : {}),
-          },
-          messages,
-        );
-        if (rolled?.constraint) {
-          messages = rolled.messages;
-          kernelConstraints.push(rolled.constraint);
-        }
-      }
-      return {
-        type: 'tool_result',
-        toolUseId: call.id,
-        content,
-        ...(isError ? { isError: true } : {}),
-      };
-    };
-    /**
-     * Every tool_use block must produce a tool_result at the same position in the
-     * next message, or the provider rejects the next call (400). A throw anywhere
-     * inside runCallInner (tool.run, a systemOne/kernel hook, the ratchet) used to
-     * escape through Promise.all and abort the turn with the assistant tool_use
-     * already pushed and no tool_result appended. Convert any failure into an error
-     * envelope instead; only StopRequested (a control-flow abort) propagates.
-     */
-    const runCall = async (call: (typeof calls)[number]): Promise<ContentBlock> => {
-      try {
-        return await runCallInner(call);
-      } catch (err) {
-        if (err instanceof StopRequested) throw err;
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          type: 'tool_result',
-          toolUseId: call.id,
-          content: `Error executing tool ${call.name}: ${message}`,
-          isError: true,
-        };
-      }
-    };
-    const results: ContentBlock[] = [];
-    const ratchetInterventions: string[] = [];
-    const kernelConstraints: string[] = [];
-    // A turn of only `task` calls fans out: read-only helpers can't conflict with each other.
-    // Otherwise runs of consecutive concurrency-safe calls (reads, searches) go out together;
-    // every other call runs alone, in order, so writes and commands never interleave.
-    const batches = calls.every((c) => c.name === 'task')
-      ? chunk(calls, deps.parallelTasks ?? 1)
-      : concurrentRuns(calls, (name) => resolveTool(byName, name)?.concurrent === true);
-    for (const batch of batches) results.push(...(await Promise.all(batch.map(runCall))));
-    if (calls.some((c) => resolveTool(byName, c.name)?.readOnly !== true)) changedSomething = true;
+      },
+      onCleanVerifyHit: () => {
+        cleanVerifyTurnHits += 1;
+      },
+      batchCalls: (cs) =>
+        // A turn of only `task` calls fans out: read-only helpers can't conflict with each other.
+        cs.every((c) => c.name === 'task')
+          ? chunk(cs, deps.parallelTasks ?? 1)
+          : concurrentRuns(cs, (name) => resolveTool(byName, name)?.concurrent === true),
+    });
+    const results = execOutcome.results;
+    const finished = { now: execOutcome.finished };
+    const branchState = { riskyToolFailed: execOutcome.riskyToolFailed };
+    const ratchetInterventions = execOutcome.ratchetInterventions;
+    const kernelConstraints = execOutcome.kernelConstraints;
+    if (execOutcome.mutated) changedSomething = true;
     const lone = calls.length === 1 ? calls[0] : undefined;
     const isBatchedCall = (c: (typeof calls)[number]): boolean => {
       if (typeof c.input !== 'object' || c.input === null) return false;
