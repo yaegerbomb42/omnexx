@@ -115,9 +115,9 @@ function stubOf(b: SourceBlock): string {
 
 /**
  * The packed 1-hop slice (depth 2): the definition, its signature types, callee bodies in
- * call order, then call sites with context — greedy-packed under `budget` in that order.
- * A callee body that does not fit degrades to a signature stub; anything still left out is
- * counted in one overflow line, never silently dropped.
+ * call order, call sites with context, then calls that could not be proven — greedy-packed
+ * under `budget` in that order. A callee body that does not fit degrades to a signature
+ * stub; anything still left out is counted in one overflow line, never silently dropped.
  */
 export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
   const sections: string[] = [];
@@ -130,12 +130,16 @@ export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
   // Header lengths use the widest "showing" count; the rendered header is never longer.
   const calleeHeaderMax = sectionHeader('Callees', r.calleeTotal, r.calleeBodies.length).length;
   const siteHeaderMax = sectionHeader('Call sites', r.callSiteTotal, r.callSites.length).length;
+  const unresolvedHeaderMax = r.unresolvedTotal
+    ? sectionHeader('Unresolved', r.unresolvedTotal, r.unresolved.length).length
+    : 0;
   const overflowReserve = 220;
-  const reserve = calleeHeaderMax + siteHeaderMax + overflowReserve + 3;
+  const reserve = calleeHeaderMax + siteHeaderMax + unresolvedHeaderMax + overflowReserve + 4;
   const omitted = {
     types: 0,
     bodies: Math.max(0, r.calleeTotal - r.calleeBodies.length),
     sites: Math.max(0, r.callSiteTotal - r.callSites.length),
+    unresolved: Math.max(0, r.unresolvedTotal - r.unresolved.length),
   };
 
   // 1. The definition. With a neighborhood to show it keeps at most 55% of the budget.
@@ -170,9 +174,16 @@ export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
   }
 
   // 3. Callee bodies in call order; full (line-capped), else stub, else counted.
+  // Unresolved lines are reserved in full up front: they cost one line each and stop
+  // the model guessing, so bodies and call-site context yield to them.
+  const unresolvedTexts = r.unresolved.map(
+    (u) => `  ${u.name} — ${u.reason} (${u.file}:${String(u.line)})`,
+  );
+  const unresolvedCost =
+    unresolvedHeaderMax + unresolvedTexts.reduce((n, t) => n + t.length + 1, 0);
   const bodyTexts: string[] = [];
   let bodyCost = 0;
-  const bodyLimit = budget - siteHeaderMax - overflowReserve;
+  const bodyLimit = budget - siteHeaderMax - unresolvedCost - overflowReserve;
   for (const b of r.calleeBodies) {
     const full = renderBlock(b, MAX_CALLEE_LINES);
     if (used + calleeHeaderMax + bodyCost + full.length + 1 <= bodyLimit) {
@@ -190,10 +201,24 @@ export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
   }
   add([sectionHeader('Callees', r.calleeTotal, bodyTexts.length), ...bodyTexts].join('\n'));
 
-  // 4. Call sites with context.
+  // 4. Unresolved lines (packed now, rendered after the call sites below).
+  const unresolvedShown: string[] = [];
+  if (r.unresolvedTotal) {
+    let cost = 0;
+    for (const text of unresolvedTexts) {
+      if (used + unresolvedHeaderMax + cost + text.length + 1 <= budget - overflowReserve) {
+        unresolvedShown.push(text);
+        cost += text.length + 1;
+      } else {
+        omitted.unresolved++;
+      }
+    }
+  }
+
+  // 5. Call sites with context, in whatever room remains.
   const siteTexts: string[] = [];
   let siteCost = 0;
-  const siteLimit = budget - overflowReserve;
+  const siteLimit = budget - unresolvedCost - overflowReserve;
   for (const s of r.callSites) {
     const text = renderSite(s);
     if (used + siteHeaderMax + siteCost + text.length + 1 <= siteLimit) {
@@ -205,11 +230,17 @@ export function renderSlice(r: SymbolFound, budget = MAX_CHARS): string {
   }
   add([sectionHeader('Call sites', r.callSiteTotal, siteTexts.length), ...siteTexts].join('\n'));
 
-  // 5. One overflow line counting everything left out.
+  // 6. Calls that could not be proven, with the reason.
+  if (r.unresolvedTotal) {
+    add([sectionHeader('Unresolved', r.unresolvedTotal, unresolvedShown.length), ...unresolvedShown].join('\n'));
+  }
+
+  // 7. One overflow line counting everything left out.
   const left: string[] = [];
   if (omitted.bodies) left.push(`${String(omitted.bodies)} callee bodies`);
   if (omitted.sites) left.push(`${String(omitted.sites)} call sites`);
   if (omitted.types) left.push(`${String(omitted.types)} signature types`);
+  if (omitted.unresolved) left.push(`${String(omitted.unresolved)} unresolved calls`);
   if (left.length) {
     add(
       `… omitted for budget: ${left.join(', ')} (depth 1 lists every caller/callee; read ranges for bodies)`,
@@ -322,8 +353,7 @@ export const _internal = {
 
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
-  description:
-    'Read a symbol: definition, lines, types; depth 2 adds callees.',
+  description: 'Read a symbol: definition, lines, types; depth 2 adds callees.',
   schema,
   readOnly: true,
   concurrent: true,
@@ -349,7 +379,7 @@ export const readSymbolTool: Tool<typeof schema> = {
     });
     const root = ctx.jail.resolve('.', 'read');
     const signature = await symbolTreeSignature(root);
-    const key = `${root}\0${names.join('\0')}\0${path ?? ''}\0${String(depth)}`;
+    const key = `${root}\0${(single ? [single] : names).join('\0')}\0${path ?? ''}\0${String(depth)}`;
     const hit = replay.get(key, signature);
     if (hit !== undefined) return ok(ctx.redactor.text(`${hit}\n[cached: repo unchanged]`));
     executions++;
