@@ -160,21 +160,22 @@ describe('dead-end ledger in the loop', () => {
     expect(deadEnds.entries[0]?.errorSig).toContain('x.ts');
   });
 
-  it('without a ledger dep, behavior is unchanged (repeats execute)', async () => {
+  it('without a ledger dep, non-deterministic tool repeats execute', async () => {
     let runs = 0;
-    const tool: Tool<typeof schema> = {
-      name: 'str_replace',
-      description: 'edit',
-      schema,
+    const bashSchema = z.strictObject({ command: z.string() });
+    const tool: Tool<typeof bashSchema> = {
+      name: 'bash',
+      description: 'shell',
+      schema: bashSchema,
       readOnly: false,
       async run() {
         runs += 1;
-        return fail('anchor not found');
+        return fail('temporary failure');
       },
     };
     const provider = new ScriptedProvider(({ turn }) =>
       turn < 2
-        ? { tools: [{ name: 'str_replace', input: { path: 'src/x.ts', old: 'nope' } }] }
+        ? { tools: [{ name: 'bash', input: { command: 'probe-service --status' } }] }
         : { text: 'done' },
     );
     const repo = await makeRepo();

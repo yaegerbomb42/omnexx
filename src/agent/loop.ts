@@ -1653,9 +1653,10 @@ export async function runAgentLoop(
             }
             let shortCircuit: string | undefined;
             let shortCircuitError = false;
-            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
-              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
-              : undefined;
+            const callSig =
+              !deps.deadEnds && DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
+                ? `${tool.name}::${stableJsonStringify(parsed.data)}`
+                : undefined;
             if (callSig !== undefined) {
               const priorErr = failedDeterministicCalls.get(callSig);
               if (priorErr !== undefined) {
@@ -1691,7 +1692,7 @@ export async function runAgentLoop(
                   });
                 } else if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
                   shortCircuit =
-                    '[harness:verification] this exact verification ran green on the current tree already (no changes since); proceeding without re-running.';
+                    '[harness:verification] this exact verification already ran on the current tree (no changes since); adjust or edit before re-running.';
                 }
               }
             }
@@ -1874,7 +1875,7 @@ export async function runAgentLoop(
         } else {
           deps.deadEnds.resolve(tool?.name ?? call.name, deadEnd.hash, deadEnd.target);
           if (mutationTool && !shellCmd) {
-            deps.deadEnds.clearAfterWrite(deadEnd.target);
+            deps.deadEnds.clearAfterWrite();
           }
         }
       }

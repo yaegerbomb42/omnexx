@@ -414,16 +414,14 @@ export class DoomLedger {
   }
 
   /**
-   * Clear shell verification dead-ends and entries for `targetPath` after a successful workspace write,
+   * Clear stale shell verification dead-ends after a successful workspace write,
    * since editing source files can make previously failing tests/checks pass.
    */
-  clearAfterWrite(targetPath?: string): void {
+  clearAfterWrite(): void {
     const shellTools = new Set(['bash', 'shell', 'run']);
-    const dropKey = (e: DeadEndEntry): boolean =>
-      shellTools.has(e.toolName) || (Boolean(targetPath) && e.targetPath === targetPath);
-    const dropped = this.list.filter(dropKey);
+    const dropped = this.list.filter((e) => shellTools.has(e.toolName));
     if (!dropped.length) return;
-    this.list = this.list.filter((e) => !dropKey(e));
+    this.list = this.list.filter((e) => !shellTools.has(e.toolName));
     for (const e of dropped) {
       const prefix = `${e.toolName}\u0000${e.argsHash}\u0000`;
       for (const fp of [...this.counts.keys()]) {
