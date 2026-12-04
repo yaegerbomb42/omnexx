@@ -90,7 +90,11 @@ describe('TUI slash surface', () => {
     await s.command('apps');
     await s.command('providers list');
     await s.command('skills');
-    expect(handed).toEqual([['mcp', 'gallery'], ['providers', 'list'], ['skills', 'list']]);
+    expect(handed).toEqual([
+      ['mcp', 'gallery'],
+      ['providers', 'list'],
+      ['skills', 'list'],
+    ]);
   });
 
   it('every `omnexx <command>` hint in src/cli, src/tui and src/config names a live command', async () => {

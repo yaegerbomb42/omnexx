@@ -57,7 +57,14 @@ const noneClass = (): ReplayClass => ({ ...EMPTY });
 
 /** True when the class needs no filesystem fingerprint (pwd, --version, echo, …). */
 export function isSessionOnly(cls: ReplayClass): boolean {
-  return !cls.tree && !cls.npm && cls.paths.length === 0 && !cls.gitConfig && !cls.npmConfig && !cls.installMarkers;
+  return (
+    !cls.tree &&
+    !cls.npm &&
+    cls.paths.length === 0 &&
+    !cls.gitConfig &&
+    !cls.npmConfig &&
+    !cls.installMarkers
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -280,8 +287,7 @@ function parseArgs(tokens: readonly Token[], spec: ArgSpec = {}): ArgParse | und
   return { flags, positionals };
 }
 
-const hasFlag = (p: ArgParse, ...names: string[]): boolean =>
-  names.some((n) => p.flags.has(n));
+const hasFlag = (p: ArgParse, ...names: string[]): boolean => names.some((n) => p.flags.has(n));
 
 /** Long flags that smell like writers/executors; a backstop behind per-program denylists. */
 const DANGEROUS_LONG_FLAG =
@@ -312,12 +318,61 @@ function fileArgsClass(p: ArgParse, seg: Segment): ReplayClass | undefined {
 
 /** Session-state builtins and other shapes that must never replay. */
 const SESSION_MUTATING = new Set([
-  'cd', 'pushd', 'popd', 'export', 'unset', 'source', '.', 'alias', 'unalias', 'set', 'eval',
-  'exec', 'declare', 'local', 'typeset', 'readonly', 'shift', 'trap', 'umask', 'ulimit', 'read',
-  'let', 'function', 'select', 'until', 'while', 'for', 'if', 'case', 'time', 'builtin',
-  'enable', 'hash', 'bind', 'complete', 'compgen', 'dirs', 'history', 'jobs', 'fg', 'bg',
-  'kill', 'wait', 'disown', 'suspend', 'logout', 'exit', 'return', 'break', 'continue',
-  'getopts', 'mapfile', 'readarray', 'coproc', 'command',
+  'cd',
+  'pushd',
+  'popd',
+  'export',
+  'unset',
+  'source',
+  '.',
+  'alias',
+  'unalias',
+  'set',
+  'eval',
+  'exec',
+  'declare',
+  'local',
+  'typeset',
+  'readonly',
+  'shift',
+  'trap',
+  'umask',
+  'ulimit',
+  'read',
+  'let',
+  'function',
+  'select',
+  'until',
+  'while',
+  'for',
+  'if',
+  'case',
+  'time',
+  'builtin',
+  'enable',
+  'hash',
+  'bind',
+  'complete',
+  'compgen',
+  'dirs',
+  'history',
+  'jobs',
+  'fg',
+  'bg',
+  'kill',
+  'wait',
+  'disown',
+  'suspend',
+  'logout',
+  'exit',
+  'return',
+  'break',
+  'continue',
+  'getopts',
+  'mapfile',
+  'readarray',
+  'coproc',
+  'command',
 ]);
 
 const GIT_GLOBAL_DENY = ['--output', '--ext-diff', '--textconv', '--open-files-in-pager'];
@@ -331,11 +386,7 @@ function gitFlagDenied(p: ArgParse, extra: readonly string[] = []): boolean {
 }
 
 /** Strict flag subset check for git subcommands where positionals/flags can mutate. */
-function flagSubset(
-  p: ArgParse,
-  shorts: ReadonlySet<string>,
-  longs: ReadonlySet<string>,
-): boolean {
+function flagSubset(p: ArgParse, shorts: ReadonlySet<string>, longs: ReadonlySet<string>): boolean {
   for (const name of p.flags.keys()) {
     if (name.startsWith('--')) {
       if (!longs.has(name)) return false;
@@ -381,26 +432,70 @@ function classifyGit(args: Token[]): ReplayClass | undefined {
     }
     case 'branch': {
       const p = parseArgs(rest, {
-        longValues: new Set(['--contains', '--merged', '--no-merged', '--sort', '--format', '--points-at', '--abbrev']),
+        longValues: new Set([
+          '--contains',
+          '--merged',
+          '--no-merged',
+          '--sort',
+          '--format',
+          '--points-at',
+          '--abbrev',
+        ]),
       });
       if (!p || p.positionals.length > 0) return undefined; // a positional creates a branch
       const ok = flagSubset(
         p,
         new Set(['a', 'r', 'v', 'l']),
-        new Set(['--all', '--remotes', '--verbose', '--list', '--show-current', '--contains', '--merged', '--no-merged', '--sort', '--format', '--points-at', '--abbrev', '--color', '--no-color', '--column', '--no-column']),
+        new Set([
+          '--all',
+          '--remotes',
+          '--verbose',
+          '--list',
+          '--show-current',
+          '--contains',
+          '--merged',
+          '--no-merged',
+          '--sort',
+          '--format',
+          '--points-at',
+          '--abbrev',
+          '--color',
+          '--no-color',
+          '--column',
+          '--no-column',
+        ]),
       );
       return ok ? cls : undefined;
     }
     case 'tag': {
       const p = parseArgs(rest, {
         shortValues: new Set(['n']),
-        longValues: new Set(['--contains', '--merged', '--no-merged', '--sort', '--format', '--points-at']),
+        longValues: new Set([
+          '--contains',
+          '--merged',
+          '--no-merged',
+          '--sort',
+          '--format',
+          '--points-at',
+        ]),
       });
       if (!p) return undefined;
       const ok = flagSubset(
         p,
         new Set(['l', 'n']),
-        new Set(['--list', '--contains', '--merged', '--no-merged', '--sort', '--format', '--points-at', '--color', '--no-color', '--column', '--no-column']),
+        new Set([
+          '--list',
+          '--contains',
+          '--merged',
+          '--no-merged',
+          '--sort',
+          '--format',
+          '--points-at',
+          '--color',
+          '--no-color',
+          '--column',
+          '--no-column',
+        ]),
       );
       if (!ok) return undefined;
       // A positional without -l creates a tag; with -l it is a list pattern.
@@ -412,7 +507,9 @@ function classifyGit(args: Token[]): ReplayClass | undefined {
     }
     case 'cat-file': {
       const p = parseArgs(rest);
-      return p && !gitFlagDenied(p) && !hasFlag(p, '--batch', '--batch-check', '--batch-all-objects')
+      return p &&
+        !gitFlagDenied(p) &&
+        !hasFlag(p, '--batch', '--batch-check', '--batch-all-objects')
         ? cls
         : undefined;
     }
@@ -436,9 +533,32 @@ function classifyGit(args: Token[]): ReplayClass | undefined {
     case 'config': {
       const p = parseArgs(rest, { longValues: new Set(['--type']) });
       if (!p || gitFlagDenied(p)) return undefined;
-      const getFlags = ['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l', '--get-color', '--get-colorbool'];
+      const getFlags = [
+        '--get',
+        '--get-all',
+        '--get-regexp',
+        '--get-urlmatch',
+        '--list',
+        '-l',
+        '--get-color',
+        '--get-colorbool',
+      ];
       if (!hasFlag(p, ...getFlags)) return undefined;
-      const scope = new Set([...getFlags, '--local', '--global', '--system', '--type', '--null', '-z', '--name-only', '--show-origin', '--show-scope', '--fixed-value', '--includes', '--no-includes']);
+      const scope = new Set([
+        ...getFlags,
+        '--local',
+        '--global',
+        '--system',
+        '--type',
+        '--null',
+        '-z',
+        '--name-only',
+        '--show-origin',
+        '--show-scope',
+        '--fixed-value',
+        '--includes',
+        '--no-includes',
+      ]);
       return flagSubset(p, new Set(['l', 'z']), scope) ? cls : undefined;
     }
     case 'symbolic-ref': {
@@ -507,11 +627,16 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
   // Version/help probes are read-only for any plain program name.
   const argTexts = args.map((t) => t.text);
   if (
-    (argTexts.length === 1 && ['--version', '-v', '-V', '--help', '-h'].includes(argTexts[0] ?? '')) ||
+    (argTexts.length === 1 &&
+      ['--version', '-v', '-V', '--help', '-h'].includes(argTexts[0] ?? '')) ||
     argTexts[0] === 'help'
   )
     return noneClass();
-  if (argTexts.length === 1 && argTexts[0] === 'version' && ['go', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'git'].includes(prog))
+  if (
+    argTexts.length === 1 &&
+    argTexts[0] === 'version' &&
+    ['go', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'git'].includes(prog)
+  )
     return noneClass();
 
   switch (prog) {
@@ -524,7 +649,19 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     case 'ls': {
       const p = parseArgs(args, {
         shortValues: new Set(['w', 'I']),
-        longValues: new Set(['--color', '--sort', '--time-style', '--format', '--indicator-style', '--width', '--block-size', '--quoting-style', '--hide', '--ignore', '--time']),
+        longValues: new Set([
+          '--color',
+          '--sort',
+          '--time-style',
+          '--format',
+          '--indicator-style',
+          '--width',
+          '--block-size',
+          '--quoting-style',
+          '--hide',
+          '--ignore',
+          '--time',
+        ]),
       });
       if (!p || dangerousFlag(p)) return undefined;
       if (hasFlag(p, '-R', '--recursive')) return treeClass();
@@ -548,7 +685,9 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     }
     case 'wc': {
       const p = parseArgs(args);
-      return p && !dangerousFlag(p) && !hasFlag(p, '--files0-from') ? fileArgsClass(p, seg) : undefined;
+      return p && !dangerousFlag(p) && !hasFlag(p, '--files0-from')
+        ? fileArgsClass(p, seg)
+        : undefined;
     }
     case 'grep':
     case 'egrep':
@@ -556,7 +695,21 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
       const p = parseArgs(args, {
         shortValues: new Set(['e', 'm', 'A', 'B', 'C', 'd']),
         shortPathValues: new Set(['f']),
-        longValues: new Set(['--regexp', '--max-count', '--after-context', '--before-context', '--context', '--include', '--exclude', '--exclude-dir', '--binary-files', '--color', '--devices', '--directories', '--label']),
+        longValues: new Set([
+          '--regexp',
+          '--max-count',
+          '--after-context',
+          '--before-context',
+          '--context',
+          '--include',
+          '--exclude',
+          '--exclude-dir',
+          '--binary-files',
+          '--color',
+          '--devices',
+          '--directories',
+          '--label',
+        ]),
         longPathValues: new Set(['--file']),
       });
       if (!p || dangerousFlag(p)) return undefined;
@@ -575,7 +728,14 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     case 'sort': {
       const p = parseArgs(args, {
         shortValues: new Set(['k', 't', 'S', 'T']),
-        longValues: new Set(['--key', '--field-separator', '--buffer-size', '--temporary-directory', '--parallel', '--sort']),
+        longValues: new Set([
+          '--key',
+          '--field-separator',
+          '--buffer-size',
+          '--temporary-directory',
+          '--parallel',
+          '--sort',
+        ]),
         longPathValues: new Set(['--random-source']),
       });
       if (!p || dangerousFlag(p) || hasFlag(p, '-o', '--output', '--compress-program'))
@@ -594,9 +754,17 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     case 'cut': {
       const p = parseArgs(args, {
         shortValues: new Set(['f', 'c', 'b', 'd']),
-        longValues: new Set(['--fields', '--characters', '--bytes', '--delimiter', '--output-delimiter']),
+        longValues: new Set([
+          '--fields',
+          '--characters',
+          '--bytes',
+          '--delimiter',
+          '--output-delimiter',
+        ]),
       });
-      return p && !dangerousFlag(p, new Set(['--output-delimiter'])) ? fileArgsClass(p, seg) : undefined;
+      return p && !dangerousFlag(p, new Set(['--output-delimiter']))
+        ? fileArgsClass(p, seg)
+        : undefined;
     }
     case 'tr':
       // Args are character sets; input is stdin only.
@@ -650,14 +818,30 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
       return filesClass(paths);
     }
     case 'find': {
-      const banned = ['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprintf', '-fls'];
+      const banned = [
+        '-exec',
+        '-execdir',
+        '-ok',
+        '-okdir',
+        '-delete',
+        '-fprint',
+        '-fprintf',
+        '-fls',
+      ];
       if (args.some((t) => banned.includes(t.text))) return undefined;
       return treeClass();
     }
     case 'du': {
       const p = parseArgs(args, {
         shortValues: new Set(['d']),
-        longValues: new Set(['--max-depth', '--threshold', '--block-size', '--exclude', '--time-style', '--time']),
+        longValues: new Set([
+          '--max-depth',
+          '--threshold',
+          '--block-size',
+          '--exclude',
+          '--time-style',
+          '--time',
+        ]),
       });
       if (!p || dangerousFlag(p) || hasFlag(p, '--files0-from')) return undefined;
       // Sizes inside skipped dirs are only tripwired by install markers; a direct du of one
@@ -698,7 +882,9 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     }
     case 'base64': {
       const p = parseArgs(args, { shortValues: new Set(['w']) });
-      return p && !dangerousFlag(p) && !hasFlag(p, '-o', '--output') ? fileArgsClass(p, seg) : undefined;
+      return p && !dangerousFlag(p) && !hasFlag(p, '-o', '--output')
+        ? fileArgsClass(p, seg)
+        : undefined;
     }
     case 'xxd': {
       const p = parseArgs(args, { shortValues: new Set(['c', 'g', 'l', 's', 'o', 'R']) });
@@ -708,7 +894,18 @@ function classifySegment(seg: Segment): ReplayClass | undefined {
     case 'cmp': {
       const p = parseArgs(args, {
         shortValues: new Set(['U', 'x', 'D', 'I', 'n']),
-        longValues: new Set(['--unified', '--exclude', '--ifdef', '--label', '--ignore-matching-lines', '--horizon-lines', '--width', '--tabsize', '--color', '--palette']),
+        longValues: new Set([
+          '--unified',
+          '--exclude',
+          '--ifdef',
+          '--label',
+          '--ignore-matching-lines',
+          '--horizon-lines',
+          '--width',
+          '--tabsize',
+          '--color',
+          '--palette',
+        ]),
         shortPathValues: new Set(['X']),
         longPathValues: new Set(['--from-file', '--to-file', '--exclude-from']),
       });
@@ -844,7 +1041,15 @@ async function gitStateLines(root: string): Promise<string[] | undefined> {
     lines.push('git:index=missing');
   }
   // Per-worktree state lives in gitDir; shared state (refs, config, objects metadata) in commonDir.
-  for (const f of ['HEAD', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REBASE_HEAD', 'BISECT_LOG', 'FETCH_HEAD', 'ORIG_HEAD'])
+  for (const f of [
+    'HEAD',
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REBASE_HEAD',
+    'BISECT_LOG',
+    'FETCH_HEAD',
+    'ORIG_HEAD',
+  ])
     if (!(await add(`git:${f}`, join(gitDir, f)))) return undefined;
   for (const f of ['config', 'packed-refs', 'FETCH_HEAD', 'ORIG_HEAD'])
     if (!(await add(`git-common:${f}`, join(commonDir, f)))) return undefined;
@@ -936,9 +1141,7 @@ export async function filesFingerprint(absPaths: readonly string[]): Promise<str
       }
       if (entries.length > MAX_LISTING_ENTRIES) return undefined;
       lines.push(`${abs}/=${lst.size}:${lst.mtimeNs}:${lst.ctimeNs}:${lst.ino}:${lst.mode}`);
-      const stats = await Promise.all(
-        entries.map((e) => statLine(join(abs, e.name), false)),
-      );
+      const stats = await Promise.all(entries.map((e) => statLine(join(abs, e.name), false)));
       for (let j = 0; j < entries.length; j++) {
         const line = stats[j];
         if (line === undefined) return undefined;
@@ -949,7 +1152,9 @@ export async function filesFingerprint(absPaths: readonly string[]): Promise<str
     if (!lst.isFile() && !lst.isSymbolicLink()) return undefined; // fifo/socket/device
     const followed = await statLine(abs, true);
     if (followed === undefined) return undefined;
-    lines.push(`${abs}=${lst.size}:${lst.mtimeNs}:${lst.ctimeNs}:${lst.ino}:${lst.mode}|${followed}`);
+    lines.push(
+      `${abs}=${lst.size}:${lst.mtimeNs}:${lst.ctimeNs}:${lst.ino}:${lst.mode}|${followed}`,
+    );
   }
   return hashLines(lines);
 }
@@ -1024,7 +1229,8 @@ export async function homeConfigFingerprint(
     if (env.NPM_CONFIG_USERCONFIG) files.push(env.NPM_CONFIG_USERCONFIG);
     else if (home) files.push(join(home, '.npmrc'));
   }
-  if (cls.installMarkers) files.push('node_modules/.package-lock.json', 'node_modules/.modules.yaml');
+  if (cls.installMarkers)
+    files.push('node_modules/.package-lock.json', 'node_modules/.modules.yaml');
   if (files.length === 0) return '';
   const lines: string[] = [];
   for (const f of files) {
@@ -1063,10 +1269,7 @@ export async function replayFingerprint(
     if (f === undefined) return undefined;
     parts.push(`files:${f}`);
   }
-  const home = await homeConfigFingerprint(
-    { ...cls, installMarkers: false },
-    env,
-  );
+  const home = await homeConfigFingerprint({ ...cls, installMarkers: false }, env);
   if (home === undefined) return undefined;
   if (home) parts.push(`home:${home}`);
   if (cls.installMarkers) {
@@ -1141,7 +1344,14 @@ export class BashReplayCache {
     this.#chars = 0;
   }
 
-  stats(): { hits: number; misses: number; stores: number; evictions: number; entries: number; chars: number } {
+  stats(): {
+    hits: number;
+    misses: number;
+    stores: number;
+    evictions: number;
+    entries: number;
+    chars: number;
+  } {
     return {
       hits: this.#hits,
       misses: this.#misses,
@@ -1205,7 +1415,15 @@ export function replayKey(parts: {
 }): string {
   return createHash('sha256')
     .update(
-      [parts.root, parts.session, String(parts.epoch), parts.cwd, parts.env, parts.command, parts.fingerprint].join('\0'),
+      [
+        parts.root,
+        parts.session,
+        String(parts.epoch),
+        parts.cwd,
+        parts.env,
+        parts.command,
+        parts.fingerprint,
+      ].join('\0'),
     )
     .digest('hex');
 }

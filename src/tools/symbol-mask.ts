@@ -81,7 +81,10 @@ export function maskSource(text: string, lang: MaskLang): string {
       // String text.
       if (frame.rawHashes !== undefined) {
         // Rust raw string: ends at quote + rawHashes '#'.
-        if (ch === frame.quote && text.slice(i + 1, i + 1 + frame.rawHashes) === '#'.repeat(frame.rawHashes)) {
+        if (
+          ch === frame.quote &&
+          text.slice(i + 1, i + 1 + frame.rawHashes) === '#'.repeat(frame.rawHashes)
+        ) {
           for (let k = 0; k <= frame.rawHashes; k++) blank(i + k);
           i += 1 + frame.rawHashes;
           stack.pop();
@@ -229,13 +232,31 @@ export function maskSource(text: string, lang: MaskLang): string {
 
     if (lang === 'go') {
       if (ch === '"' || ch === '`') {
-        stack.push({ kind: 'string', quote: ch, triple: false, multiline: ch === '`', raw: ch === '`', interp: false, dollar: false, braces: 0 });
+        stack.push({
+          kind: 'string',
+          quote: ch,
+          triple: false,
+          multiline: ch === '`',
+          raw: ch === '`',
+          interp: false,
+          dollar: false,
+          braces: 0,
+        });
         blank(i);
         i++;
         continue;
       }
       if (ch === "'") {
-        stack.push({ kind: 'string', quote: "'", triple: false, multiline: false, raw: false, interp: false, dollar: false, braces: 0 });
+        stack.push({
+          kind: 'string',
+          quote: "'",
+          triple: false,
+          multiline: false,
+          raw: false,
+          interp: false,
+          dollar: false,
+          braces: 0,
+        });
         blank(i);
         i++;
         continue;
@@ -248,13 +269,32 @@ export function maskSource(text: string, lang: MaskLang): string {
         const hashes = rawMatch[1]?.length ?? 0;
         for (let k = 0; k < rawMatch[0].length; k++) blank(i + k);
         i += rawMatch[0].length;
-        stack.push({ kind: 'string', quote: '"', triple: false, multiline: true, raw: true, interp: false, dollar: false, braces: 0, rawHashes: hashes });
+        stack.push({
+          kind: 'string',
+          quote: '"',
+          triple: false,
+          multiline: true,
+          raw: true,
+          interp: false,
+          dollar: false,
+          braces: 0,
+          rawHashes: hashes,
+        });
         continue;
       }
       if (ch === '"' || (ch === 'b' && text[i + 1] === '"')) {
         const at = ch === '"' ? i : i + 1;
         if (ch === 'b') blank(i);
-        stack.push({ kind: 'string', quote: '"', triple: false, multiline: false, raw: false, interp: false, dollar: false, braces: 0 });
+        stack.push({
+          kind: 'string',
+          quote: '"',
+          triple: false,
+          multiline: false,
+          raw: false,
+          interp: false,
+          dollar: false,
+          braces: 0,
+        });
         blank(at);
         i = at + 1;
         continue;
@@ -278,13 +318,31 @@ export function maskSource(text: string, lang: MaskLang): string {
 
     if (lang === 'ts') {
       if (ch === '"' || ch === "'") {
-        stack.push({ kind: 'string', quote: ch, triple: false, multiline: false, raw: false, interp: false, dollar: false, braces: 0 });
+        stack.push({
+          kind: 'string',
+          quote: ch,
+          triple: false,
+          multiline: false,
+          raw: false,
+          interp: false,
+          dollar: false,
+          braces: 0,
+        });
         blank(i);
         i++;
         continue;
       }
       if (ch === '`') {
-        stack.push({ kind: 'string', quote: '`', triple: false, multiline: true, raw: false, interp: true, dollar: true, braces: 0 });
+        stack.push({
+          kind: 'string',
+          quote: '`',
+          triple: false,
+          multiline: true,
+          raw: false,
+          interp: true,
+          dollar: true,
+          braces: 0,
+        });
         blank(i);
         i++;
         continue;
@@ -294,7 +352,20 @@ export function maskSource(text: string, lang: MaskLang): string {
         const regexPrev =
           prev === '' ||
           '(,=:[!&|?{};+-*%<>^~'.includes(prev) ||
-          ['return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'yield', 'await', 'do', 'else'].includes(prevWord);
+          [
+            'return',
+            'typeof',
+            'case',
+            'in',
+            'of',
+            'new',
+            'delete',
+            'void',
+            'yield',
+            'await',
+            'do',
+            'else',
+          ].includes(prevWord);
         if (regexPrev) {
           let inClass = false;
           blank(i);

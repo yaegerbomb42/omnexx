@@ -334,9 +334,7 @@ describe('read_symbol depth 2: Python parity', () => {
     if (r.kind !== 'found') return;
     expect(r.callees.map((c) => c.line)).toEqual([24]); // self.finish
     expect(r.callSites.map((s) => s.line)).toEqual([13, 28]); // worker.run, Sub().run
-    expect(r.unresolved).toEqual([
-      expect.objectContaining({ name: 'run', site: true, line: 32 }),
-    ]);
+    expect(r.unresolved).toEqual([expect.objectContaining({ name: 'run', site: true, line: 32 })]);
     expect(r.unresolved[0]?.reason).toMatch(/receiver type unknown/);
   });
 
@@ -414,7 +412,10 @@ describe('read_symbol depth 2: Go parity', () => {
     const r = await readSymbolHeuristic(root, { symbol: 'load', depth: 2 });
     expect(r.kind).toBe('found');
     if (r.kind !== 'found') return;
-    expect(r.types.map((t) => t.lines[0])).toEqual(['type config struct {', 'type Result struct {']);
+    expect(r.types.map((t) => t.lines[0])).toEqual([
+      'type config struct {',
+      'type Result struct {',
+    ]);
   });
 
   it('proves method sites via receiver typing and embedding; labels interface dispatch', async () => {
@@ -527,7 +528,13 @@ describe('read_symbol depth 2: packing', () => {
       })),
       callSiteTotal: 10,
       unresolved: [
-        { name: 'helper', reason: 'bound to a local; target unknown', file: 'src/big.ts', line: 9, site: false },
+        {
+          name: 'helper',
+          reason: 'bound to a local; target unknown',
+          file: 'src/big.ts',
+          line: 9,
+          site: false,
+        },
       ],
       unresolvedTotal: 1,
     });

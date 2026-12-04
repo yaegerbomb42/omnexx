@@ -171,7 +171,10 @@ describe('pruneRules', () => {
     // Signed/opaque assistant turn never has tool_use inputs mutated.
     const withOpaque = msgs.map((m, i) =>
       i === 1
-        ? { ...m, content: [{ type: 'opaque' as const, provider: 'anthropic', block: {} }, ...m.content] }
+        ? {
+            ...m,
+            content: [{ type: 'opaque' as const, provider: 'anthropic', block: {} }, ...m.content],
+          }
         : m,
     );
     const opaqueRes = pruneRules(withOpaque, 2);

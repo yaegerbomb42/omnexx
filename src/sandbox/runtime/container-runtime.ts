@@ -80,7 +80,9 @@ export class ContainerRuntime implements ISandboxRuntime {
     if (this.probeCache && now - this.probeCache.at < PROBE_TTL_MS) {
       return this.probeCache.available;
     }
-    this.probeInFlight ??= (this.options.probe ?? (() => dockerAvailable(this.options.env ?? process.env)))()
+    this.probeInFlight ??= (
+      this.options.probe ?? (() => dockerAvailable(this.options.env ?? process.env))
+    )()
       .catch(() => false)
       .then((available) => {
         this.probeCache = { at: Date.now(), available };
@@ -102,9 +104,7 @@ export class ContainerRuntime implements ISandboxRuntime {
         network: this.options.allowNetwork ? this.options.docker.network : 'none',
       };
       const spec: ConstructorParameters<typeof DockerSandbox>[0] = {
-        name:
-          this.options.name ??
-          `omnexx-daemon-${process.pid}-${++containerCounter}`,
+        name: this.options.name ?? `omnexx-daemon-${process.pid}-${++containerCounter}`,
         worktree: this.options.worktree,
         tmpDir: this.options.tmpDir,
         gitDir,

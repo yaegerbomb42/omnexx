@@ -299,8 +299,7 @@ export function ambiguousText(
   const distinguishes = (o: Occurrence, i: number, d: number, dir: -1 | 1): boolean => {
     const mine = lineAt(dir < 0 ? o.start - d : o.end + d);
     return shown.every(
-      (other, j) =>
-        j === i || lineAt(dir < 0 ? other.start - d : other.end + d) !== mine,
+      (other, j) => j === i || lineAt(dir < 0 ? other.start - d : other.end + d) !== mine,
     );
   };
   const reach = (o: Occurrence, i: number, dir: -1 | 1): number => {

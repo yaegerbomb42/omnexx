@@ -40,7 +40,10 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
-function toContents(req: CompletionRequest, extraUserTexts: readonly string[] = []): GeminiContent[] {
+function toContents(
+  req: CompletionRequest,
+  extraUserTexts: readonly string[] = [],
+): GeminiContent[] {
   const nameForId = new Map<string, string>();
   for (const m of req.messages) {
     if (m.role !== 'assistant') continue;
@@ -114,7 +117,10 @@ export class GeminiProvider implements Provider {
     for (const s of stableSystem) totalEstimated += Math.ceil(s.text.length / 4);
     for (const t of sortedTools) {
       totalEstimated += Math.ceil(
-        (t.name.length + t.description.length + JSON.stringify(sortJsonKeys(t.inputSchema)).length) / 4,
+        (t.name.length +
+          t.description.length +
+          JSON.stringify(sortJsonKeys(t.inputSchema)).length) /
+          4,
       );
     }
 

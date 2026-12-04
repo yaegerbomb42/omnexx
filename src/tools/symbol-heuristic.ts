@@ -64,10 +64,7 @@ function codeFiles(all: readonly string[]): string[] {
  */
 export async function symbolTreeSignature(root: string): Promise<string> {
   const all = await walk(root);
-  const files = [
-    ...codeFiles(all),
-    ...all.filter((f) => TSCONFIG_RE.test(f) || GO_MOD_RE.test(f)),
-  ];
+  const files = [...codeFiles(all), ...all.filter((f) => TSCONFIG_RE.test(f) || GO_MOD_RE.test(f))];
   const signature = await treeSignature(root, files);
   const ts = await statFingerprint(join(root, 'node_modules/typescript/package.json'));
   return `${signature}:${ts?.fingerprint ?? 'no-typescript'}`;
@@ -159,8 +156,7 @@ function braceEnd(lines: readonly string[], start: number): number {
 
 function blockAt(f: IndexedFile, line: number): SourceBlock {
   const start = line - 1;
-  const end =
-    f.lang === 'python' ? indentEnd(f.lines, start) : braceEnd(f.masked, start);
+  const end = f.lang === 'python' ? indentEnd(f.lines, start) : braceEnd(f.masked, start);
   return { file: f.file, start: line, end: end + 1, lines: f.lines.slice(start, end + 1) };
 }
 
@@ -223,9 +219,21 @@ function neighborhood(
         callees.push({ ref: refOf(res.f, res.s.line), block: blockAt(res.f, res.s.line) });
       }
     } else if (res.kind === 'unresolved') {
-      addUnresolved({ name: hit.name, reason: res.reason, file: target.f.file, line: hit.line, site: false });
+      addUnresolved({
+        name: hit.name,
+        reason: res.reason,
+        file: target.f.file,
+        line: hit.line,
+        site: false,
+      });
     } else if (res.kind === 'shadowed' && res.namesake) {
-      addUnresolved({ name: hit.name, reason: res.reason, file: target.f.file, line: hit.line, site: false });
+      addUnresolved({
+        name: hit.name,
+        reason: res.reason,
+        file: target.f.file,
+        line: hit.line,
+        site: false,
+      });
     }
   }
 

@@ -70,7 +70,8 @@ export function envHint(text: string): string | undefined {
 
 const DEP_FRAME = /node_modules|site-packages|node:internal|<anonymous>|\(internal\//;
 const STACK_FRAME = /^\s*(at |File "|\S+\.\w+:\d+)/;
-const FRAME_LOC = /([\w./@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|php|cs|kt|swift|c|cc|cpp|h):\d+(?::\d+)?)/;
+const FRAME_LOC =
+  /([\w./@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|php|cs|kt|swift|c|cc|cpp|h):\d+(?::\d+)?)/;
 
 const clipLine = (s: string, max: number): string =>
   s.length <= max ? s : `${s.slice(0, max - 1)}…`;
@@ -126,7 +127,12 @@ function labelled(lines: readonly string[], at: number, first: string): string {
   const kept = [first.trimEnd()];
   for (let i = at + 1; i < lines.length && kept.length < 4; i++) {
     const l = lines[i] ?? '';
-    if (!/^\s{2,}\S/.test(l) || STACK_FRAME.test(l) || EXPECTED_LINE.test(l) || RECEIVED_LINE.test(l))
+    if (
+      !/^\s{2,}\S/.test(l) ||
+      STACK_FRAME.test(l) ||
+      EXPECTED_LINE.test(l) ||
+      RECEIVED_LINE.test(l)
+    )
       break;
     kept.push(l.trim());
   }

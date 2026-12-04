@@ -19,8 +19,7 @@ type Input = z.infer<typeof inputSchema>;
 
 export const queryArtifactTool: Tool<typeof inputSchema> = {
   name: 'query_artifact',
-  description:
-    'Query logs/JSON/SQLite via in-memory SQLite.',
+  description: 'Query logs/JSON/SQLite via in-memory SQLite.',
   readOnly: true,
   schema: inputSchema,
   async run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

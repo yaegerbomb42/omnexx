@@ -213,7 +213,9 @@ function diffHunks(before: readonly string[], after: readonly string[]): EditHun
 }
 
 const clipConfirmLine = (l: string): string =>
-  l.length > MAX_CONFIRM_LINE_CHARS ? `${l.slice(0, MAX_CONFIRM_LINE_CHARS)}… [${l.length} chars]` : l;
+  l.length > MAX_CONFIRM_LINE_CHARS
+    ? `${l.slice(0, MAX_CONFIRM_LINE_CHARS)}… [${l.length} chars]`
+    : l;
 
 /**
  * What an edit actually changed on disk, minimally: per changed region its after-span, line
@@ -230,8 +232,7 @@ export function renderEditConfirmation(before: string, after: string): string {
   let chars = 0;
   for (const h of hunks.slice(0, MAX_CONFIRM_HUNKS)) {
     if (h.added.length === 0) {
-      const at =
-        h.start > afterLines.length ? 'at end of file' : `before line ${String(h.start)}`;
+      const at = h.start > afterLines.length ? 'at end of file' : `before line ${String(h.start)}`;
       const header = `deleted ${String(h.removed)} line${h.removed === 1 ? '' : 's'} ${at}`;
       out.push(header);
       chars += header.length + 1;
@@ -251,7 +252,10 @@ export function renderEditConfirmation(before: string, after: string): string {
               rendered: `  ${String(a.line).padStart(5)} | ${clipConfirmLine(a.text)}`,
               stands: 1,
             })),
-            { rendered: `  … +${String(h.added.length - 4)} more added lines`, stands: h.added.length - 4 },
+            {
+              rendered: `  … +${String(h.added.length - 4)} more added lines`,
+              stands: h.added.length - 4,
+            },
             {
               rendered: `  ${String(h.added[h.added.length - 1]?.line ?? h.end).padStart(5)} | ${clipConfirmLine(h.added[h.added.length - 1]?.text ?? '')}`,
               stands: 1,
@@ -265,8 +269,10 @@ export function renderEditConfirmation(before: string, after: string): string {
     }
   }
   const moreHunks = hunks.length - Math.min(hunks.length, MAX_CONFIRM_HUNKS);
-  if (moreHunks > 0) out.push(`… +${String(moreHunks)} more changed regions (read the file to see them)`);
-  if (omittedLines > 0) out.push(`… +${String(omittedLines)} more changed lines (read the file to see them)`);
+  if (moreHunks > 0)
+    out.push(`… +${String(moreHunks)} more changed regions (read the file to see them)`);
+  if (omittedLines > 0)
+    out.push(`… +${String(omittedLines)} more changed lines (read the file to see them)`);
   return out.join('\n');
 }
 
@@ -777,7 +783,9 @@ export function renderWriteGuardRejection(
   const rows = blocking.slice(0, WRITE_GUARD_MAX_DIAGS).map((d) => {
     const hint = WRITE_FIX_HINTS[d.code] ?? 'fix this type error';
     const row = `✗ line ${String(d.line)}: ${d.code} ${d.message} — fix: ${hint}`;
-    return row.length > WRITE_GUARD_LINE_CHARS ? `${row.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : row;
+    return row.length > WRITE_GUARD_LINE_CHARS
+      ? `${row.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…`
+      : row;
   });
   const more = n > WRITE_GUARD_MAX_DIAGS ? `\n(+${String(n - WRITE_GUARD_MAX_DIAGS)} more)` : '';
   const warnNote = warnings
@@ -789,7 +797,9 @@ export function renderWriteGuardRejection(
         message: `${first.code} ${first.message}`,
       })
         .split('\n')
-        .map((l) => (l.length > WRITE_GUARD_LINE_CHARS ? `${l.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : l))
+        .map((l) =>
+          l.length > WRITE_GUARD_LINE_CHARS ? `${l.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : l,
+        )
         .join('\n')}`
     : '';
   const text =

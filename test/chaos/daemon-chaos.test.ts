@@ -134,7 +134,9 @@ interface Rig {
   worktrees: WorktreeManager;
   ghCalls: string[][];
   transitions: string[];
-  makeDaemon: (extra?: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]>) => AutonomousDaemon;
+  makeDaemon: (
+    extra?: Partial<ConstructorParameters<typeof AutonomousDaemon>[0]>,
+  ) => AutonomousDaemon;
   enqueue: (fingerprint: string, targetFiles?: string[]) => string;
   targetTip: () => Promise<string>;
   targetFile: (path: string) => Promise<string>;
@@ -326,7 +328,12 @@ describe('chaos: hung turns', { timeout: 240_000 }, () => {
           `import { expect, it } from 'vitest';\nimport { a } from '../src/a.js';\n\nit('has the bumped value', () => {\n  expect(a).toBe(2);\n  expect(a).toBeGreaterThan(0);\n});\n`,
           'utf8',
         );
-        return { done: true, isReadOnly: false, mutatedFiles: ['src/a.ts', 'test/a.test.ts'], toolCalls: [] };
+        return {
+          done: true,
+          isReadOnly: false,
+          mutatedFiles: ['src/a.ts', 'test/a.test.ts'],
+          toolCalls: [],
+        };
       },
     };
     const rig = await makeRig({ executor: hangingExecutor });
@@ -651,7 +658,12 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
     await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
     const shippedSha = await rig.worktrees.commit(taskId, 'fix a');
     // The push landed; the daemon died before recording the outcome.
-    await git(info.path, ['push', '-q', 'origin', `${shippedSha}:refs/heads/omnexx/auto/${taskId}`]);
+    await git(info.path, [
+      'push',
+      '-q',
+      'origin',
+      `${shippedSha}:refs/heads/omnexx/auto/${taskId}`,
+    ]);
     rig.store.updateTaskStatus(taskId, 'VERIFYING', {
       worktreePath: info.path,
       baseCommitSha: baseSha,
@@ -680,7 +692,11 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
     rig.store.popNextTask();
     const baseSha = await rig.targetTip();
     const info = await rig.worktrees.create(taskId, baseSha);
-    await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 999; // half-written\n', 'utf8');
+    await writeFile(
+      join(info.path, 'src', 'a.ts'),
+      'export const a = 999; // half-written\n',
+      'utf8',
+    );
     rig.store.updateTaskStatus(taskId, 'IMPLEMENTING', {
       worktreePath: info.path,
       baseCommitSha: baseSha,
@@ -714,7 +730,11 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
       worktreePath: info.path,
       baseCommitSha: baseSha,
     });
-    await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 999; // half-written\n', 'utf8');
+    await writeFile(
+      join(info.path, 'src', 'a.ts'),
+      'export const a = 999; // half-written\n',
+      'utf8',
+    );
     await git(info.path, ['add', '-A']);
 
     // Fresh lease: boot's tree-hash reconciliation (not lease reclaim)
@@ -741,7 +761,11 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
       worktreePath: info.path,
       baseCommitSha: baseSha,
     });
-    await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 999; // half-written\n', 'utf8');
+    await writeFile(
+      join(info.path, 'src', 'a.ts'),
+      'export const a = 999; // half-written\n',
+      'utf8',
+    );
     await git(info.path, ['add', '-A']);
 
     const daemon = rig.makeDaemon();
@@ -771,7 +795,11 @@ describe('chaos: crash recovery', { timeout: 240_000 }, () => {
       baseCommitSha: baseSha,
     });
     // The realistic crash: the executor wrote files but never staged them.
-    await writeFile(join(info.path, 'src', 'a.ts'), 'export const a = 999; // half-written\n', 'utf8');
+    await writeFile(
+      join(info.path, 'src', 'a.ts'),
+      'export const a = 999; // half-written\n',
+      'utf8',
+    );
 
     const daemon = rig.makeDaemon();
     await expect(daemon.boot()).resolves.toBeUndefined();

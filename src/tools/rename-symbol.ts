@@ -338,8 +338,7 @@ function renderRefusal(outcome: Exclude<RenameOutcome, RenamePlan>, symbol: stri
 
 export const renameSymbolTool: Tool<typeof schema> = {
   name: 'rename_symbol',
-  description:
-    'Rename a symbol everywhere (definition + verified references), atomically.',
+  description: 'Rename a symbol everywhere (definition + verified references), atomically.',
   schema,
   readOnly: false,
   async run(input, ctx) {

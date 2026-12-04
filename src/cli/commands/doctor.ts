@@ -221,10 +221,7 @@ export async function loadRunEvents(spec: string, paths: OmnexxPaths) {
   }
   const file = await existingEventsFile(join(runDir(paths, trimmed), 'events.jsonl'));
   if (!file)
-    throw new UsageError(
-      `no events for run ${trimmed}`,
-      knownRunsHint(await listRunIds(paths)),
-    );
+    throw new UsageError(`no events for run ${trimmed}`, knownRunsHint(await listRunIds(paths)));
   return readEvents(file);
 }
 

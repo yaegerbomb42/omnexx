@@ -85,7 +85,8 @@ const CONFIG_FILE =
 const SETUP_FILE =
   /(?:^|\/)(?:global-setup|test-setup|setup-tests?)\.[cm]?[jt]sx?$|(?:^|\/)(?:tests?|__tests__)\/[^/]*setup[^/]*\.[cm]?[jt]sx?$/;
 /** Data files tests may read from disk (not import): a related graph can't see their readers. */
-const FIXTURE_FILE = /\.(?:snap|txt|sql|ya?ml|csv|toml)$|(?:^|\/)(?:__fixtures__|fixtures|testdata)\//;
+const FIXTURE_FILE =
+  /\.(?:snap|txt|sql|ya?ml|csv|toml)$|(?:^|\/)(?:__fixtures__|fixtures|testdata)\//;
 /** Non-spec files inside test trees are shared infrastructure (helpers, fixtures, setup). */
 const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|spec)\//;
 
@@ -114,7 +115,8 @@ export function narrowingBlocker(
     if (TEST_DIR.test(f) && !isTestFile(f) && !isGoTest(f)) {
       return `changed test infrastructure ${f}`;
     }
-    if (FIXTURE_FILE.test(f)) return `changed fixture/data file ${f} (readers are not in the import graph)`;
+    if (FIXTURE_FILE.test(f))
+      return `changed fixture/data file ${f} (readers are not in the import graph)`;
     // Python reads JSON from disk; JS imports it, so the graph prices JS JSON changes.
     if (opts.pyActive && f.endsWith('.json')) {
       return `changed data file ${f} (readers are not in the import graph)`;
@@ -209,7 +211,13 @@ function pyCandidates(roots: readonly string[], dotted: string): string[] {
   return out;
 }
 
-function resolvePy(fromDir: string, cwd: string, dots: string, mod: string, names: string): string[] {
+function resolvePy(
+  fromDir: string,
+  cwd: string,
+  dots: string,
+  mod: string,
+  names: string,
+): string[] {
   const roots: string[] = [];
   if (dots) {
     let dir = fromDir;
@@ -348,9 +356,7 @@ function selectGoPackages(
   maxDepth: number,
 ): GoOutcome {
   const changedGo = changed.filter((f) => f.endsWith('.go'));
-  const testPkgs = new Set(
-    goFiles.filter(isGoTest).map((f) => dirname(f)),
-  );
+  const testPkgs = new Set(goFiles.filter(isGoTest).map((f) => dirname(f)));
   const total = testPkgs.size;
   let modText: string;
   try {
@@ -372,12 +378,16 @@ function selectGoPackages(
   for (const f of goFiles) {
     let text = '';
     try {
-      if (statSync(toAbs(cwd, f)).size <= MAX_FILE_BYTES) text = readFileSync(toAbs(cwd, f), 'utf8');
+      if (statSync(toAbs(cwd, f)).size <= MAX_FILE_BYTES)
+        text = readFileSync(toAbs(cwd, f), 'utf8');
     } catch {
       text = '';
     }
     if (changedGo.includes(f) && GO_BUILD_TAG.test(text)) {
-      return { fallbackReason: `changed Go file ${f} is build-tagged (tag sets change the graph)`, total };
+      return {
+        fallbackReason: `changed Go file ${f} is build-tagged (tag sets change the graph)`,
+        total,
+      };
     }
     const from = pkgOf(f);
     for (const imp of goImports(text)) {
@@ -425,11 +435,7 @@ function selectGoPackages(
   return { packages, total, tainted };
 }
 
-const fallback = (
-  total: number,
-  reason: string,
-  unavailable = false,
-): AffectedSelection => ({
+const fallback = (total: number, reason: string, unavailable = false): AffectedSelection => ({
   tests: [],
   total,
   reason,
@@ -594,13 +600,21 @@ export function selectAffectedTests(
   }
   const notes = [
     ...(mirrors ? [`${mirrors} mirror match${mirrors === 1 ? '' : 'es'}`] : []),
-    ...(taintedSpecs ? [`${taintedSpecs} dynamic-import spec${taintedSpecs === 1 ? '' : 's'}`] : []),
-    ...(conftestSpecs ? [`${conftestSpecs} conftest-subtree spec${conftestSpecs === 1 ? '' : 's'}`] : []),
-    ...(go && 'tainted' in go && go.tainted ? [`${go.tainted} plugin-loading package${go.tainted === 1 ? '' : 's'}`] : []),
+    ...(taintedSpecs
+      ? [`${taintedSpecs} dynamic-import spec${taintedSpecs === 1 ? '' : 's'}`]
+      : []),
+    ...(conftestSpecs
+      ? [`${conftestSpecs} conftest-subtree spec${conftestSpecs === 1 ? '' : 's'}`]
+      : []),
+    ...(go && 'tainted' in go && go.tainted
+      ? [`${go.tainted} plugin-loading package${go.tainted === 1 ? '' : 's'}`]
+      : []),
   ];
   const parts: string[] = [];
   if (discovered.length) {
-    parts.push(`${tests.length} of ${discovered.length} specs reach the change (import graph ≤${maxDepth} hops)`);
+    parts.push(
+      `${tests.length} of ${discovered.length} specs reach the change (import graph ≤${maxDepth} hops)`,
+    );
   }
   if (goActive) parts.push(`${goPackages.length} of ${goTotal} Go packages reach the change`);
   return {
@@ -677,10 +691,7 @@ function cleanOpts(tail: string): string[] {
  * (`vitest related …`, `jest --findRelatedTests …`) are de-narrowed first, so the
  * explicit list replaces the runner's own graph walk.
  */
-export function affectedCommand(
-  command: string,
-  selection: AffectedSelection,
-): string | undefined {
+export function affectedCommand(command: string, selection: AffectedSelection): string | undefined {
   if (selection.fallback || (!selection.tests.length && !selection.goPackages?.length)) {
     return undefined;
   }
@@ -726,7 +737,5 @@ export function affectedCommand(
  */
 export function cwdRootsChanges(cwd: string, files: readonly string[]): boolean {
   const root = resolve(cwd);
-  return files.some(
-    (f) => (JS_EXT.test(f) || f.endsWith('.py')) && existsSync(toAbs(root, f)),
-  );
+  return files.some((f) => (JS_EXT.test(f) || f.endsWith('.py')) && existsSync(toAbs(root, f)));
 }

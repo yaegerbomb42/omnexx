@@ -413,13 +413,18 @@ describe('Round 1 Loop Optimizations: Window Clamping, Overflow-400 Recovery, Ne
     let bashRuns = 0;
     const provider = new ScriptedProvider(() => {
       const s = step++;
-      if (s === 0) return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
+      if (s === 0)
+        return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
       if (s === 1) return { tools: [{ name: 'read', input: { id: 'a' } }] };
-      if (s === 2) return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
+      if (s === 2)
+        return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
       if (s === 3) return { tools: [{ name: 'edit', input: { path: 'a.ts' } }] };
-      if (s === 4) return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
-      if (s === 5) return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
-      if (s === 6) return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
+      if (s === 4)
+        return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
+      if (s === 5)
+        return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
+      if (s === 6)
+        return { tools: [{ name: 'bash', input: { command: 'node test/paginate.test.mjs' } }] };
       return { text: 'concluded' };
     });
     const bashTool: Tool = {
@@ -482,7 +487,8 @@ describe('Round 1 Loop Optimizations: Window Clamping, Overflow-400 Recovery, Ne
     const provider = new ScriptedProvider(() => {
       const s = step++;
       if (s === 0) return { tools: [{ name: 'read', input: { id: 'a' } }] };
-      if (s === 1) return { tools: [{ name: 'todo', input: { items: [{ text: 'x', status: 'done' }] } }] };
+      if (s === 1)
+        return { tools: [{ name: 'todo', input: { items: [{ text: 'x', status: 'done' }] } }] };
       return { text: 'all set' };
     });
     const readTool: Tool = {
@@ -496,7 +502,9 @@ describe('Round 1 Loop Optimizations: Window Clamping, Overflow-400 Recovery, Ne
     const todoTool: Tool = {
       name: 'todo',
       description: 'todo stub',
-      schema: z.strictObject({ items: z.array(z.strictObject({ text: z.string(), status: z.string() })) }),
+      schema: z.strictObject({
+        items: z.array(z.strictObject({ text: z.string(), status: z.string() })),
+      }),
       readOnly: true,
       concurrent: false,
       run: async () => ({ content: 'updated' }),

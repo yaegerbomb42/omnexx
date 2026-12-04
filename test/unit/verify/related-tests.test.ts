@@ -63,7 +63,9 @@ describe('narrowCommand', () => {
     // runner-native path is what would narrow — the guards must stop it.
     expect(narrowCommand('npx vitest run', ['src/a.ts', 'vitest.config.ts'])).toBeUndefined();
     expect(narrowCommand('npx vitest run', ['src/a.ts', 'test/setup.ts'])).toBeUndefined();
-    expect(narrowCommand('npx vitest run', ['src/a.ts', 'src/__snapshots__/a.snap'])).toBeUndefined();
+    expect(
+      narrowCommand('npx vitest run', ['src/a.ts', 'src/__snapshots__/a.snap']),
+    ).toBeUndefined();
     expect(
       narrowCommand('npx vitest run', ['src/a.ts', 'src/gone.ts'], new Map(), {
         deleted: ['src/gone.ts'],
@@ -143,10 +145,7 @@ describe('settleAffected', () => {
   const ran = { total: 3, passed: 3, failed: 0, skipped: 0 };
 
   it('settles green in affected mode when narrowed gates ran real tests and passed', () => {
-    const results = [
-      result({ tests: ran }),
-      result({ name: 'types', exitCode: 0 }),
-    ];
+    const results = [result({ tests: ran }), result({ name: 'types', exitCode: 0 })];
     expect(settleAffected(results, related, undefined, 'affected')).toBe('green');
     expect(settleAffected(results, related, undefined, 'strict')).toBe('run-full');
   });
@@ -169,8 +168,8 @@ describe('settleAffected', () => {
     });
     expect(settleAffected([red], related, undefined, 'affected')).toBe('red');
     const fullRed = result({ name: 'types', exitCode: 1 });
-    expect(
-      settleAffected([result({ tests: ran }), fullRed], related, undefined, 'affected'),
-    ).toBe('red');
+    expect(settleAffected([result({ tests: ran }), fullRed], related, undefined, 'affected')).toBe(
+      'red',
+    );
   });
 });

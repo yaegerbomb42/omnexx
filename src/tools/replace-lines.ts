@@ -4,7 +4,11 @@ import { locateRange } from './anchors.js';
 import { openError } from './did-you-mean.js';
 import { recordEdit } from './edit.js';
 import { runPreflight } from '../verify/preflight.js';
-import { guardPreWriteDiagnostics, preWriteSyntaxCheck, renderGuardRejection } from './post-edit.js';
+import {
+  guardPreWriteDiagnostics,
+  preWriteSyntaxCheck,
+  renderGuardRejection,
+} from './post-edit.js';
 import { outlineDelta } from './outline.js';
 import {
   argsHash,
@@ -26,17 +30,14 @@ const schema = z.strictObject({
       'use the 2-character tags read shows with anchors: true, start tag then end tag (e.g. "k3pq"), or leave expected_hash out',
     )
     .optional()
-    .describe(
-      'Anchor tags from read',
-    ),
+    .describe('Anchor tags from read'),
   new_text: z.string().describe('Replacement; empty deletes'),
 });
 
 /** Replace lines start..end with new_text, checked against the anchors the model read. */
 export const replaceLinesTool: Tool<typeof schema> = {
   name: 'replace_lines',
-  description:
-    'Replace a line range by hash anchors (read with anchors: true).',
+  description: 'Replace a line range by hash anchors (read with anchors: true).',
   schema,
   readOnly: false,
   normalize: (input) => {

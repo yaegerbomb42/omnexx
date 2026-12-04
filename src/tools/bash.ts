@@ -98,14 +98,8 @@ const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 const schema = z.strictObject({
   command: z.string().min(1).describe('Shell command'),
   timeout: z.string().optional().describe('Timeout (2m/10m)'),
-  session: z
-    .enum(SESSION_NAMES)
-    .optional()
-    .describe('Session'),
-  reset_session: z
-    .boolean()
-    .optional()
-    .describe('Reset session first'),
+  session: z.enum(SESSION_NAMES).optional().describe('Session'),
+  reset_session: z.boolean().optional().describe('Reset session first'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;
@@ -228,8 +222,7 @@ function commandStatus(
 
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
-  description:
-    'Shell command in a persistent session; cwd/env persist. Dev servers stop at 20s.',
+  description: 'Shell command in a persistent session; cwd/env persist. Dev servers stop at 20s.',
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -296,7 +289,10 @@ export const bashTool: Tool<typeof schema> = {
         : undefined;
     if (rerunTree) {
       const hit = sharedTestRerunCache.lookup(ctx.jail.root, sessionName, command, rerunTree);
-      if (hit) return hit.failed ? fail(`${RERUN_MARKER}\n${hit.text}`) : ok(`${RERUN_MARKER}\n${hit.text}`);
+      if (hit)
+        return hit.failed
+          ? fail(`${RERUN_MARKER}\n${hit.text}`)
+          : ok(`${RERUN_MARKER}\n${hit.text}`);
     }
     // Dev servers bind high by default (vite/next read PORT): pick a free high port and hand
     // it over. The reservation is released at once — it cannot stay listening while the
@@ -473,13 +469,7 @@ const readLogSchema = z.strictObject({
   start: z.number().int().positive().optional(),
   end: z.number().int().positive().optional(),
   match: z.string().min(1).optional().describe('Regex filter'),
-  context: z
-    .number()
-    .int()
-    .min(0)
-    .max(10)
-    .optional()
-    .describe('Context lines (2)'),
+  context: z.number().int().min(0).max(10).optional().describe('Context lines (2)'),
 });
 
 /** Matches one read_log call shows; the rest are counted, recoverable by narrowing. */
@@ -554,8 +544,7 @@ function renderLogMatches(
 
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
-  description:
-    'Page a command/gate log (400 lines); match filters.',
+  description: 'Page a command/gate log (400 lines); match filters.',
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,

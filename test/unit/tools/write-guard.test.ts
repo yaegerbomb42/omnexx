@@ -51,7 +51,12 @@ describe('write guard classification', () => {
 describe('write_file pre-write diagnostic guard', () => {
   it('rejects a type-error overwrite pre-disk; recovery lands in 2 calls', async () => {
     const filler = Array.from({ length: 58 }, (_, i) => `export const v${i} = ${i};`);
-    const clean = [...filler.slice(0, 29), 'export const n: number = 1;', ...filler.slice(29), ''].join('\n');
+    const clean = [
+      ...filler.slice(0, 29),
+      'export const n: number = 1;',
+      ...filler.slice(29),
+      '',
+    ].join('\n');
     const broken = clean.replace('export const n: number = 1;', "export const n: number = 'x';");
     const { root, ctx } = await tsRepo({ 'src/a.ts': clean });
 
@@ -59,7 +64,9 @@ describe('write_file pre-write diagnostic guard', () => {
     expect(rejected.isError).toBe(true);
     expect(rejected.content).toMatch(/write rejected: .* introduces 1 type error /);
     expect(rejected.content).toContain('Nothing was written');
-    expect(rejected.content).toMatch(/✗ line 30: TS2322 Type 'string' is not assignable to type 'number'/);
+    expect(rejected.content).toMatch(
+      /✗ line 30: TS2322 Type 'string' is not assignable to type 'number'/,
+    );
     expect(rejected.content).toContain('fix: make the value match the declared type');
     // Quantitative: the rejection is cheaper than re-reading the file it refused.
     expect(rejected.content.length).toBeLessThanOrEqual(MAX_GUARD_CHARS);
@@ -71,7 +78,10 @@ describe('write_file pre-write diagnostic guard', () => {
     // The corrected retry — derived from the rejection alone — succeeds: 2 calls total,
     // vs write + verify-gate + fix (≥3) unguarded.
     const fixed = await writeFileTool.run(
-      { path: 'src/a.ts', content: clean.replace('export const n: number = 1;', 'export const n: number = 2;') },
+      {
+        path: 'src/a.ts',
+        content: clean.replace('export const n: number = 1;', 'export const n: number = 2;'),
+      },
       ctx,
     );
     expect(fixed.isError).toBeUndefined();
@@ -83,7 +93,10 @@ describe('write_file pre-write diagnostic guard', () => {
     const broken = "export const n: number = 'x';\nexport const m = 1;\n";
     const { root, ctx } = await tsRepo({ 'src/a.ts': broken });
     // Same TS2322 stays; only m changes. Net-new errors: none.
-    const r = await writeFileTool.run({ path: 'src/a.ts', content: broken.replace('m = 1', 'm = 2') }, ctx);
+    const r = await writeFileTool.run(
+      { path: 'src/a.ts', content: broken.replace('m = 1', 'm = 2') },
+      ctx,
+    );
     expect(r.isError).toBeUndefined();
     expect(await readFile(join(root, 'src/a.ts'), 'utf8')).toContain('export const m = 2;');
   }, 90_000);
@@ -114,7 +127,10 @@ describe('write_file pre-write diagnostic guard', () => {
       'src/b.ts': "import { n } from './a';\nexport const m: number = n;\n",
     });
     // a.ts stays type-clean; b.ts breaks. Warning class: the write lands.
-    const r = await writeFileTool.run({ path: 'src/a.ts', content: "export const n: string = 'x';\n" }, ctx);
+    const r = await writeFileTool.run(
+      { path: 'src/a.ts', content: "export const n: string = 'x';\n" },
+      ctx,
+    );
     expect(r.isError).toBeUndefined();
     expect(await readFile(join(root, 'src/a.ts'), 'utf8')).toBe("export const n: string = 'x';\n");
   }, 90_000);

@@ -173,8 +173,7 @@ async function load(url: URL, ctx: ToolContext): Promise<string | ToolOutput> {
 
 export const webFetchTool: Tool<typeof schema> = {
   name: 'web_fetch',
-  description:
-    'GET a web page as clean markdown (main content only). Long pages: pass page: N.',
+  description: 'GET a web page as clean markdown (main content only). Long pages: pass page: N.',
   schema,
   readOnly: true,
   async run(input, ctx: ToolContext): Promise<ToolOutput> {

@@ -5,9 +5,7 @@ import { fail, ok, type Tool } from './types.js';
 const schema = z.strictObject({
   kind: z
     .enum(CONTEXT_KINDS)
-    .describe(
-      'solution: what worked · dead_end: skip · progress/checkpoint/summary: status',
-    ),
+    .describe('solution: what worked · dead_end: skip · progress/checkpoint/summary: status'),
   text: z.string().min(3).max(2_000),
 });
 
@@ -17,8 +15,7 @@ const schema = z.strictObject({
  */
 export const runningContextTool: Tool<typeof schema> = {
   name: 'running_context',
-  description:
-    "Add a short entry to this task's running context, reshown every cycle.",
+  description: "Add a short entry to this task's running context, reshown every cycle.",
   schema,
   readOnly: true,
   async run(input, ctx) {

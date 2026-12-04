@@ -30,7 +30,11 @@ describe('edit confirmation (result diet)', () => {
     const lines = bigFile();
     const { ctx } = await repo(lines.join('\n'));
     const r = await strReplaceTool.run(
-      { path: 'src/big.ts', old_str: 'computeResult(input150, options)', new_str: 'computeResultV2(input150, options)' },
+      {
+        path: 'src/big.ts',
+        old_str: 'computeResult(input150, options)',
+        new_str: 'computeResultV2(input150, options)',
+      },
       ctx,
     );
     expect(r.isError).toBeFalsy();
@@ -109,7 +113,9 @@ describe('edit confirmation (result diet)', () => {
 
   it('many regions: capped at 8 with the rest counted, budget held', () => {
     const before = bigFile(400);
-    const after = before.map((l, i) => (i % 20 === 0 ? l.replace('computeResult', 'computeResultV2') : l));
+    const after = before.map((l, i) =>
+      i % 20 === 0 ? l.replace('computeResult', 'computeResultV2') : l,
+    );
     const out = renderEditConfirmation(before.join('\n'), after.join('\n'));
     expect(out).toContain('… +12 more changed regions (read the file to see them)');
     expect(out.length).toBeLessThanOrEqual(MAX_CONFIRM_CHARS + 120);

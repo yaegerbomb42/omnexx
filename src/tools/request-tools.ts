@@ -161,20 +161,13 @@ export async function buildFullToolList(
  */
 export function createRequestToolsTool(state: LoadedToolsState): Tool {
   const schema = z.strictObject({
-    groups: z
-      .array(z.string())
-      .optional()
-      .describe('Tool groups to load'),
-    tools: z
-      .array(z.string())
-      .optional()
-      .describe('Tool names to load'),
+    groups: z.array(z.string()).optional().describe('Tool groups to load'),
+    tools: z.array(z.string()).optional().describe('Tool names to load'),
   });
 
   return {
     name: 'request_tools',
-    description:
-      'Load full definitions for tool groups or specific tools.',
+    description: 'Load full definitions for tool groups or specific tools.',
     schema,
     readOnly: true,
     run(input) {

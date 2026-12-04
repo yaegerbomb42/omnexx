@@ -65,12 +65,9 @@ describe('one-result recovery (no search/read turn)', () => {
     const miss = await strReplaceTool.run(
       {
         path: 'src/f.txt',
-        old_str: [
-          'function beta() {',
-          '  const total = price + tax;',
-          '  return total;',
-          '}',
-        ].join('\n'),
+        old_str: ['function beta() {', '  const total = price + tax;', '  return total;', '}'].join(
+          '\n',
+        ),
         new_str: 'nope',
       },
       ctx,

@@ -141,7 +141,13 @@ describe('daemon budget gate', () => {
         windowUsage: () => ({ hourTokens: 0, hourUsd: 0, dayTokens: 0, dayUsd: 0 }),
         unproductiveSpend: () => 2.5,
       },
-      { hourTokens: 1_000_000, hourUsd: 3, dayTokens: 10_000_000, dayUsd: 25, unproductiveUsd: 2.5 },
+      {
+        hourTokens: 1_000_000,
+        hourUsd: 3,
+        dayTokens: 10_000_000,
+        dayUsd: 25,
+        unproductiveUsd: 2.5,
+      },
     );
     const result = await gate.check(Date.now());
     expect(result.ok).toBe(false);
