@@ -79,9 +79,7 @@ describe('extractTargetPath', () => {
     expect(extractTargetPath('bash', { command: 'node test/x.test.mjs --watch' })).toBe(
       'test/x.test.mjs',
     );
-    expect(
-      extractTargetPath('bash', { command: 'cat /repo/src/x.ts' }, '/repo'),
-    ).toBe('src/x.ts');
+    expect(extractTargetPath('bash', { command: 'cat /repo/src/x.ts' }, '/repo')).toBe('src/x.ts');
     expect(extractTargetPath('bash', { command: 'cat /elsewhere/x.ts' }, '/repo')).toBe('');
     expect(extractTargetPath('bash', { command: 'FOO=1 npm test' })).toBe('');
   });
@@ -122,7 +120,14 @@ describe('DoomLedger dead-end entries', () => {
     fail(ledger, 'bash', '', 'command timed out after 30000ms', hash, 1);
     expect(ledger.entries).toHaveLength(1);
     expect(ledger.check('bash', hash, '')).toBeUndefined();
-    fail(ledger, 'bash', '', 'ECONNRESET while fetching', deadEndArgsHash({ command: 'curl x' }), 2);
+    fail(
+      ledger,
+      'bash',
+      '',
+      'ECONNRESET while fetching',
+      deadEndArgsHash({ command: 'curl x' }),
+      2,
+    );
     expect(ledger.check('bash', deadEndArgsHash({ command: 'curl x' }), '')).toBeUndefined();
   });
 

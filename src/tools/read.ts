@@ -2,11 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
 import { z } from 'zod';
-import {
-  createSymbolLease,
-  packSymbolContext,
-  packerHostForRoot,
-} from '../agent/ast-context.js';
+import { createSymbolLease, packSymbolContext, packerHostForRoot } from '../agent/ast-context.js';
 import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
@@ -46,11 +42,7 @@ const schema = z.strictObject({
   anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
   note: z.string().max(280).optional().describe('What you learned; unchanged re-reads return this'),
   refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
-  symbol: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('One symbol: definition + 1-hop signatures'),
+  symbol: z.string().min(1).optional().describe('One symbol: definition + 1-hop signatures'),
   full: z.boolean().optional().describe('With symbol: ignore it'),
 });
 
@@ -186,7 +178,8 @@ async function readSymbolSlice(
 }
 
 /** Header of one file's section in a multi-file read. */
-function heading(t: ReadTarget): string {  const range =
+function heading(t: ReadTarget): string {
+  const range =
     t.start !== undefined || t.end !== undefined
       ? ` (lines ${String(t.start ?? 1)}-${t.end === undefined ? 'end' : String(t.end)})`
       : '';
@@ -250,8 +243,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )

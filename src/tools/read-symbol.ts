@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import {
-  createSymbolLease,
-  packSymbolContext,
-  packerHostForRoot,
-} from '../agent/ast-context.js';
+import { createSymbolLease, packSymbolContext, packerHostForRoot } from '../agent/ast-context.js';
 import { CHARS_PER_TOKEN } from '../core/tokens.js';
 import { OmnexxError } from '../errors.js';
 import { onHost } from './post-edit.js';
@@ -145,8 +141,7 @@ async function renderPacked(
 
 export const readSymbolTool: Tool<typeof schema> = {
   name: 'read_symbol',
-  description:
-    'Read a symbol: definition + 1-hop signatures (full: type bodies).',
+  description: 'Read a symbol: definition + 1-hop signatures (full: type bodies).',
   schema,
   readOnly: true,
   concurrent: true,

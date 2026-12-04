@@ -998,10 +998,7 @@ export async function runAgentLoop(
               potential: Number(choice.currentPotential.toFixed(3)),
               stalls: consecutiveStalls,
             });
-            if (
-              choice.best.id === 'micro_patch' &&
-              deps.hamiltonian.microModels?.length
-            ) {
+            if (choice.best.id === 'micro_patch' && deps.hamiltonian.microModels?.length) {
               turnModels = deps.hamiltonian.microModels;
             } else if (
               choice.best.id === 'planner_step' &&
@@ -1039,13 +1036,12 @@ export async function runAgentLoop(
             : rawOrder;
           const warmPrimary = Boolean(
             lastWarmRef &&
-              order[0] &&
-              `${order[0].provider}:${order[0].id}` === lastWarmRef &&
-              lastPreviousPrompt >= 3_000,
+            order[0] &&
+            `${order[0].provider}:${order[0].id}` === lastWarmRef &&
+            lastPreviousPrompt >= 3_000,
           );
           const baseHedgeMs =
-            deps.hedgeDelayMs ??
-            (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
           const hedgeMs = warmPrimary
             ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
             : baseHedgeMs;
@@ -1070,7 +1066,8 @@ export async function runAgentLoop(
               continue;
             }
             // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth
-            const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
+            const isTerminalTurn =
+              turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
             const buildReq = (cand: (typeof order)[number]) =>
               turnRequest(
                 liveCtx,
@@ -1578,7 +1575,11 @@ export async function runAgentLoop(
             : undefined;
         if (block) {
           deadEndBlocked = true;
-          deps.events.emit('tool.dead_end', { tool: call.name, path: deadEnd?.target, turn: turns });
+          deps.events.emit('tool.dead_end', {
+            tool: call.name,
+            path: deadEnd?.target,
+            turn: turns,
+          });
           content = block;
         } else {
           content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
@@ -1949,7 +1950,13 @@ export async function runAgentLoop(
         return true;
       return false;
     };
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
+    if (
+      !batchHinted &&
+      !changedSomething &&
+      lone &&
+      EXPLORE_TOOLS.has(lone.name) &&
+      !isBatchedCall(lone)
+    ) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });

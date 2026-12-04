@@ -540,8 +540,7 @@ export async function packSymbolContext(input: PackSymbolInput): Promise<PackSym
         leaseHits += 1;
         savedTokens += Math.max(
           0,
-          estimateTokens(signature) -
-            estimateTokens(pointerLine(n.tag.name, n.tag.path, nStart)),
+          estimateTokens(signature) - estimateTokens(pointerLine(n.tag.name, n.tag.path, nStart)),
         );
       } else {
         neighborLines.push(`  ${n.tag.path}:${String(nStart)}  ${signature}`);

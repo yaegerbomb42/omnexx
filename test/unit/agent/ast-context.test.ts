@@ -78,7 +78,11 @@ describe('packSymbolContext', () => {
     expect(pack.text).not.toContain('NEIGHBOR_BODY_MARKER');
     expect(pack.text).not.toContain('UNRELATED_BODY');
     expect(pack.text).not.toContain('unrelatedHelper');
-    expect(pack.spans[0]).toMatchObject({ path: 'src/price.ts', symbol: 'orderTotal', role: 'seed' });
+    expect(pack.spans[0]).toMatchObject({
+      path: 'src/price.ts',
+      symbol: 'orderTotal',
+      role: 'seed',
+    });
     expect(pack.spans.some((s) => s.symbol === 'lineCents' && s.role === 'signature')).toBe(true);
   });
 

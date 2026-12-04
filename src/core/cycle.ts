@@ -454,19 +454,17 @@ export async function stepAct(run: Run): Promise<void> {
   const trajCfg = trajectoryConfigFromEnv(run.deps.env);
   const hasExplicitTraj = Boolean(
     run.deps.env.OMNEXX_TRAJECTORY_MODE ??
-      run.deps.env.OMNEXX_TRAJECTORY_PRIORITY ??
-      run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
-      run.deps.env.OMNEXX_TRAJECTORY_VERIFY ??
-      run.deps.env.OMNEXX_TRAJECTORY_AUTONOMY ??
-      run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
+    run.deps.env.OMNEXX_TRAJECTORY_PRIORITY ??
+    run.deps.env.OMNEXX_TRAJECTORY_CONTEXT ??
+    run.deps.env.OMNEXX_TRAJECTORY_VERIFY ??
+    run.deps.env.OMNEXX_TRAJECTORY_AUTONOMY ??
+    run.deps.env.OMNEXX_TRAJECTORY_MICRO_MODEL,
   );
   const rawWeights = inferPromptIntent(goal.text);
   const intentWeights = run.deps.env.OMNEXX_TRAJECTORY_PRIORITY
     ? applyPriorityToWeights(rawWeights, trajCfg.toggles.priority)
     : rawWeights;
-  const inferredToggles = hasExplicitTraj
-    ? trajCfg.toggles
-    : togglesFromIntent(intentWeights);
+  const inferredToggles = hasExplicitTraj ? trajCfg.toggles : togglesFromIntent(intentWeights);
   const trajState: TrajectoryState = {
     goal: goal.text.slice(0, 240),
     phase: 'execute',
@@ -499,9 +497,7 @@ export async function stepAct(run: Run): Promise<void> {
   const lockPlanner =
     trajCfg.toggles.mode === 'planner' ||
     (!hasExplicitTraj &&
-      (task.size === 'L' ||
-        task.consecutiveRejections >= 1 ||
-        inferredToggles.mode === 'planner'));
+      (task.size === 'L' || task.consecutiveRejections >= 1 || inferredToggles.mode === 'planner'));
   const lockMicro = trajCfg.toggles.mode === 'micro';
   const effectiveChain: readonly ResolvedModel[] = lockPlanner
     ? plannerChain
@@ -525,8 +521,7 @@ export async function stepAct(run: Run): Promise<void> {
   // Per-turn input budget: one deterministic plan per epoch (stable tools/system → no cache bust).
   const rawTokensPerTurn = tokensPerTurnOf(run.config);
   const tokensPerTurn =
-    hasExplicitTraj &&
-    (trajCfg.toggles.context === 'tight' || trajDecision.target === 'micro')
+    hasExplicitTraj && (trajCfg.toggles.context === 'tight' || trajDecision.target === 'micro')
       ? Math.min(rawTokensPerTurn ?? MICRO_TOKEN_CEILING, MICRO_TOKEN_CEILING)
       : rawTokensPerTurn;
   const budgetPlan =

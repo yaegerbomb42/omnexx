@@ -163,7 +163,11 @@ export function trajectoryConfigFromEnv(
   const pick = <T extends string>(val: string | undefined, allowed: readonly T[], def: T): T =>
     val && (allowed as readonly string[]).includes(val) ? (val as T) : def;
   const toggles: TrajectoryToggles = {
-    mode: pick(env.OMNEXX_TRAJECTORY_MODE, ['auto', 'planner', 'micro'], DEFAULT_TRAJECTORY_TOGGLES.mode),
+    mode: pick(
+      env.OMNEXX_TRAJECTORY_MODE,
+      ['auto', 'planner', 'micro'],
+      DEFAULT_TRAJECTORY_TOGGLES.mode,
+    ),
     priority: pick(
       env.OMNEXX_TRAJECTORY_PRIORITY,
       ['fast', 'deep'],
