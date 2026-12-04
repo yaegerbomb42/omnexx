@@ -371,6 +371,7 @@ export class ShellSession {
           output: cleaned,
           exitCode,
           timedOut,
+          ...(aborted ? { aborted: true } : {}),
           durationMs: performance.now() - startMs,
           cwd: this.lastCwd,
           session: this.name,
@@ -394,8 +395,10 @@ export class ShellSession {
         void finalize(code ?? (timedOut ? 124 : 1), stripped);
       };
 
-      const interruptCommand = () => {
-        timedOut = true;
+      let aborted = false;
+      const interruptCommand = (kind: 'timeout' | 'abort') => {
+        if (kind === 'abort') aborted = true;
+        else timedOut = true;
         if (!proc.pid) {
           void finalize(124, rawBuffer);
           return;
@@ -416,20 +419,22 @@ export class ShellSession {
       };
 
       const onAbort = () => {
-        interruptCommand();
+        interruptCommand('abort');
       };
 
       const onStdinError = () => {
         void finalize(1, rawBuffer);
       };
 
-      const timeoutTimer = setTimeout(interruptCommand, timeoutMs);
+      const timeoutTimer = setTimeout(() => {
+        interruptCommand('timeout');
+      }, timeoutMs);
       proc.stdout.on('data', onData);
       proc.stderr.on('data', onData);
       proc.once('exit', onExit);
       proc.stdin.once('error', onStdinError);
       if (opts.signal) {
-        if (opts.signal.aborted) interruptCommand();
+        if (opts.signal.aborted) interruptCommand('abort');
         else opts.signal.addEventListener('abort', onAbort, { once: true });
       }
       try {
