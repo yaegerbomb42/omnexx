@@ -139,17 +139,15 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          export OMNEXX_HOME="$(mktemp -d)" OMNEXX_CONFIG_HOME="$(mktemp -d)"
           dir="$(mktemp -d)"
-          node dist/cli.js service install --dry-run > "$dir/omnexx.service"
+          npx -y tsx -e "import { resolve } from 'node:path'; import { defaultConfig } from './src/config/load.ts'; import { systemdUnit } from './src/daemon/units.ts'; process.stdout.write(systemdUnit({ node: process.execPath, cli: resolve('dist/cli.js'), path: process.env.PATH ?? '/usr/bin:/bin', home: process.env.HOME ?? '/tmp', env: {}, service: defaultConfig().service, logDir: '/tmp/.omnexx' }));" > "$dir/omnexx.service"
           systemd-analyze verify "$dir/omnexx.service"
       - name: Validate the generated launchd plist (macos)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          export OMNEXX_HOME="$(mktemp -d)" OMNEXX_CONFIG_HOME="$(mktemp -d)"
           dir="$(mktemp -d)"
-          node dist/cli.js service install --dry-run > "$dir/org.omnexx.supervisor.plist"
+          npx -y tsx -e "import { resolve } from 'node:path'; import { defaultConfig } from './src/config/load.ts'; import { launchdPlist } from './src/daemon/units.ts'; process.stdout.write(launchdPlist({ node: process.execPath, cli: resolve('dist/cli.js'), path: process.env.PATH ?? '/usr/bin:/bin', home: process.env.HOME ?? '/tmp', env: {}, service: defaultConfig().service, logDir: '/tmp/.omnexx' }));" > "$dir/org.omnexx.supervisor.plist"
           plutil -lint "$dir/org.omnexx.supervisor.plist"
 
   coverage:

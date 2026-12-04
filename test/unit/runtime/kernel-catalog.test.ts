@@ -114,6 +114,11 @@ describe('createCatalogTools install gate', () => {
   });
 });
 
+function requestHref(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
 describe('MCP Registry (real)', () => {
   it('loads bundled snapshot offline with thousands of real servers', async () => {
     const result = await loadRegistry({
@@ -133,15 +138,72 @@ describe('MCP Registry (real)', () => {
     expect(hits.length).toBeGreaterThan(0);
   });
 
-  it('queries the live official registry and returns servers', async () => {
-    const snap = await fetchLiveRegistry({ limit: 50, maxPages: 2 });
+  it('paginates the official registry schema, deduplicates latest, and builds install hints', async () => {
+    const pages: Record<string, unknown> = {
+      '': {
+        servers: [
+          {
+            server: {
+              name: 'io.example/filesystem',
+              title: 'Filesystem',
+              description: 'Read and write local files',
+              version: '1.0.0',
+              packages: [{ registryType: 'npm', identifier: '@example/fs', version: '1.0.0' }],
+            },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: false },
+            },
+          },
+          {
+            server: {
+              name: 'io.example/filesystem',
+              title: 'Filesystem',
+              description: 'Read and write local files safely',
+              version: '1.1.0',
+              packages: [{ registryType: 'npm', identifier: '@example/fs', version: '1.1.0' }],
+            },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true },
+            },
+          },
+        ],
+        metadata: { nextCursor: 'page2' },
+      },
+      page2: {
+        servers: [
+          {
+            server: {
+              name: 'io.example/remote-search',
+              description: 'Remote MCP server',
+              version: '2.0.0',
+              remotes: [{ type: 'streamable-http', url: 'https://mcp.example.com' }],
+            },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true },
+            },
+          },
+        ],
+        metadata: {},
+      },
+    };
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(requestHref(input));
+      const cursor = url.searchParams.get('cursor') ?? '';
+      const body = pages[cursor] ?? { servers: [], metadata: {} };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const snap = await fetchLiveRegistry({ limit: 2, maxPages: 3, fetchImpl });
     expect(snap.source).toBe(MCP_REGISTRY_URL);
-    expect(snap.rawCount).toBeGreaterThan(50);
-    expect(snap.latestCount).toBeGreaterThan(10);
+    expect(snap.rawCount).toBe(3);
+    expect(snap.latestCount).toBe(2);
     expect(snap.servers[0]?.installable).toBe(true);
+    expect(snap.servers[0]?.version).toBe('1.1.0');
     const hint = installSuggestion(snap.servers[0]!);
     expect(hint.toLowerCase()).toMatch(/install|package|mcp|add/);
-  }, 60_000);
+  });
 });
 
 describe('local discovery (real configs)', () => {
@@ -182,13 +244,43 @@ describe('local discovery (real configs)', () => {
   });
 });
 
-describe('SkillMD public skills index (verified real)', () => {
-  it('searches api.skillmd.com and returns skill headers', async () => {
-    const hits = await searchSkillMd('pdf', { limit: 3 });
-    expect(hits.length).toBeGreaterThan(0);
-    expect(hits[0]?.id).toMatch(/^registry:skill:/);
+describe('SkillMD public skills index (mocked transport)', () => {
+  it('searches the SkillMD API contract, clamps limit, and degrades cleanly on HTTP 429', async () => {
+    const requestedUrls: string[] = [];
+    const okFetch: typeof fetch = async (input) => {
+      const href = requestHref(input);
+      requestedUrls.push(href);
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              slug: 'pdf-extract',
+              title: 'PDF Extract',
+              description: 'Extract text and tables from PDF documents',
+              verified: true,
+            },
+            {
+              slug: 'pdf-merge',
+              title: 'PDF Merge',
+              description: 'Merge multiple PDF files cleanly',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+    const hits = await searchSkillMd('pdf', { limit: 1, fetchImpl: okFetch });
+    expect(requestedUrls[0]).toContain('q=pdf');
+    expect(requestedUrls[0]).toContain('limit=1');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.id).toBe('registry:skill:pdf-extract');
     expect(hits[0]?.kind).toBe('skill');
-  }, 20_000);
+    expect(hits[0]?.description).toContain('[SkillMD verified]');
+
+    const throttledFetch: typeof fetch = async () =>
+      new Response('error code: 1027', { status: 429 });
+    expect(await searchSkillMd('pdf', { limit: 3, fetchImpl: throttledFetch })).toEqual([]);
+  });
 });
 
 describe('AdaptiveRuntimeKernel catalog warm', () => {
