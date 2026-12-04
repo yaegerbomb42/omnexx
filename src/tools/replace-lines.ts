@@ -18,9 +18,7 @@ const schema = z.strictObject({
       'use the 2-character tags read shows with anchors: true, start tag then end tag (e.g. "k3pq"), or leave expected_hash out',
     )
     .optional()
-    .describe(
-      'Start then end line tag from read with anchors: true (e.g. "k3pq"); refuses if those lines changed',
-    ),
+    .describe('Start+end line tags from read anchors (e.g. "k3pq"); refuses if changed'),
   new_text: z.string().describe('Replacement lines; empty deletes the range'),
 });
 

@@ -22,7 +22,7 @@ const start = z.number().int().nonnegative().optional();
 const end = z.number().int().nonnegative().optional();
 
 const schema = z.strictObject({
-  path: z.string().optional().describe('Path relative to the repo root'),
+  path: z.string().optional().describe('Repo-relative path'),
   start,
   end,
   files: z
@@ -38,7 +38,7 @@ const schema = z.strictObject({
     .optional()
     .describe(`Several files or ranges (up to ${MAX_READ_FILES})`),
   anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
-  note: z.string().max(280).optional().describe('What you learned; unchanged re-reads return this'),
+  note: z.string().max(280).optional().describe('What you learned; shown on unchanged re-reads'),
   refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
 });
 
@@ -194,8 +194,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )

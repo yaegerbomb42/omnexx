@@ -12,7 +12,7 @@ const schema = z.strictObject({
     .optional()
     .describe('Action to perform (default: "add")'),
   id: z.string().optional().describe('Lesson id, e.g. "N3"'),
-  type: z.enum(NOTE_TYPES).optional().describe('Category for add (default: "convention")'),
+  type: z.enum(NOTE_TYPES).optional().describe('Category (default: "convention")'),
   text: z.string().min(1).max(400).optional().describe('For add and replace'),
 });
 

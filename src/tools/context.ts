@@ -7,7 +7,7 @@ const schema = z.strictObject({
   scope: z
     .enum(SCOPES)
     .describe(
-      'general: goal, intent, lessons · repo: codebase map · heat: hottest files · recent: running context',
+      'general: goal/lessons · repo: map · heat: hottest files · recent: running context',
     ),
   notes: z
     .string()

@@ -307,10 +307,7 @@ export async function runCandidateTournament(
 
 const strReplaceSchema = z.strictObject({
   path: z.string(),
-  old_str: z
-    .string()
-    .min(1)
-    .describe('Text to replace; must occur once (whitespace/indent drift is tolerated)'),
+  old_str: z.string().min(1).describe('Text to replace; must occur once (indent drift tolerated)'),
   new_str: z.string(),
 });
 
@@ -390,7 +387,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit.`,
+  description: `Create a new file (including when renaming, moving or splitting modules), or overwrite one shorter than ${WRITE_MAX_LINES} lines; larger files: str_replace or multi_edit.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {

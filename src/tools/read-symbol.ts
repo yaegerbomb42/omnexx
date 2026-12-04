@@ -21,8 +21,8 @@ const MAX_TYPE_LINES = 25;
 const TS_TIMEOUT_MS = 8_000;
 
 const schema = z.strictObject({
-  symbol: z.string().min(1).describe('Function, method, class, interface or type name'),
-  path: z.string().optional().describe('Picks one of several same-name definitions'),
+  symbol: z.string().min(1).describe('Symbol name'),
+  path: z.string().optional().describe('Disambiguates same-name definitions'),
   depth: z
     .union([z.literal(0), z.literal(1)])
     .optional()

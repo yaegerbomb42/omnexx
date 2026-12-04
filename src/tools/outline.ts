@@ -147,16 +147,13 @@ const SOURCE =
   /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|sh)$/i;
 
 const schema = z.strictObject({
-  path: z
-    .string()
-    .optional()
-    .describe('File or directory; a directory returns its codebase-map slice'),
+  path: z.string().optional().describe('File or directory (directory: map slice)'),
   paths: z
     .array(z.string())
     .min(1)
     .max(MAX_OUTLINE_FILES)
     .optional()
-    .describe(`Several files in one call (up to ${MAX_OUTLINE_FILES})`),
+    .describe(`Files in one call (max ${MAX_OUTLINE_FILES})`),
 });
 
 interface SliceEntry {
@@ -329,7 +326,7 @@ async function outlineTarget(path: string, ctx: ToolContext): Promise<ToolOutput
 export const outlineTool: Tool<typeof schema> = {
   name: 'outline',
   description:
-    "A file's symbols with line numbers, or a directory's codebase-map slice. Use before reading large files.",
+    "A file's symbols with line numbers, or a directory's map slice. Use before reading large files.",
   schema,
   readOnly: true,
   concurrent: true,

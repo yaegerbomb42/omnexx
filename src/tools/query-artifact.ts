@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 const inputSchema = z.object({
-  path: z.string().describe('File path of the artifact to query (relative or absolute).'),
+  path: z.string().describe('Artifact file path (relative or absolute)'),
   format: z
     .enum(['json', 'lines', 'sqlite'])
     .default('json')
     .describe('Format: "json", "lines", or "sqlite".'),
-  query: z.string().describe('SQL SELECT query against the artifact table.'),
+  query: z.string().describe('SQL SELECT against the artifact table'),
   limit: z.number().int().min(1).max(500).default(50).describe('Max rows to return.'),
 });
 

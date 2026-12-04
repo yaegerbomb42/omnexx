@@ -3,18 +3,9 @@ import { z } from 'zod';
 import { ok, type Tool, type ToolContext, type ToolOutput } from './types.js';
 
 const inputSchema = z.object({
-  code: z.string().describe('JavaScript code to evaluate in the isolated projection REPL.'),
-  input: z
-    .unknown()
-    .optional()
-    .describe('Optional input object/array provided to the script as the `input` global variable.'),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(100)
-    .max(10_000)
-    .default(3_000)
-    .describe('Max execution time in milliseconds.'),
+  code: z.string().describe('JS to evaluate in the isolated REPL'),
+  input: z.unknown().optional().describe('Input object/array, exposed as `input`'),
+  timeoutMs: z.number().int().min(100).max(10_000).default(3_000).describe('Max execution ms'),
 });
 
 type Input = z.infer<typeof inputSchema>;
