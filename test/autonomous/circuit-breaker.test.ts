@@ -504,6 +504,21 @@ describe('WatchdogMonitor', () => {
       return watchdog.tick(clock.now(), real.now);
     };
 
+    it('a block before the first tick does not stall (baseline is start)', async () => {
+      const stalls: { stalledForMs: number }[] = [];
+      const watchdog = makeWatchdog(stalls);
+      watchdog.noteProgress('task-1');
+      watchdog.start();
+      // Synchronous work blocks the loop for 5s before the watchdog's
+      // first tick ever fires (fast setup reaching a blocking checkpoint
+      // inside the first interval — the CI failure mode). The first tick
+      // must credit the blocked gap measured from start().
+      clock.advance(5000);
+      expect(await watchdog.tick(clock.now(), performance.now() + 5000)).toBe(false);
+      expect(stalls).toEqual([]);
+      watchdog.stop();
+    });
+
     it('on-schedule ticks stall after stallMs of ticking silence', async () => {
       const stalls: { stalledForMs: number }[] = [];
       const watchdog = makeWatchdog(stalls);

@@ -445,12 +445,12 @@ export class WatchdogMonitor {
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastProgressMs: number;
   /**
-   * Real monotonic time (performance.now) of the previous tick. Lateness
-   * is measured on this clock, never on the injected `now`: an injected
-   * clock may jump (tests drive a FakeClock in steps), and a jump is not
-   * evidence the event loop was blocked. Only real elapsed time between
-   * ticks proves timers were starved. Undefined until the first tick,
-   * which establishes the baseline (a first tick is never "late").
+   * Real monotonic time (performance.now) of the previous tick (or of
+   * start(), before the first tick). Lateness is measured on this clock,
+   * never on the injected `now`: an injected clock may jump (tests drive
+   * a FakeClock in steps), and a jump is not evidence the event loop was
+   * blocked. Only real elapsed time between ticks proves timers were
+   * starved.
    */
   private lastTickRealMs: number | undefined;
   private currentTaskId: string | undefined;
@@ -469,7 +469,12 @@ export class WatchdogMonitor {
   start(): void {
     if (this.timer) return;
     this.lastProgressMs = this.now();
-    this.lastTickRealMs = undefined;
+    // Baseline is start() itself, not the first tick: if synchronous
+    // work blocks the loop before the first tick ever fires, that tick
+    // must still see the blocked gap and credit it — treating the first
+    // tick as "never late" false-stalled a healthy task whose checkpoint
+    // blocked before the watchdog's first tick (fast CI setup).
+    this.lastTickRealMs = performance.now();
     this.timer = setInterval(() => {
       this.tick(this.now()).catch(() => undefined);
     }, this.intervalMs);
