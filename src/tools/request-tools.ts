@@ -164,17 +164,17 @@ export function createRequestToolsTool(state: LoadedToolsState): Tool {
     groups: z
       .array(z.string())
       .optional()
-      .describe('Tool groups to load (e.g., "memory", "web")'),
+      .describe('Tool groups to load'),
     tools: z
       .array(z.string())
       .optional()
-      .describe('Specific tool names to load (loads their groups)'),
+      .describe('Tool names to load'),
   });
 
   return {
     name: 'request_tools',
     description:
-      'Load full definitions for tool groups or specific tools (lazy mode loads only core tools by default).',
+      'Load full definitions for tool groups or specific tools.',
     schema,
     readOnly: true,
     run(input) {

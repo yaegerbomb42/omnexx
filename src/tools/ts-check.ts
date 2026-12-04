@@ -97,6 +97,7 @@ const BATCH_WORKER_SOURCE = `${LS_PRELUDE}
 const path = require('node:path');
 
 function getDiagnosticsForFile(f, targets) {
+  if (!host.getScriptSnapshot(f)) return [];
   const isTarget = targets.has(f);
   const raw = isTarget
     ? [...ls.getSyntacticDiagnostics(f), ...ls.getSemanticDiagnostics(f)]
@@ -113,6 +114,7 @@ function getDiagnosticsForFile(f, targets) {
 function collect(targetFiles) {
   const targets = new Set(targetFiles);
   const bases = new Map(targetFiles.map((f) => [f.replace(/\\.[cm]?[jt]sx?$/, ''), f]));
+  const stems = new Set(targetFiles.map((f) => path.basename(f).replace(/\\.[cm]?[jt]sx?$/, '')));
   const importers = new Set();
   for (const f of host.getScriptFileNames()) {
     if (targets.has(f) || importers.size >= 25) continue;
@@ -122,7 +124,8 @@ function collect(targetFiles) {
     const dir = path.dirname(f);
     for (const imp of pre.importedFiles) {
       const resolved = path.resolve(dir, imp.fileName).replace(/\\.[cm]?[jt]sx?$/, '');
-      if (bases.has(resolved)) {
+      const stem = path.basename(imp.fileName).replace(/\\.[cm]?[jt]sx?$/, '');
+      if (bases.has(resolved) || stems.has(stem)) {
         importers.add(f);
         break;
       }
@@ -206,3 +209,29 @@ export async function checkTs(
 
 /** Stop every warm checker (tests, shutdown). */
 export const disposeCheckers = disposeTsWorkers;
+
+/**
+ * The batch worker answers "diagnostics for this whole set of files, plus their reverse
+ * importers, before and after the set is applied" — the set-level check a multi-file edit
+ * needs, where checking one file at a time would flag the intermediates.
+ */
+
+export interface FilePair {
+  file: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * Diagnostics for a set of files (and their reverse importers) before and after the set is
+ * applied, or null when the repo has no TypeScript, the checker failed, or it timed out.
+ * `before` is ignored by the worker (it reads the disk state); it is part of the pair for
+ * symmetry with checkTs.
+ */
+export async function checkTsFiles(
+  root: string,
+  files: readonly FilePair[],
+  timeoutMs: number,
+): Promise<DiagPair | null> {
+  return askTsWorker<DiagPair>('check-batch', BATCH_WORKER_SOURCE, root, { files }, timeoutMs);
+}

@@ -12,7 +12,7 @@ const schema = z.strictObject({
       }),
     )
     .max(30)
-    .describe('Whole list; resend with updated statuses'),
+    .describe('Whole updated list'),
 });
 
 export type TodoItem = z.infer<typeof schema>['items'][number];

@@ -12,7 +12,7 @@ const schema = z.strictObject({
     .optional()
     .describe('Default "add"'),
   id: z.string().optional().describe('Lesson id, e.g. "N3"'),
-  type: z.enum(NOTE_TYPES).optional().describe('Category (default "convention")'),
+  type: z.enum(NOTE_TYPES).optional().describe('Category'),
   text: z.string().min(1).max(400).optional().describe('For add/replace'),
 });
 
@@ -84,7 +84,7 @@ function normalizeRemember(input: unknown): unknown {
 export const rememberTool: Tool<typeof schema> = {
   name: 'remember',
   description:
-    'Record a durable repo lesson for later cycles. When full, replace or remove one by id.',
+    'Record a durable repo lesson for later cycles.',
   schema,
   readOnly: true,
   normalize: normalizeRemember,

@@ -11,7 +11,7 @@ const inputSchema = z.object({
     .enum(['json', 'lines', 'sqlite'])
     .default('json')
     .describe('"json", "lines", or "sqlite"'),
-  query: z.string().describe('SQL SELECT against the artifact table'),
+  query: z.string().describe('SQL SELECT'),
   limit: z.number().int().min(1).max(500).default(50).describe('Max rows returned'),
 });
 
@@ -20,7 +20,7 @@ type Input = z.infer<typeof inputSchema>;
 export const queryArtifactTool: Tool<typeof inputSchema> = {
   name: 'query_artifact',
   description:
-    'Query logs/JSON/SQLite in place via in-memory SQLite; keeps context small.',
+    'Query logs/JSON/SQLite via in-memory SQLite.',
   readOnly: true,
   schema: inputSchema,
   async run(input: Input, ctx: ToolContext): Promise<ToolOutput> {

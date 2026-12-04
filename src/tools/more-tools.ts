@@ -29,7 +29,7 @@ export function moreToolsTool(deferred: readonly Tool[]): Tool {
     input: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe("The tool's arguments; leave out to get its description and input schema"),
+      .describe('Tool arguments; omit for its schema'),
   });
   const listing = deferred.map((t) => `- ${t.name}: ${firstSentence(t.description)}`).join('\n');
   return {

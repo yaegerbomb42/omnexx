@@ -13,7 +13,12 @@ const general = defaultConfig({ execution: { domain: 'general' } });
 
 describe('tool filtering by work domain', () => {
   it('classifies exactly the AST/symbol tools as code-only', () => {
-    expect([...CODE_ONLY_TOOLS].sort()).toEqual(['outline', 'read_symbol', 'rename_symbol']);
+    expect([...CODE_ONLY_TOOLS].sort()).toEqual([
+      'move_symbol',
+      'outline',
+      'read_symbol',
+      'rename_symbol',
+    ]);
   });
 
   it('swe keeps the full core toolset, in order', async () => {

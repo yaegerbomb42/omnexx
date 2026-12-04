@@ -46,7 +46,7 @@ const schema = z.strictObject({
     .optional()
     .describe(`Files/ranges (max ${MAX_READ_FILES})`),
   anchors: z.boolean().optional().describe('Hash-tag lines'),
-  note: z.string().max(280).optional().describe('Lesson shown on unchanged re-reads'),
+  note: z.string().max(280).optional().describe('Lesson for re-reads'),
   refresh: z.boolean().optional().describe('Force fresh bytes'),
 });
 
@@ -255,8 +255,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )

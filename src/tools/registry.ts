@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ToolSpec } from '../providers/types.js';
 import { bashTool, readLogTool } from './bash.js';
 import { multiEditTool, strReplaceTool, writeFileTool } from './edit.js';
+import { moveSymbolTool } from './move-symbol.js';
 import { outlineTool } from './outline.js';
 import { readSymbolTool } from './read-symbol.js';
 import { renameSymbolTool } from './rename-symbol.js';
@@ -35,6 +36,7 @@ export const WORKER_TOOLS: readonly Tool[] = [
   strReplaceTool,
   multiEditTool,
   replaceLinesTool,
+  moveSymbolTool,
   writeFileTool,
   bashTool,
   readLogTool,
@@ -63,6 +65,7 @@ export const CODE_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'outline',
   'read_symbol',
   'rename_symbol',
+  'move_symbol',
 ]);
 
 /** Drop the code-only tools when the run's work domain is "general"; identity for "swe". */

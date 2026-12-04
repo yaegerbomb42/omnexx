@@ -13,7 +13,7 @@ const schema = z.strictObject({
     .string()
     .max(notesCap('repo'))
     .optional()
-    .describe('update: your whole notes for this scope'),
+    .describe('update: replacement notes'),
 });
 
 const envOf = (ctx: ToolContext): ScopeEnv => ({
@@ -26,7 +26,7 @@ const envOf = (ctx: ToolContext): ScopeEnv => ({
 export const contextTool: Tool<typeof schema> = {
   name: 'context',
   description:
-    'Read one capped scope of context, or rewrite its notes with update.',
+    'Read a capped context scope, or rewrite its notes.',
   schema,
   readOnly: true,
   async run(input, ctx) {

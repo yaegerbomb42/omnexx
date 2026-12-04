@@ -4,7 +4,7 @@ import { fail, ok, type Tool } from './types.js';
 export const defineContractTool: Tool<typeof acceptanceContractSchema> = {
   name: 'define_contract',
   description:
-    'Register the acceptance contract (targetFiles, hypothesis, verificationCommand) before editing.',
+    'Register the acceptance contract before editing.',
   schema: acceptanceContractSchema,
   readOnly: false,
   run(input, ctx) {

@@ -820,7 +820,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
   description:
-    'Replace one exact, unique snippet. Type-error edits are rejected pre-write. alternatives races replacements; first clean wins.',
+    'Replace one exact, unique snippet. Type-error edits are rejected pre-write. alternatives races replacements.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -875,7 +875,7 @@ function normalizeEdit(e: unknown): unknown {
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
   description:
-    'Apply str_replace edits atomically. Edits may carry path to span files. candidates races edit sets — first passing wins.',
+    'Apply str_replace edits atomically; edits may carry path to span files. candidates races sets.',
   schema: multiSchema,
   readOnly: false,
   // Models repeat `path` inside each edit, or send files: [{path, edits}]: both normalize to
@@ -969,7 +969,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a file, or overwrite one under ${WRITE_MAX_LINES} lines; larger: str_replace/multi_edit. Type-error writes rejected pre-write.`,
+  description: `Create a file, or overwrite one under ${WRITE_MAX_LINES} lines; larger: str_replace/multi_edit. Type-error writes rejected.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {
