@@ -349,7 +349,8 @@ describe('agent loop limits and control inside a cycle', () => {
     const calls = (await readEvents(t.run.store.eventsPath)).filter((e) => e.type === 'tool.call');
     expect(calls.slice(0, 2).map((e) => e.isError)).toEqual([false, false]);
     expect(results[0]).toContain('src/math.js');
-    expect(results[1]).toContain('src/math.js');
+    expect(results[1]).toContain('src/');
+    expect(results[1]).toContain('math.js');
   });
 
   it('a whole cycle makes zero HTTP calls', async () => {

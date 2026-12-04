@@ -196,6 +196,23 @@ export const stateSchema = z.object({
     .optional(),
   /** Token totals of recent cycles, for the in-cycle burn-rate signal. */
   cycleTokens: z.array(z.number()).default([]),
+  /**
+   * Negative-constraint ledger (src/core/trajectory-router.ts): tool calls that already
+   * failed with these exact arguments, so identical repeats short-circuit across cycles.
+   */
+  deadEnds: z
+    .array(
+      z.object({
+        toolName: z.string(),
+        targetPath: z.string(),
+        errorSig: z.string(),
+        argsHash: z.string(),
+        count: z.number().int().nonnegative(),
+        shortCircuits: z.number().int().nonnegative(),
+        lastTurn: z.number().int().nonnegative(),
+      }),
+    )
+    .default([]),
   recordedCycle: z.number().default(0),
   checkpoints: z
     .array(

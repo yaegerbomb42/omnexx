@@ -145,6 +145,7 @@ async function rig(
       hourUsd: 3,
       dayTokens: 10_000_000,
       dayUsd: 25,
+      unproductiveUsd: 2.5,
     }),
     budgetGovernor: governor,
     logger: silent,

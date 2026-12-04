@@ -138,9 +138,15 @@ export async function defaultRunBinary(
       stderr += buf.toString('utf8');
     });
     // Permanent no-op error listeners: EPIPE on stdin must never crash us.
-    child.stdin.on('error', () => undefined);
-    child.stdout.on('error', () => undefined);
-    child.stderr.on('error', () => undefined);
+    child.stdin.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stdout.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stderr.on('error', () => {
+      /* swallow EPIPE */
+    });
     if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
     else child.stdin.end();
 
@@ -272,9 +278,7 @@ export class VmRuntime implements ISandboxRuntime {
 
     // An explicitly configured driver/instance wins over probe detection:
     // the operator's choice is authoritative.
-    const effectiveDriver = this.driverExplicit
-      ? this.driver
-      : (probeResult.driver ?? this.driver);
+    const effectiveDriver = this.driverExplicit ? this.driver : (probeResult.driver ?? this.driver);
     const effectiveInstance = this.instanceExplicit
       ? this.instance
       : probeResult.instance || this.instance;

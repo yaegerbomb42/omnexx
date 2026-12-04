@@ -56,8 +56,12 @@ import { ProviderError } from '../errors.js';
 import { statusPorcelain, workingTreeDiff } from '../git/repo.js';
 import { preflight } from '../guard/budget.js';
 import { costUsd, resolveChain, type ResolvedModel } from '../providers/pricing.js';
-import type { DaemonBudgetEnforcer, DaemonUsageRecorder } from './budget-gate.js';
-import { BudgetRefusalError, usageTokenTotals } from './budget-gate.js';
+import {
+  BudgetRefusalError,
+  usageTokenTotals,
+  type DaemonBudgetEnforcer,
+  type DaemonUsageRecorder,
+} from './budget-gate.js';
 import { turnTimeoutSignal, TurnTimeoutError } from './turn-timeout.js';
 import { shouldFailover } from '../providers/router.js';
 import {
@@ -192,11 +196,13 @@ export interface AgentTaskExecutorOptions {
    * unavailable fails the task closed (quarantine) — daemon bash never
    * silently downgrades to host execution behind a configured runtime.
    */
-  sandboxRuntimeFactory?: ((ctx: {
-    worktree: string;
-    taskId: string;
-    tmpDir: string;
-  }) => Promise<ISandboxRuntime | undefined> | ISandboxRuntime | undefined) | undefined;
+  sandboxRuntimeFactory?:
+    | ((ctx: {
+        worktree: string;
+        taskId: string;
+        tmpDir: string;
+      }) => Promise<ISandboxRuntime | undefined> | ISandboxRuntime | undefined)
+    | undefined;
   /**
    * Permit host execution when the configured sandbox runtime is
    * unavailable. Default false (fail closed); the daemon wiring never sets
@@ -248,12 +254,13 @@ function throwIfAborted(signal: AbortSignal): void {
 }
 
 /**
- * Race a tool call against the turn signal so a hung tool (a FIFO read, a
- * wedged subprocess) can never block the turn past a breaker/watchdog abort.
- * The abandoned promise gets a no-op rejection handler — it may still settle
- * later, and that must not surface as an unhandled rejection. Tools that
- * honor `ctx.signal` (bash, read) also cancel their own work; this race is
- * the bound for the ones that don't.
+ * Race a tool run against the turn's abort signal. Tools that honor
+ * `ctx.signal` (bash) stop themselves; a signal-blind tool would otherwise
+ * hold the turn open past a watchdog abort / budget freeze. The abandoned
+ * promise keeps running in the background (its rejection is swallowed) —
+ * it may write briefly after the abort, which the daemon's checkpoint /
+ * quarantine ordering tolerates; what it can no longer do is wedge the
+ * daemon loop.
  */
 async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;

@@ -102,7 +102,5 @@ export async function printCommand(
     };
     io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   }
-  const exitCode = st.failed ? EXIT.error : EXIT.ok;
-  process.exit(exitCode);
-  return exitCode;
+  return st.failed ? EXIT.error : EXIT.ok;
 }

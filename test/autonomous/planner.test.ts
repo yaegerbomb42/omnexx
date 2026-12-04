@@ -9,7 +9,11 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonUsageReport } from '../../src/autonomous/budget-gate.js';
 import { BudgetRefusalError, createBudgetEnforcer } from '../../src/autonomous/budget-gate.js';
-import { DaemonBudgetGovernor, MemoryBudgetLedger } from '../../src/core/budgetGovernor.js';
+import {
+  DaemonBudgetGovernor,
+  DEFAULT_DAEMON_CAPS,
+  MemoryBudgetLedger,
+} from '../../src/core/budgetGovernor.js';
 import {
   createArchitectPlanner,
   LlmArchitectPlanner,
@@ -330,7 +334,7 @@ describe('planner timeout and budget enforcement', () => {
       models: [model('mock-1')],
       logger: silentLogger,
       timeoutMs: 30,
-      budget: createBudgetEnforcer(governor),
+      budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
     });
     await expect(planner.plan(makeTask())).rejects.toThrow(/timed out after 30ms/);
     expect(provider.abortedInFlight).toBe(true);
@@ -351,7 +355,7 @@ describe('planner timeout and budget enforcement', () => {
       provider,
       models: [model('mock-1')],
       logger: silentLogger,
-      budget: createBudgetEnforcer(governor),
+      budget: createBudgetEnforcer(governor, { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 }, ledger),
     });
     await expect(planner.plan(makeTask())).rejects.toBeInstanceOf(BudgetRefusalError);
     expect(provider.requests).toHaveLength(0);
@@ -366,7 +370,7 @@ describe('planner timeout and budget enforcement', () => {
       provider,
       models: [model('mock-1')],
       logger: silentLogger,
-      budget: createBudgetEnforcer(governor),
+      budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
     });
     const plan = await planner.plan(makeTask());
     expect(plan.summary).toBe('Fix the off-by-one in the adder');
@@ -383,12 +387,13 @@ describe('planner timeout and budget enforcement', () => {
       }
     }
     const provider = new CannedProvider([VALID_PLAN]);
-    const governor = new DaemonBudgetGovernor({ ledger: new CorruptLedger(), priceCard: {} });
+    const ledger = new CorruptLedger();
+    const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
     const planner = new LlmArchitectPlanner({
       provider,
       models: [model('mock-1')],
       logger: silentLogger,
-      budget: createBudgetEnforcer(governor),
+      budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
     });
     await expect(planner.plan(makeTask())).rejects.toBeInstanceOf(BudgetRefusalError);
     // No retry storm against a corrupt ledger: one attempt, then freeze.

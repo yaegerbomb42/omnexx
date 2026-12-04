@@ -210,8 +210,8 @@ describe('command policy: daemon package-install denial', () => {
     'find . -exec rm {} +',
     'find . -execdir cat {} ;',
     'find . -delete',
-    "awk 'BEGIN{system(\"id\")}'",
-    "awk '{print | \"cat\"}' file",
+    'awk \'BEGIN{system("id")}\'',
+    'awk \'{print | "cat"}\' file',
   ])('denies %s in daemon mode', (cmd) => {
     const v = verdict(cmd, daemon);
     expect(v.allowed).toBe(false);
@@ -243,17 +243,23 @@ describe('command policy: daemon package-install denial', () => {
 
 describe('command policy: symlink escape via canonicalized writable()', () => {
   it('denies writes through a symlink that escapes the root', async () => {
-    const fsp = await import('node:fs/promises');
+    const fs = await import('node:fs/promises');
     const os = await import('node:os');
     const path = await import('node:path');
-    const base = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'omnexx-policy-')));
+    const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'omnexx-policy-')));
     try {
       const root = path.join(base, 'repo');
       const outside = path.join(base, 'outside');
-      await fsp.mkdir(root, { recursive: true });
-      await fsp.mkdir(outside, { recursive: true });
-      await fsp.symlink(outside, path.join(root, 'link'));
-      const c: PolicyContext = { root, home: base, allowNetwork: false, extraDeny: [], scratch: [] };
+      await fs.mkdir(root, { recursive: true });
+      await fs.mkdir(outside, { recursive: true });
+      await fs.symlink(outside, path.join(root, 'link'));
+      const c: PolicyContext = {
+        root,
+        home: base,
+        allowNetwork: false,
+        extraDeny: [],
+        scratch: [],
+      };
       expect(checkCommand('echo x > link/evil.txt', c)).toMatchObject({
         allowed: false,
         rule: 'write-outside',
@@ -261,7 +267,7 @@ describe('command policy: symlink escape via canonicalized writable()', () => {
       expect(checkCommand('cp src.ts link/evil.txt', c).allowed).toBe(false);
       expect(checkCommand('echo x > real.txt', c)).toEqual({ allowed: true });
     } finally {
-      await fsp.rm(base, { recursive: true, force: true });
+      await fs.rm(base, { recursive: true, force: true });
     }
   });
 });

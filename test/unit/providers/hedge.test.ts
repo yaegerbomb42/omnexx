@@ -4,7 +4,11 @@ import { runAgentLoop } from '../../../src/agent/loop.js';
 import type { OmnexxEvent } from '../../../src/core/events.js';
 import { ProviderError } from '../../../src/errors.js';
 import { canHedgePair, completeWithHedge } from '../../../src/providers/hedge.js';
-import type { CompletionRequest, CompletionResponse, Provider } from '../../../src/providers/types.js';
+import type {
+  CompletionRequest,
+  CompletionResponse,
+  Provider,
+} from '../../../src/providers/types.js';
 import { FakeClock } from '../../support/clock.js';
 import { makeRepo } from '../../support/harness.js';
 import { toolContext } from '../../support/tool-context.js';
@@ -102,7 +106,9 @@ describe('speculative pool tail-latency hedging', () => {
       delayMs: 5_000,
       run: (m) => {
         if (m.id === 'flaky') {
-          return Promise.reject(new ProviderError('429 rate limited', { retryable: true, status: 429 }));
+          return Promise.reject(
+            new ProviderError('429 rate limited', { retryable: true, status: 429 }),
+          );
         }
         return Promise.resolve('recovered');
       },
@@ -132,7 +138,13 @@ describe('speculative pool tail-latency hedging', () => {
                   model: req.model,
                   stopReason: 'end_turn',
                   content: [{ type: 'text', text: 'slow-win' }],
-                  usage: { uncached: 10, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 5 },
+                  usage: {
+                    uncached: 10,
+                    cacheWrite5m: 0,
+                    cacheWrite1h: 0,
+                    cacheRead: 0,
+                    output: 5,
+                  },
                 }),
               300,
             );
@@ -205,7 +217,9 @@ describe('speculative pool tail-latency hedging', () => {
       name: 'auth-fail',
       complete: (req: CompletionRequest): Promise<CompletionResponse> => {
         if (req.route === 'ollama') {
-          return Promise.reject(new ProviderError('ollama error 401: Unauthorized', { retryable: false, status: 401 }));
+          return Promise.reject(
+            new ProviderError('ollama error 401: Unauthorized', { retryable: false, status: 401 }),
+          );
         }
         return Promise.resolve({
           model: req.model,
@@ -243,7 +257,9 @@ describe('speculative pool tail-latency hedging', () => {
 
     expect(res.finalText).toBe('nvidia-ok');
     expect(cooled).toEqual([{ provider: 'ollama', ms: 30 * 60_000 }]);
-    expect(events.some((e) => e.type === 'provider.failover' && e.provider === 'ollama')).toBe(true);
+    expect(events.some((e) => e.type === 'provider.failover' && e.provider === 'ollama')).toBe(
+      true,
+    );
   });
 
   it('keeps warm hedge winner sticky at order[0], prefers cross-provider backup, and uses WARM_HEDGE_DELAY_MS', async () => {
@@ -266,7 +282,13 @@ describe('speculative pool tail-latency hedging', () => {
                   model: req.model,
                   stopReason: 'end_turn',
                   content: [{ type: 'text', text: 'slow-fallback' }],
-                  usage: { uncached: 4_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10 },
+                  usage: {
+                    uncached: 4_000,
+                    cacheWrite5m: 0,
+                    cacheWrite1h: 0,
+                    cacheRead: 0,
+                    output: 10,
+                  },
                 }),
               400,
             );
@@ -289,7 +311,13 @@ describe('speculative pool tail-latency hedging', () => {
                 model: req.model,
                 stopReason: 'tool_use',
                 content: [{ type: 'tool_use', id: 't1', name: 'noop', input: {} }],
-                usage: { uncached: 4_000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10 },
+                usage: {
+                  uncached: 4_000,
+                  cacheWrite5m: 0,
+                  cacheWrite1h: 0,
+                  cacheRead: 0,
+                  output: 10,
+                },
               });
             }, 5);
           });
@@ -303,7 +331,13 @@ describe('speculative pool tail-latency hedging', () => {
                 model: req.model,
                 stopReason: 'end_turn',
                 content: [{ type: 'text', text: `done-by-${key}` }],
-                usage: { uncached: 100, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 3_900, output: 5 },
+                usage: {
+                  uncached: 100,
+                  cacheWrite5m: 0,
+                  cacheWrite1h: 0,
+                  cacheRead: 3_900,
+                  output: 5,
+                },
               }),
             40,
           );
@@ -314,7 +348,10 @@ describe('speculative pool tail-latency hedging', () => {
     const noopTool = {
       name: 'noop',
       description: 'noop stub',
-      schema: { parse: (x: unknown) => x, safeParse: (x: unknown) => ({ success: true as const, data: x }) } as never,
+      schema: {
+        parse: (x: unknown) => x,
+        safeParse: (x: unknown) => ({ success: true as const, data: x }),
+      } as never,
       readOnly: true,
       concurrent: true,
       run: async () => ({ content: 'ok' }),

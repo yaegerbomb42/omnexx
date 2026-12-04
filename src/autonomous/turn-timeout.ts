@@ -16,6 +16,14 @@
  */
 import { ProviderError } from '../errors.js';
 
+/**
+ * Default per-call timeout for daemon model calls (executor turns + planner
+ * attempts). The wiring layer overrides it from
+ * `[autonomous.circuit_breakers] turn_timeout_sec` once that config field
+ * lands; until then this constant keeps hung calls bounded in production.
+ */
+export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
+
 /** A provider call that exceeded its turn timeout and was aborted. */
 export class TurnTimeoutError extends ProviderError {
   readonly timeoutMs: number;
@@ -42,10 +50,7 @@ export interface TurnTimeout {
  * `parent` may be undefined (planner without a daemon signal): the timeout
  * alone bounds the call.
  */
-export function turnTimeoutSignal(
-  parent: AbortSignal | undefined,
-  timeoutMs: number,
-): TurnTimeout {
+export function turnTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): TurnTimeout {
   if (timeoutMs <= 0) {
     return {
       signal: parent ?? new AbortController().signal,
@@ -65,6 +70,8 @@ export function turnTimeoutSignal(
   return {
     signal,
     timedOut: () => fired,
-    dispose: () => { clearTimeout(timer); },
+    dispose: () => {
+      clearTimeout(timer);
+    },
   };
 }

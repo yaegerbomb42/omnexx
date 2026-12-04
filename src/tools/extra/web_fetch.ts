@@ -34,8 +34,8 @@ export function clearWebFetchCache(): void {
 
 const schema = z.strictObject({
   url: z.url().describe('http(s) URL'),
-  page: z.number().int().positive().optional().describe('Page of a long result (default 1)'),
-  maxTokens: z.number().int().positive().optional().describe('Tokens per page (default 6000)'),
+  page: z.number().int().positive().optional().describe('Result page (1)'),
+  maxTokens: z.number().int().positive().optional().describe('Tokens/page (6000)'),
 });
 
 function isHostAllowed(
@@ -173,8 +173,7 @@ async function load(url: URL, ctx: ToolContext): Promise<string | ToolOutput> {
 
 export const webFetchTool: Tool<typeof schema> = {
   name: 'web_fetch',
-  description:
-    'GET a web page as clean markdown (main content only; nav, ads and scripts removed). Long pages are split: pass page: N to continue. Cached per run.',
+  description: 'GET a web page as clean markdown (main content only). Long pages: pass page: N.',
   schema,
   readOnly: true,
   async run(input, ctx: ToolContext): Promise<ToolOutput> {

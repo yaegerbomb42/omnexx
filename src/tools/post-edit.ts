@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
 import { registerChild, unregisterChild } from '../core/process-registry.js';
 import { runShell } from '../core/exec.js';
-import { checkTs, TS_EXTENSIONS, type Diag } from './ts-check.js';
+import { rangeHash } from './anchors.js';
+import { checkTs, checkTsBatch, TS_EXTENSIONS, type Diag } from './ts-check.js';
 import type { ToolContext } from './types.js';
 
 interface TsParseDiag {
@@ -100,6 +101,178 @@ export function renderAnchoredSnippet(
       out.push(`       | ${caretPad}^── ${errorMarker.message}`);
     }
   }
+  return out.join('\n');
+}
+
+/** Changed regions shown in an edit confirmation before the rest are counted. */
+const MAX_CONFIRM_HUNKS = 8;
+/** Added lines shown per region before the middle is counted. */
+const MAX_CONFIRM_LINES = 6;
+/** Hard character budget for the whole confirmation body. */
+export const MAX_CONFIRM_CHARS = 1_200;
+/** A confirmed line longer than this is clipped; `read` has it whole. */
+const MAX_CONFIRM_LINE_CHARS = 160;
+/** LCS table ceiling for the diff middle; past it the middle is one region. */
+const MAX_DIFF_CELLS = 250_000;
+/** Unchanged lines a changed region may span and still count as one region. */
+const HUNK_GAP = 2;
+
+interface EditHunk {
+  /** First changed line in the after text (1-based); for a pure deletion, the line now at the gap. */
+  start: number;
+  /** Last changed line in the after text; `start - 1` for a pure deletion. */
+  end: number;
+  added: { line: number; text: string }[];
+  removed: number;
+}
+
+/** Line diff of the trimmed middles: hunks of removed/added lines, gaps ≤ HUNK_GAP merged. */
+function diffHunks(before: readonly string[], after: readonly string[]): EditHunk[] {
+  let pre = 0;
+  while (pre < before.length && pre < after.length && before[pre] === after[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < before.length - pre &&
+    suf < after.length - pre &&
+    before[before.length - 1 - suf] === after[after.length - 1 - suf]
+  )
+    suf++;
+  const bMid = before.slice(pre, before.length - suf);
+  const aMid = after.slice(pre, after.length - suf);
+  if (bMid.length === 0 && aMid.length === 0) return [];
+  if (bMid.length * aMid.length > MAX_DIFF_CELLS)
+    return [
+      {
+        start: pre + 1,
+        end: pre + aMid.length,
+        added: aMid.map((text, k) => ({ line: pre + k + 1, text })),
+        removed: bMid.length,
+      },
+    ];
+
+  // LCS lengths over the middles, then backtrack into equal/remove/add ops.
+  const dp: number[][] = Array.from({ length: bMid.length + 1 }, () =>
+    new Array<number>(aMid.length + 1).fill(0),
+  );
+  const at = (i: number, j: number): number => dp[i]?.[j] ?? 0;
+  for (let i = bMid.length - 1; i >= 0; i--) {
+    const row = dp[i];
+    if (!row) continue;
+    for (let j = aMid.length - 1; j >= 0; j--)
+      row[j] = bMid[i] === aMid[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1));
+  }
+  interface Op {
+    kind: 'eq' | 'del' | 'add';
+    afterLine: number;
+    text: string;
+  }
+  const ops: Op[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < bMid.length && j < aMid.length) {
+    if (bMid[i] === aMid[j]) {
+      ops.push({ kind: 'eq', afterLine: pre + j + 1, text: '' });
+      i++;
+      j++;
+    } else if (at(i + 1, j) >= at(i, j + 1)) {
+      ops.push({ kind: 'del', afterLine: pre + j + 1, text: '' });
+      i++;
+    } else {
+      ops.push({ kind: 'add', afterLine: pre + j + 1, text: aMid[j] ?? '' });
+      j++;
+    }
+  }
+  while (i < bMid.length) {
+    ops.push({ kind: 'del', afterLine: pre + j + 1, text: '' });
+    i++;
+  }
+  while (j < aMid.length) {
+    ops.push({ kind: 'add', afterLine: pre + j + 1, text: aMid[j] ?? '' });
+    j++;
+  }
+
+  const hunks: EditHunk[] = [];
+  let cur: EditHunk | undefined;
+  let gap = 0;
+  for (const op of ops) {
+    if (op.kind === 'eq') {
+      if (cur) gap++;
+      continue;
+    }
+    if (!cur || gap > HUNK_GAP) {
+      cur = { start: op.afterLine, end: op.afterLine - 1, added: [], removed: 0 };
+      hunks.push(cur);
+    }
+    gap = 0;
+    if (op.kind === 'add') {
+      cur.added.push({ line: op.afterLine, text: op.text });
+      cur.end = op.afterLine;
+    } else cur.removed++;
+  }
+  return hunks;
+}
+
+const clipConfirmLine = (l: string): string =>
+  l.length > MAX_CONFIRM_LINE_CHARS
+    ? `${l.slice(0, MAX_CONFIRM_LINE_CHARS)}… [${l.length} chars]`
+    : l;
+
+/**
+ * What an edit actually changed on disk, minimally: per changed region its after-span, line
+ * counts, the `replace_lines` hash for the new span, and the added lines (capped). Unchanged
+ * context the model already read is not re-sent; formatter adjustments appear as their own
+ * regions. Anything past the caps is counted, and `read` recovers it in one call.
+ */
+export function renderEditConfirmation(before: string, after: string): string {
+  const afterLines = after.split('\n');
+  const hunks = diffHunks(before.split('\n'), afterLines);
+  if (hunks.length === 0) return 'no textual change on disk (formatter normalized it back)';
+  const out: string[] = [];
+  let omittedLines = 0;
+  let chars = 0;
+  for (const h of hunks.slice(0, MAX_CONFIRM_HUNKS)) {
+    if (h.added.length === 0) {
+      const at = h.start > afterLines.length ? 'at end of file' : `before line ${String(h.start)}`;
+      const header = `deleted ${String(h.removed)} line${h.removed === 1 ? '' : 's'} ${at}`;
+      out.push(header);
+      chars += header.length + 1;
+      continue;
+    }
+    const header = `lines ${String(h.start)}-${String(h.end)} (+${String(h.added.length)}/-${String(h.removed)}) hash ${rangeHash(afterLines, h.start, h.end)}`;
+    out.push(header);
+    chars += header.length + 1;
+    const shown: { rendered: string; stands: number }[] =
+      h.added.length <= MAX_CONFIRM_LINES
+        ? h.added.map((a) => ({
+            rendered: `  ${String(a.line).padStart(5)} | ${clipConfirmLine(a.text)}`,
+            stands: 1,
+          }))
+        : [
+            ...h.added.slice(0, 3).map((a) => ({
+              rendered: `  ${String(a.line).padStart(5)} | ${clipConfirmLine(a.text)}`,
+              stands: 1,
+            })),
+            {
+              rendered: `  … +${String(h.added.length - 4)} more added lines`,
+              stands: h.added.length - 4,
+            },
+            {
+              rendered: `  ${String(h.added[h.added.length - 1]?.line ?? h.end).padStart(5)} | ${clipConfirmLine(h.added[h.added.length - 1]?.text ?? '')}`,
+              stands: 1,
+            },
+          ];
+    for (const s of shown) {
+      if (chars + s.rendered.length + 1 <= MAX_CONFIRM_CHARS) {
+        out.push(s.rendered);
+        chars += s.rendered.length + 1;
+      } else omittedLines += s.stands;
+    }
+  }
+  const moreHunks = hunks.length - Math.min(hunks.length, MAX_CONFIRM_HUNKS);
+  if (moreHunks > 0)
+    out.push(`… +${String(moreHunks)} more changed regions (read the file to see them)`);
+  if (omittedLines > 0)
+    out.push(`… +${String(omittedLines)} more changed lines (read the file to see them)`);
   return out.join('\n');
 }
 
@@ -469,6 +642,196 @@ export async function diagnoseInMemory(
 ): Promise<Diag[]> {
   if (!onHost(ctx)) return [];
   return diagnose(ctx.jail.root, abs, before, after, timeoutMs);
+}
+
+/**
+ * Module-resolution diagnostics: legitimate mid-refactor states (the referenced module lands in a
+ * later edit), so they warn after the write via preflight instead of blocking it.
+ */
+const NON_BLOCKING_DIAG_CODES: ReadonlySet<string> = new Set(['TS2307', 'TS7016', 'TS2792']);
+
+/** Fix directions for the diagnostics an edit most often introduces; anything else gets the generic line. */
+const DIAG_FIX_HINTS: Readonly<Record<string, string>> = {
+  TS2304: 'the name is not defined here — check spelling, or add the missing import/declaration',
+  TS2552: 'the name is not defined here — check spelling, or add the missing import/declaration',
+  TS2322: 'the assigned value does not match the declared type — align one side',
+  TS2345: 'an argument does not match the parameter type — check the call against the signature',
+  TS2554: 'wrong number of arguments — check the callee signature',
+  TS2339: 'the property does not exist on that type — check the name or the type shape',
+  TS7006: 'implicit any — annotate the parameter type',
+  TS18048: 'possibly undefined — guard or narrow before use',
+  TS2532: 'possibly undefined — guard or narrow before use',
+  TS2367: 'the comparison can never hold — check the operand types',
+  TS2353: 'object literal has an unknown property — remove it or extend the type',
+  TS2741: 'a required property is missing — add it',
+  TS2739: 'required properties are missing — add them',
+  TS1005: 'syntax shape is off at this point — check brackets/commas around it',
+};
+
+const MAX_GUARD_DIAGS = 5;
+
+export interface PreWriteGuard {
+  /** Net-new diagnostics in the edited file itself: the patch must not reach disk. */
+  blocking: Diag[];
+  /** Net-new diagnostics that do not block (reverse importers, module resolution); preflight surfaces them after the write, as before. */
+  warnings: Diag[];
+}
+
+/**
+ * Pre-write diagnostic guard: compare the candidate text against the current file in memory and
+ * split net-new diagnostics into blocking (in the edited file) and warnings. Reverse-importer
+ * breakage never blocks — renaming an export is a legitimate first step whose call sites are
+ * fixed by later edits. Fails open (nothing blocking) whenever the checker cannot run or times
+ * out, preserving the previous write-then-warn behavior.
+ */
+export async function guardPreWriteDiagnostics(
+  ctx: ToolContext,
+  abs: string,
+  before: string,
+  after: string,
+  timeoutMs = DIAG_TIMEOUT_MS,
+): Promise<PreWriteGuard> {
+  const diags = await diagnoseInMemory(ctx, abs, before, after, timeoutMs);
+  const blocking = diags.filter(isBlockingDiag);
+  const warnings = diags.filter((d) => !blocking.includes(d));
+  return { blocking, warnings };
+}
+
+/**
+ * A diagnostic blocks a write only when it is a net-new type error in the written file itself:
+ * breakage in importing files and module-resolution errors stay warnings (normal mid-task).
+ */
+export function isBlockingDiag(d: Diag): boolean {
+  return d.file === undefined && !NON_BLOCKING_DIAG_CODES.has(d.code);
+}
+
+/** One blocking diagnostic as `line L: TSxxxx message — fix direction`. */
+function guardDiagRow(d: Diag): string {
+  const hint = DIAG_FIX_HINTS[d.code] ?? 'adjust the edit at this line';
+  const row = `line ${String(d.line)}: ${d.code} ${d.message} — ${hint}`;
+  return row.length > MAX_DIAG_CHARS ? `${row.slice(0, MAX_DIAG_CHARS - 1)}…` : row;
+}
+
+/** Blocking diagnostics with fix directions, capped (no snippet: tournaments aggregate several). */
+export function renderBlockingDiags(blocking: readonly Diag[]): string {
+  const rows = blocking.slice(0, MAX_GUARD_DIAGS).map(guardDiagRow);
+  const more =
+    blocking.length > MAX_GUARD_DIAGS
+      ? `\n(+${String(blocking.length - MAX_GUARD_DIAGS)} more)`
+      : '';
+  return `${rows.join('\n')}${more}`;
+}
+
+/**
+ * The rejection a tool returns instead of writing: what broke, where, and how to fix it, with the
+ * offending lines shown — the model can repair the edit in the same turn, no re-read or verify
+ * round-trip needed.
+ */
+export function renderGuardRejection(
+  path: string,
+  blocking: readonly Diag[],
+  after: string,
+): string {
+  const first = blocking[0];
+  const snippet = first ? renderAnchoredSnippet(after, first.line, 7) : '';
+  return (
+    `edit rejected before writing: it introduces ${String(blocking.length)} new type error${blocking.length > 1 ? 's' : ''} in ${path}. ` +
+    `The file on disk is unchanged. Fix the edit and re-issue it:\n${renderBlockingDiags(blocking)}\n\n${snippet}`
+  );
+}
+
+/** Total chars one write-guard rejection may return, snippet included. */
+export const MAX_GUARD_CHARS = 2_000;
+const WRITE_GUARD_SNIPPET_LINES = 11;
+const WRITE_GUARD_LINE_CHARS = 200;
+const WRITE_GUARD_MAX_DIAGS = 3;
+
+/** Short repair direction for the type errors a write most often introduces. */
+const WRITE_FIX_HINTS: Readonly<Record<string, string>> = {
+  TS2322: 'make the value match the declared type, or change the annotation',
+  TS2345: 'make the argument match the parameter type',
+  TS2339: 'the property does not exist on that type — check the name or extend the type',
+  TS2304: 'define or import this name before use',
+  TS2551: 'check the spelling — the message suggests a close name',
+  TS2554: 'match the number of arguments the callee expects',
+  TS7006: 'add a type annotation (implicit any)',
+  TS18048: 'guard against undefined before use',
+  TS18047: 'guard against null before use',
+  TS2349: 'this value is not callable — check what it holds',
+  TS2352: 'the conversion is not allowed — convert through a compatible type',
+  TS2367: 'the compared types never overlap — check the comparison',
+  TS2741: 'add the missing required property',
+  TS2739: 'add the missing required properties',
+  TS2740: 'add the missing required properties',
+  TS2559: 'the object has no properties in common with the target type',
+  TS2344: 'make the type argument satisfy its constraint',
+  TS7053: 'indexing needs an index signature or a narrower key type',
+};
+
+/**
+ * The rejection write_file returns instead of writing: the whole-file overwrite never lands, so
+ * the header says nothing was written and the rows carry fix directions plus an anchored snippet
+ * at the first error. Hard-capped at MAX_GUARD_CHARS.
+ */
+export function renderWriteGuardRejection(
+  label: string,
+  after: string,
+  blocking: readonly Diag[],
+  warnings: number,
+): string {
+  const n = blocking.length;
+  const rows = blocking.slice(0, WRITE_GUARD_MAX_DIAGS).map((d) => {
+    const hint = WRITE_FIX_HINTS[d.code] ?? 'fix this type error';
+    const row = `✗ line ${String(d.line)}: ${d.code} ${d.message} — fix: ${hint}`;
+    return row.length > WRITE_GUARD_LINE_CHARS
+      ? `${row.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…`
+      : row;
+  });
+  const more = n > WRITE_GUARD_MAX_DIAGS ? `\n(+${String(n - WRITE_GUARD_MAX_DIAGS)} more)` : '';
+  const warnNote = warnings
+    ? `\n(${String(warnings)} further warning(s) — unresolved imports or importer breakage — do not block.)`
+    : '';
+  const first = blocking[0];
+  const snippet = first
+    ? `\n\n${renderAnchoredSnippet(after, Math.max(1, first.line), WRITE_GUARD_SNIPPET_LINES, {
+        message: `${first.code} ${first.message}`,
+      })
+        .split('\n')
+        .map((l) =>
+          l.length > WRITE_GUARD_LINE_CHARS ? `${l.slice(0, WRITE_GUARD_LINE_CHARS - 1)}…` : l,
+        )
+        .join('\n')}`
+    : '';
+  const text =
+    `write rejected: the proposed content for ${label} introduces ${String(n)} type error${n === 1 ? '' : 's'} ` +
+    `the current file does not have. Nothing was written — the file on disk is unchanged. ` +
+    `Fix and retry write_file:\n${rows.join('\n')}${more}${warnNote}${snippet}`;
+  return text.length > MAX_GUARD_CHARS ? `${text.slice(0, MAX_GUARD_CHARS - 1)}…` : text;
+}
+
+/** Module-resolution codes that never block a write (alias used by the batch guard). */
+export const MODULE_RESOLUTION_CODES: ReadonlySet<string> = NON_BLOCKING_DIAG_CODES;
+
+/**
+ * Net-new diagnostics for a whole edit set with every candidate text applied at once, so a
+ * consistent cross-file change (rename + call sites) checks clean while an incomplete set
+ * flags the files left behind. Null when the checker cannot run (callers fail open to
+ * syntax-only and say so).
+ */
+export async function diagnoseBatchInMemory(
+  ctx: ToolContext,
+  files: readonly { abs: string; before: string; after: string }[],
+  timeoutMs = DIAG_TIMEOUT_MS * 2,
+): Promise<Diag[] | null> {
+  if (!onHost(ctx)) return null;
+  const tsFiles = files.filter((f) => TS_EXTENSIONS.test(f.abs));
+  if (!tsFiles.length) return null;
+  const pair = await checkTsBatch(
+    ctx.jail.root,
+    tsFiles.map((f) => ({ file: f.abs, before: f.before, after: f.after })),
+    timeoutMs,
+  );
+  return pair ? newDiags(pair.before, pair.after) : null;
 }
 
 /**

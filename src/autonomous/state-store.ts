@@ -16,8 +16,8 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { git } from '../git/git.js';
-import { blobsChanged } from './fingerprint.js';
 import { BudgetLedgerCorruptError, type LedgerEntry } from '../core/budgetGovernor.js';
+import { blobsChanged } from './fingerprint.js';
 
 export const AUTONOMOUS_DB_REL_PATH = '.omnexx/autonomous.db';
 export const GIT_NOTES_REF = 'refs/notes/omnexx-auto';

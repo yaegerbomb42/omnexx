@@ -31,6 +31,109 @@ function anchoredRows(content: string): string[] {
   return content.split('\n').filter((l) => /^\s*\d+ [a-z2-9]{2} /.test(l));
 }
 
+/** Strip the `NNNNN tag ` prefix anchored rows carry, recovering the real file text. */
+function unanchor(row: string): string {
+  return row.replace(/^\s*\d+ [a-z2-9]{2} /, '');
+}
+
+/** The anchored rows under a `lines S-E:` candidate header in a miss result. */
+function candidateRows(content: string, start: number, end: number): string[] {
+  const marker = `lines ${start}-${end}:`;
+  const at = content.indexOf(marker);
+  if (at < 0) return [];
+  return anchoredRows(content.slice(at));
+}
+
+describe('one-result recovery (no search/read turn)', () => {
+  const NEAR_DUP = [
+    'function alpha() {',
+    '  const total = price + tax;',
+    '  return total;',
+    '}',
+    '',
+    'function beta() {',
+    '  const sum = price + tax;',
+    '  return sum;',
+    '}',
+    '',
+  ].join('\n');
+
+  it('a miss whose closest window is the wrong near-duplicate still recovers in one more call', async () => {
+    const { root, ctx } = await repo('src/f.txt', NEAR_DUP);
+    // The model misremembered beta's variable as `total`: alpha's block scores higher,
+    // so a single-region miss result would point at the wrong function.
+    const miss = await strReplaceTool.run(
+      {
+        path: 'src/f.txt',
+        old_str: ['function beta() {', '  const total = price + tax;', '  return total;', '}'].join(
+          '\n',
+        ),
+        new_str: 'nope',
+      },
+      ctx,
+    );
+    expect(miss.miss).toBe(true);
+    expect(miss.content).toMatch(/Closest lines are 1-4/);
+    expect(miss.content).toMatch(/Also close \(similarity 0\.\d+\) lines 6-9:/);
+
+    // Recovery uses only the miss result: candidate 2's rows are beta's real text.
+    const betaText = candidateRows(miss.content, 6, 9).map(unanchor).join('\n');
+    expect(betaText).toContain('const sum = price + tax;');
+    const fixed = await strReplaceTool.run(
+      {
+        path: 'src/f.txt',
+        old_str: betaText,
+        new_str: betaText.replace('price + tax', 'price + tax + fee'),
+      },
+      ctx,
+    );
+    expect(fixed.isError).toBeUndefined();
+    const after = await readFile(join(root, 'src/f.txt'), 'utf8');
+    expect(after).toContain('const sum = price + tax + fee;');
+    expect(after).toContain('const total = price + tax;'); // alpha untouched
+    // 2 tool calls total (miss + corrected edit). The old single-region result showed
+    // only alpha, forcing a search/read before the corrected edit: 3 calls.
+  });
+
+  it('an ambiguous match recovers from the inline context without a read', async () => {
+    const text = [
+      'function a() {',
+      '  setupA();',
+      '  return compute(x);',
+      '}',
+      'function b() {',
+      '  setupB();',
+      '  return compute(x);',
+      '}',
+      '',
+    ].join('\n');
+    const { root, ctx } = await repo('src/f.txt', text);
+    const amb = await strReplaceTool.run(
+      { path: 'src/f.txt', old_str: '  return compute(x);', new_str: '  return compute(y);' },
+      ctx,
+    );
+    expect(amb.isError).toBe(true);
+    expect(amb.content).toMatch(/found 2 times/);
+    expect(amb.content).toContain('setupA();');
+    expect(amb.content).toContain('setupB();');
+
+    // Extend old_str with the distinguishing line the result showed for occurrence 2.
+    const fixed = await strReplaceTool.run(
+      {
+        path: 'src/f.txt',
+        old_str: '  setupB();\n  return compute(x);',
+        new_str: '  setupB();\n  return compute(y);',
+      },
+      ctx,
+    );
+    expect(fixed.isError).toBeUndefined();
+    const after = await readFile(join(root, 'src/f.txt'), 'utf8');
+    expect(after).toContain('setupB();\n  return compute(y);');
+    expect(after).toContain('setupA();\n  return compute(x);');
+    // 2 tool calls total; the old line-numbers-only error forced a read first: 3 calls.
+  });
+});
+
 describe('str_replace miss recovery', () => {
   it('returns the real lines and a replace_lines hash when indentation is not the only drift', async () => {
     const text = FILE.join('\n');
@@ -109,23 +212,26 @@ describe('str_replace miss recovery', () => {
     expect(await readFile(join(root, 'src/f.txt'), 'utf8')).toBe('same\nsame\n');
   });
 
-  it('an unrelated old_str returns a short snippet, not the whole file', async () => {
+  it('an unrelated old_str says no close match instead of dressing up a weak window', async () => {
     const lines = Array.from({ length: 80 }, (_, i) => `row ${i} ${'abc'.repeat(10)}`);
     const text = lines.join('\n');
     const { ctx } = await repo('src/f.txt', text);
     const old = ['zzzz unrelated one', 'zzzz unrelated two', 'zzzz unrelated three'].join('\n');
     const r = await strReplaceTool.run({ path: 'src/f.txt', old_str: old, new_str: 'nope' }, ctx);
-    const rows = anchoredRows(r.content);
     expect(r.miss).toBe(true);
-    expect(rows.length).toBe(3);
-    expect(rows.length).toBeLessThan(lines.length);
+    expect(r.content).toMatch(/No close match \(best similarity 0\.\d+\)/);
+    expect(r.content).not.toMatch(/expected_hash/);
+    expect(anchoredRows(r.content)).toEqual([]);
     expect(r.content).not.toContain('row 79');
+    expect(r.content.length).toBeLessThan(400);
     const longNeedle = Array.from({ length: 50 }, (_, i) => `nope ${i} qqqq`).join('\n');
     const capped = await strReplaceTool.run(
       { path: 'src/f.txt', old_str: longNeedle, new_str: 'nope' },
       ctx,
     );
-    expect(anchoredRows(capped.content).length).toBe(40);
+    expect(capped.content).toMatch(/No close match/);
+    expect(anchoredRows(capped.content)).toEqual([]);
+    expect(capped.content.length).toBeLessThan(400);
   });
 
   it('does not format a miss, and still formats a successful edit', async () => {

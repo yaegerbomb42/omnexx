@@ -141,8 +141,33 @@ const SHELL_KEYWORDS = new Set([
  * `test`, `build` and friends stay allowed — verification needs them.
  */
 const PKG_INSTALL_DENY: Record<string, ReadonlySet<string>> = {
-  npm: new Set(['install', 'i', 'ci', 'add', 'exec', 'x', 'dlx', 'create', 'update', 'upgrade', 'link', 'rebuild']),
-  pnpm: new Set(['install', 'i', 'add', 'exec', 'dlx', 'create', 'update', 'up', 'link', 'rebuild', 'fetch']),
+  npm: new Set([
+    'install',
+    'i',
+    'ci',
+    'add',
+    'exec',
+    'x',
+    'dlx',
+    'create',
+    'update',
+    'upgrade',
+    'link',
+    'rebuild',
+  ]),
+  pnpm: new Set([
+    'install',
+    'i',
+    'add',
+    'exec',
+    'dlx',
+    'create',
+    'update',
+    'up',
+    'link',
+    'rebuild',
+    'fetch',
+  ]),
   yarn: new Set(['install', 'add', 'dlx', 'create', 'upgrade', 'up', 'link', 'rebuild']),
   bun: new Set(['install', 'i', 'add', 'x', 'create', 'update', 'upgrade', 'link']),
   cargo: new Set(['install', 'add', 'update']),
@@ -345,7 +370,7 @@ class Checker {
       }
       if (kw === 'case') {
         // `case $x in label) cmd …` — drop through the first case label.
-        const label = argv.findIndex((w) => w.endsWith(")") && !w.includes('('));
+        const label = argv.findIndex((w) => w.endsWith(')') && !w.includes('('));
         if (label < 0) return ALLOW; // no command in this segment
         argv = argv.slice(label + 1);
         continue;
@@ -562,8 +587,7 @@ class Checker {
       const mod = m >= 0 ? args[m + 1] : undefined;
       if (mod !== undefined && /^pip(\d+(\.\d+)?)?$/.test(mod)) {
         const sub = pkgSubcommand(args.slice(m + 2));
-        if (sub === 'install' || sub === 'download')
-          return installDeny(`python -m pip ${sub}`);
+        if (sub === 'install' || sub === 'download') return installDeny(`python -m pip ${sub}`);
       }
       if (mod === 'ensurepip') return installDeny('python -m ensurepip');
     }
@@ -574,9 +598,7 @@ class Checker {
       );
     }
     if (name === 'find') {
-      const bad = args.find((a) =>
-        ['-exec', '-execdir', '-ok', '-okdir', '-delete'].includes(a),
-      );
+      const bad = args.find((a) => ['-exec', '-execdir', '-ok', '-okdir', '-delete'].includes(a));
       if (bad) {
         return deny(
           'exec-wrapper',

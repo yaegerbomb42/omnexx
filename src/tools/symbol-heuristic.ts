@@ -1,111 +1,126 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { statFingerprint, FingerprintCache, treeSignature } from '../guard/file-replay.js';
 import { isSecretPath } from '../security/paths.js';
 import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { distance, walk } from './did-you-mean.js';
 import { extractSymbols, type Symbol } from './outline.js';
 import { SKIP_DIRS } from './search.js';
 import {
+  buildModel,
+  candidateNames,
+  enclosingDef,
+  indexText,
+  resolveCall,
+  scanCalls,
+  signatureTypeBlocks,
+  spanOf,
+  type GoModule,
+  type IndexedFile,
+  type RepoModel,
+} from './symbol-resolve.js';
+import {
+  MAX_CALL_SITES,
   MAX_REFS,
-  MAX_TYPES,
+  MAX_UNRESOLVED,
   REF_CHARS,
+  type CallSite,
   type SourceBlock,
   type SymbolQuery,
   type SymbolRef,
   type SymbolResult,
+  type UnresolvedCall,
 } from './symbol-types.js';
 
 /**
  * read_symbol without a language service: definitions come from the outline rules (TS/JS,
- * Python, Go, Rust), bodies from brace or indent matching, call sites from `name(` on a line.
- * Approximate, but bounded and dependency-free.
+ * Python, Go, Rust), bodies from brace or indent matching, and the call graph from
+ * scope- and import-aware resolution (symbol-resolve.ts) over masked source. Calls that
+ * cannot be proven are labeled unresolved at depth 2, never guessed.
  */
 
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|go|rs)$/;
 const MAX_FILES = 3_000;
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_BODY_LINES = 400;
-const MAX_SIGNATURE_LINES = 8;
 const MAX_SUGGESTIONS = 5;
-const TYPE_KINDS = new Set(['class', 'interface', 'type', 'enum', 'item']);
-const NOT_CALLS = new Set([
-  'if',
-  'for',
-  'while',
-  'switch',
-  'catch',
-  'return',
-  'function',
-  'typeof',
-  'await',
-  'new',
-  'super',
-  'print',
-  'len',
-  'range',
-  'def',
-  'fn',
-  'func',
-]);
-const BUILTIN_TYPES = new Set([
-  'Promise',
-  'Array',
-  'ReadonlyArray',
-  'Record',
-  'Map',
-  'Set',
-  'Partial',
-  'Readonly',
-  'Required',
-  'Pick',
-  'Omit',
-  'Error',
-  'Date',
-  'RegExp',
-  'Option',
-  'Result',
-  'Vec',
-  'String',
-  'Self',
-  'None',
-  'List',
-  'Dict',
-  'Optional',
-]);
-
-interface IndexedFile {
-  file: string;
-  lines: string[];
-  symbols: Symbol[];
-}
+const SITE_CONTEXT = 2;
 
 const skipped = (rel: string): boolean => rel.split('/').some((seg) => SKIP_DIRS.has(seg));
 
-async function indexRepo(root: string): Promise<IndexedFile[]> {
-  const files = (await walk(root))
-    .filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f))
-    .slice(0, MAX_FILES);
+const TSCONFIG_RE = /(?:^|\/)tsconfig[^/]*\.json$/;
+
+function filteredCodeFiles(all: readonly string[]): string[] {
+  return all.filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f));
+}
+
+/**
+ * One signature for everything a read_symbol answer can depend on: every code
+ * file's fingerprint, every tsconfig (the language service's program shape),
+ * and the installed typescript version. Costs a walk + one stat per file —
+ * measured ~40ms on this repo vs ~370ms to re-index it.
+ */
+export async function symbolTreeSignature(root: string): Promise<string> {
+  const all = await walk(root);
+  const files = [...filteredCodeFiles(all), ...all.filter((f) => TSCONFIG_RE.test(f))];
+  const signature = await treeSignature(root, files);
+  const ts = await statFingerprint(join(root, 'node_modules/typescript/package.json'));
+  return `${signature}:${ts?.fingerprint ?? 'no-typescript'}`;
+}
+
+/**
+ * Per-file index cache: an unchanged file's lines + symbols are reused across
+ * lookups, so re-indexing after a one-file edit re-reads one file, not the
+ * repo. Bounded by entries and by total indexed chars.
+ */
+const indexCache = new FingerprintCache<IndexedFile>(MAX_FILES, 4_000_000, (f) =>
+  f.lines.reduce((sum, l) => sum + l.length + 1, 0),
+);
+let extractExecutions = 0;
+
+export const _internal = {
+  /** Files actually read + symbol-extracted (index-cache reuses excluded). */
+  extractExecutions: (): number => extractExecutions,
+  indexStats: () => indexCache.stats(),
+  resetIndexCache: (): void => {
+    indexCache.clear();
+    extractExecutions = 0;
+  },
+};
+
+async function indexRepo(root: string): Promise<{ files: IndexedFile[]; goModules: GoModule[] }> {
+  const all = await walk(root);
+  const codeFiles = filteredCodeFiles(all).slice(0, MAX_FILES);
   const read = await Promise.all(
-    files.map(async (file) => {
+    codeFiles.map(async (file) => {
       const abs = join(root, file);
-      const size = await stat(abs).then(
-        (s) => s.size,
-        () => Infinity,
-      );
-      if (size > MAX_FILE_BYTES) return undefined;
+      const stat = await statFingerprint(abs);
+      if (!stat || stat.size > MAX_FILE_BYTES) return undefined;
+      const hit = indexCache.get(abs, stat.fingerprint);
+      if (hit) return hit;
       const text = await readFile(abs, 'utf8').catch(() => undefined);
-      return text === undefined
-        ? undefined
-        : { file, lines: text.split('\n'), symbols: extractSymbols(text) };
+      if (text === undefined) return undefined;
+      extractExecutions++;
+      const indexed = indexText(file, text, extractSymbols(text));
+      indexCache.set(abs, stat.fingerprint, indexed);
+      return indexed;
     }),
   );
-  return read.filter((f): f is IndexedFile => f !== undefined);
+  const goModules: GoModule[] = [];
+  for (const file of all.filter((f) => f === 'go.mod' || f.endsWith('/go.mod'))) {
+    const text = await readFile(join(root, file), 'utf8').catch(() => '');
+    const m = /^module\s+(\S+)/m.exec(text);
+    if (m) {
+      goModules.push({
+        dir: file === 'go.mod' ? '' : file.slice(0, -'/go.mod'.length),
+        module: m[1] ?? '',
+      });
+    }
+  }
+  return { files: read.filter((f): f is IndexedFile => f !== undefined), goModules };
 }
 
 const indentOf = (line: string): number => /^\s*/.exec(line)?.[0].length ?? 0;
-/** A line without string literals and trailing comments, for brace counting. */
-const code = (line: string): string =>
-  line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '').replace(/(?:\/\/|#).*$/, '');
 
 function indentEnd(lines: readonly string[], start: number): number {
   const base = indentOf(lines[start] ?? '');
@@ -124,7 +139,7 @@ function braceEnd(lines: readonly string[], start: number): number {
   let opened = false;
   const last = Math.min(lines.length, start + MAX_BODY_LINES) - 1;
   for (let i = start; i <= last; i++) {
-    const l = code(lines[i] ?? '');
+    const l = lines[i] ?? '';
     for (const ch of l) {
       if (ch === '{') {
         depth++;
@@ -139,7 +154,7 @@ function braceEnd(lines: readonly string[], start: number): number {
 
 function blockAt(f: IndexedFile, line: number): SourceBlock {
   const start = line - 1;
-  const end = f.file.endsWith('.py') ? indentEnd(f.lines, start) : braceEnd(f.lines, start);
+  const end = f.lang === 'python' ? indentEnd(f.lines, start) : braceEnd(f.masked, start);
   return { file: f.file, start: line, end: end + 1, lines: f.lines.slice(start, end + 1) };
 }
 
@@ -163,55 +178,116 @@ function definitions(files: readonly IndexedFile[], name: string, kinds?: Set<st
   );
 }
 
-function signatureOf(def: SourceBlock): string {
-  const end = def.lines.findIndex((l) => l.includes('{') || /:\s*$/.test(l));
-  return def.lines.slice(0, end < 0 ? MAX_SIGNATURE_LINES : end + 1).join('\n');
+const sameDef = (a: { f: IndexedFile; s: Symbol }, b: { f: IndexedFile; s: Symbol }): boolean =>
+  a.f.file === b.f.file && a.s.line === b.s.line;
+
+interface Neighborhood {
+  callees: { ref: SymbolRef; block: SourceBlock }[];
+  callers: SymbolRef[];
+  sites: CallSite[];
+  siteTotal: number;
+  unresolved: UnresolvedCall[];
+  unresolvedTotal: number;
 }
 
-function signatureTypes(files: readonly IndexedFile[], def: SourceBlock, self: string) {
-  const names = new Set(signatureOf(def).match(/\b[A-Z]\w*\b/g) ?? []);
-  const out: SourceBlock[] = [];
-  for (const name of names) {
-    if (name === self || BUILTIN_TYPES.has(name)) continue;
-    const hit = definitions(files, name, TYPE_KINDS)[0];
-    if (hit) out.push(blockAt(hit.f, hit.s.line));
-    if (out.length >= MAX_TYPES) break;
-  }
-  return out;
-}
+/** Proven callees, callers and call sites of a definition, plus labeled unknowns. */
+function neighborhood(
+  model: RepoModel,
+  target: { f: IndexedFile; s: Symbol },
+  defBlock: SourceBlock,
+): Neighborhood {
+  const callees: { ref: SymbolRef; block: SourceBlock }[] = [];
+  const calleeSeen = new Set<string>();
+  const unresolved: UnresolvedCall[] = [];
+  const unresSeen = new Set<string>();
+  const addUnresolved = (u: UnresolvedCall): void => {
+    const key = u.site ? `site:${u.file}:${String(u.line)}` : `callee:${u.name}:${u.reason}`;
+    if (unresSeen.has(key)) return;
+    unresSeen.add(key);
+    unresolved.push(u);
+  };
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function callers(files: readonly IndexedFile[], def: SourceBlock, name: string): SymbolRef[] {
-  const call = new RegExp(`\\b${escapeRe(name)}\\s*\\(`);
-  const out = new Map<string, SymbolRef>();
-  for (const f of files) {
-    const defLines = new Set(f.symbols.map((s) => s.line));
-    f.lines.forEach((l, i) => {
-      const n = i + 1;
-      if (!call.test(l) || defLines.has(n)) return;
-      if (f.file === def.file && n >= def.start && n <= def.end) return;
-      const enclosing = f.symbols.filter((s) => s.line <= n).at(-1);
-      const r = refOf(f, enclosing?.line ?? n);
-      out.set(`${r.file}:${String(r.line)}`, r);
-    });
-  }
-  return [...out.values()];
-}
-
-function callees(files: readonly IndexedFile[], def: SourceBlock, name: string): SymbolRef[] {
-  const out = new Map<string, SymbolRef>();
-  for (const l of def.lines.slice(1)) {
-    for (const m of code(l).matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
-      const callee = m[1] ?? '';
-      if (callee === name || NOT_CALLS.has(callee) || out.has(callee)) continue;
-      const hit = definitions(files, callee)[0];
-      if (hit) out.set(callee, refOf(hit.f, hit.s.line));
+  for (const hit of scanCalls(target.f, defBlock.start, defBlock.end)) {
+    const res = resolveCall(model, target.f, hit);
+    if (res.kind === 'def') {
+      if (sameDef(res, target)) continue; // recursion is not a callee of itself
+      const key = `${res.f.file}:${String(res.s.line)}`;
+      if (!calleeSeen.has(key)) {
+        calleeSeen.add(key);
+        callees.push({ ref: refOf(res.f, res.s.line), block: blockAt(res.f, res.s.line) });
+      }
+    } else if (res.kind === 'unresolved') {
+      addUnresolved({
+        name: hit.name,
+        reason: res.reason,
+        file: target.f.file,
+        line: hit.line,
+        site: false,
+      });
+    } else if (res.kind === 'shadowed' && res.namesake) {
+      addUnresolved({
+        name: hit.name,
+        reason: res.reason,
+        file: target.f.file,
+        line: hit.line,
+        site: false,
+      });
     }
   }
-  return [...out.values()];
+
+  const sites: CallSite[] = [];
+  const callerRefs = new Map<string, SymbolRef>();
+  const targetSpan = spanOf(target.s);
+  for (const f of model.files) {
+    const names = new Set(candidateNames(model, f, target));
+    for (const hit of scanCalls(f, 1, f.lines.length)) {
+      if (!names.has(hit.name)) continue;
+      if (f.file === target.f.file && hit.line >= targetSpan.start && hit.line <= targetSpan.end) {
+        continue;
+      }
+      const res = resolveCall(model, f, hit);
+      if (res.kind === 'def' && sameDef(res, target)) {
+        const from = Math.max(1, hit.line - SITE_CONTEXT);
+        const to = Math.min(f.lines.length, hit.line + SITE_CONTEXT);
+        sites.push({
+          line: hit.line,
+          context: { file: f.file, start: from, end: to, lines: f.lines.slice(from - 1, to) },
+        });
+        const enclosing = enclosingDef(f, hit.line);
+        const ref = refOf(f, enclosing?.line ?? hit.line);
+        callerRefs.set(`${ref.file}:${String(ref.line)}`, ref);
+      } else if (res.kind === 'unresolved') {
+        addUnresolved({
+          name: hit.name,
+          reason: `call site candidate: ${res.reason}`,
+          file: f.file,
+          line: hit.line,
+          site: true,
+        });
+      } else if (res.kind === 'shadowed') {
+        addUnresolved({
+          name: hit.name,
+          reason: `call site candidate: ${res.reason}`,
+          file: f.file,
+          line: hit.line,
+          site: true,
+        });
+      }
+    }
+  }
+  sites.sort((a, b) => compareCodeUnits(a.context.file, b.context.file) || a.line - b.line);
+  unresolved.sort(
+    (a, b) =>
+      Number(a.site) - Number(b.site) || compareCodeUnits(a.file, b.file) || a.line - b.line,
+  );
+  return {
+    callees,
+    callers: [...callerRefs.values()],
+    sites: sites.slice(0, MAX_CALL_SITES),
+    siteTotal: sites.length,
+    unresolved: unresolved.slice(0, MAX_UNRESOLVED),
+    unresolvedTotal: unresolved.length,
+  };
 }
 
 /** Up to five symbol names in the repo close to `name`. */
@@ -231,25 +307,72 @@ function suggestions(files: readonly IndexedFile[], name: string): string[] {
     .map(({ n }) => n);
 }
 
-export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
-  const files = await indexRepo(root);
+export interface HeuristicDef {
+  file: string;
+  line: number;
+  kind: string;
+  text: string;
+}
+
+/**
+ * Definitions of `name` by the same outline rules read_symbol uses, so rename_symbol's
+ * heuristic path finds exactly the definitions read_symbol would report.
+ */
+export async function findHeuristicDefs(
+  root: string,
+  name: string,
+  path?: string,
+): Promise<{ defs: HeuristicDef[]; suggestions: string[] }> {
+  const { files } = await indexRepo(root);
+  const defs = definitions(files, name)
+    .filter(({ f }) => inPath(f.file, path))
+    .map(({ f, s }) => ({ file: f.file, line: s.line, kind: s.kind, text: refOf(f, s.line).text }));
+  return { defs, suggestions: defs.length ? [] : suggestions(files, name) };
+}
+
+function findSymbol(
+  repo: { files: IndexedFile[]; goModules: GoModule[] },
+  q: SymbolQuery,
+): SymbolResult {
+  const { files, goModules } = repo;
   const found = definitions(files, q.symbol).filter(({ f }) => inPath(f.file, q.path));
   if (!found.length) return { kind: 'missing', suggestions: suggestions(files, q.symbol) };
   const first = found[0];
   if (found.length > 1 || !first) {
     return { kind: 'ambiguous', candidates: found.map(({ f, s }) => refOf(f, s.line)) };
   }
+  const model = buildModel(files, goModules);
   const def = blockAt(first.f, first.s.line);
-  const up = q.depth ? callers(files, def, q.symbol) : [];
-  const down = q.depth ? callees(files, def, q.symbol) : [];
+  const types = signatureTypeBlocks(model, first.f, first.s, (f, s) => blockAt(f, s.line));
+  const hood = q.depth
+    ? neighborhood(model, first, def)
+    : { callees: [], callers: [], sites: [], siteTotal: 0, unresolved: [], unresolvedTotal: 0 };
   return {
     kind: 'found',
     engine: 'heuristic',
     def,
-    types: signatureTypes(files, def, q.symbol),
-    callers: up.slice(0, MAX_REFS),
-    callees: down.slice(0, MAX_REFS),
-    callerTotal: up.length,
-    calleeTotal: down.length,
+    types,
+    callers: hood.callers.slice(0, MAX_REFS),
+    callees: hood.callees.slice(0, MAX_REFS).map((c) => c.ref),
+    callerTotal: hood.callers.length,
+    calleeTotal: hood.callees.length,
+    calleeBodies: q.depth === 2 ? hood.callees.slice(0, MAX_REFS).map((c) => c.block) : [],
+    callSites: q.depth === 2 ? hood.sites : [],
+    callSiteTotal: q.depth === 2 ? hood.siteTotal : 0,
+    unresolved: q.depth === 2 ? hood.unresolved : [],
+    unresolvedTotal: q.depth === 2 ? hood.unresolvedTotal : 0,
   };
+}
+
+export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
+  return findSymbol(await indexRepo(root), q);
+}
+
+/** Several lookups over one repo index, in query order. */
+export async function readSymbolsHeuristic(
+  root: string,
+  qs: readonly SymbolQuery[],
+): Promise<SymbolResult[]> {
+  const repo = await indexRepo(root);
+  return qs.map((q) => findSymbol(repo, q));
 }

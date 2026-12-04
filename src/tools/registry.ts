@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import type { ToolSpec } from '../providers/types.js';
 import { bashTool, readLogTool } from './bash.js';
+import { applyPatchTool } from './apply-patch.js';
 import { multiEditTool, strReplaceTool, writeFileTool } from './edit.js';
+import { moveSymbolTool } from './move-symbol.js';
 import { outlineTool } from './outline.js';
 import { readSymbolTool } from './read-symbol.js';
+import { renameSymbolTool } from './rename-symbol.js';
 import { readTool } from './read.js';
 import { replaceLinesTool } from './replace-lines.js';
 import { contextTool } from './context.js';
@@ -29,10 +32,13 @@ export const WORKER_TOOLS: readonly Tool[] = [
   readTool,
   outlineTool,
   readSymbolTool,
+  renameSymbolTool,
   searchTool,
   strReplaceTool,
   multiEditTool,
   replaceLinesTool,
+  moveSymbolTool,
+  applyPatchTool,
   writeFileTool,
   bashTool,
   readLogTool,
@@ -57,7 +63,12 @@ export const READ_ONLY_TOOLS: readonly Tool[] = WORKER_TOOLS.filter((t) => t.rea
  * their schemas would only invite dead calls. (fsm-mask, ts-check, test-digest and
  * the AST cache are internal helpers of other tools, not exposed tools themselves.)
  */
-export const CODE_ONLY_TOOLS: ReadonlySet<string> = new Set(['outline', 'read_symbol']);
+export const CODE_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'outline',
+  'read_symbol',
+  'rename_symbol',
+  'move_symbol',
+]);
 
 /** Drop the code-only tools when the run's work domain is "general"; identity for "swe". */
 export function forDomain(tools: readonly Tool[], config: OmnexxConfig): readonly Tool[] {

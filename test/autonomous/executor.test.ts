@@ -25,7 +25,11 @@ import type { QueuedTask } from '../../src/autonomous/state-store.js';
 import type { TaskExecutionPlan, ToolCallRecord } from '../../src/autonomous/daemon.js';
 import type { DaemonUsageReport } from '../../src/autonomous/budget-gate.js';
 import { BudgetRefusalError, createBudgetEnforcer } from '../../src/autonomous/budget-gate.js';
-import { DaemonBudgetGovernor, MemoryBudgetLedger } from '../../src/core/budgetGovernor.js';
+import {
+  DaemonBudgetGovernor,
+  DEFAULT_DAEMON_CAPS,
+  MemoryBudgetLedger,
+} from '../../src/core/budgetGovernor.js';
 import type { ResolvedModel } from '../../src/providers/pricing.js';
 import {
   AgentTaskExecutor,
@@ -468,7 +472,7 @@ describe('AgentTaskExecutor', () => {
         config,
         logger: silent,
         turnTimeoutMs: 30,
-        budget: createBudgetEnforcer(governor),
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
       });
       const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
       expect(result.error?.message).toMatch(/timed out/);
@@ -496,7 +500,7 @@ describe('AgentTaskExecutor', () => {
         models: [pricedModel('good-model')],
         config,
         logger: silent,
-        budget: createBudgetEnforcer(governor),
+        budget: createBudgetEnforcer(governor, { ...DEFAULT_DAEMON_CAPS, taskHardTokens: 10 }, ledger),
       });
       await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toBeInstanceOf(
         BudgetRefusalError,
@@ -523,7 +527,7 @@ describe('AgentTaskExecutor', () => {
         models: [pricedModel('good-model')],
         config,
         logger: silent,
-        budget: createBudgetEnforcer(governor),
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
       });
       const result = await executor.executeTurn(task, plan, 1, signal, onToolCall);
       expect(result.done).toBe(true);
@@ -547,14 +551,15 @@ describe('AgentTaskExecutor', () => {
       }
       const provider = new ScriptedProvider([textReply('done')]);
       const config = defaultConfig({});
-      const governor = new DaemonBudgetGovernor({ ledger: new CorruptLedger(), priceCard: {} });
+      const ledger = new CorruptLedger();
+      const governor = new DaemonBudgetGovernor({ ledger, priceCard: {} });
       executor = new AgentTaskExecutor({
         repoRoot: repo,
         provider,
         models: [pricedModel('good-model')],
         config,
         logger: silent,
-        budget: createBudgetEnforcer(governor),
+        budget: createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger),
       });
       await expect(executor.executeTurn(task, plan, 1, signal, onToolCall)).rejects.toMatchObject({
         name: 'BudgetRefusalError',
@@ -1008,10 +1013,7 @@ describe('AgentTaskExecutor sandbox wiring (daemon-v2)', () => {
     const runtime = makeRuntime();
     const factoryArgs: { worktree: string; tmpDir: string }[] = [];
     const { executor } = buildExecutor(
-      [
-        toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hi' } }]),
-        textReply('done'),
-      ],
+      [toolReply([{ id: 'c1', name: 'bash', input: { command: 'echo hi' } }]), textReply('done')],
       { runtime, factoryArgs },
     );
     await executor.executeTurn(task, plan, 1, signal, onToolCall);
@@ -1050,8 +1052,12 @@ describe('AgentTaskExecutor sandbox wiring (daemon-v2)', () => {
       scratch: [] as string[],
       denyPackageInstalls: true,
     };
-    expect(checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: false }).allowed).toBe(false);
-    expect(checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: true }).allowed).toBe(true);
+    expect(
+      checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: false }).allowed,
+    ).toBe(false);
+    expect(
+      checkDaemonCommand('curl https://example.com', { ...base, allowNetwork: true }).allowed,
+    ).toBe(true);
     expect(checkDaemonCommand('npm install', { ...base, allowNetwork: true }).allowed).toBe(false);
   });
 });

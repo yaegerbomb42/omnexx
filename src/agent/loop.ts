@@ -16,6 +16,12 @@ import {
   type TokenRatios,
 } from '../core/token-calibration.js';
 import { applyTokenRatio, estimateTokens } from '../core/tokens.js';
+import {
+  deadEndArgsHash,
+  extractTargetPath,
+  normalizeErrorSig,
+  type DoomLedger,
+} from '../core/doom-breaker.js';
 import { preflight, type BudgetStop } from '../guard/budget.js';
 import type { TaskGovernor } from '../guard/task-governor.js';
 import { costUsd, type ResolvedModel } from '../providers/pricing.js';
@@ -265,6 +271,11 @@ export interface LoopDeps {
   strategy?: Strategy;
   tools: readonly Tool[];
   toolCtx: ToolContext;
+  /**
+   * Negative-constraint ledger: recorded dead-end calls are answered locally instead of
+   * re-executed. Owned by the caller (run state / chat session) so it survives cycles.
+   */
+  deadEnds?: DoomLedger;
   /** Lazy tool discovery state (persists across context compaction). */
   loadedToolsState?: LoadedToolsState | null;
   budget: OmnexxConfig['budget'];
@@ -733,6 +744,7 @@ export async function runAgentLoop(
       if (plan.compactedMessages) {
         messages = plan.compactedMessages;
         pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+        deps.toolCtx.symbolLease?.reset();
         pendingFold = true;
         deps.events.emit('kernel.gc', {
           turn: turns,
@@ -817,6 +829,7 @@ export async function runAgentLoop(
           pendingFold = true;
           // Evict read dedup only for files whose read results fell out of the kept tail.
           pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+          deps.toolCtx.symbolLease?.reset();
           rolling.onNote?.(condensed.note, turns);
           deps.events.emit('context.condensed', {
             turn: turns,
@@ -848,8 +861,10 @@ export async function runAgentLoop(
         deps.compaction.summarize,
         ({ kind, ...rest }) => {
           // Evict read dedup only for files whose read results fell out of the kept tail.
-          if (kind === 'cleared' || kind === 'compacted')
+          if (kind === 'cleared' || kind === 'compacted') {
             pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+            deps.toolCtx.symbolLease?.reset();
+          }
           deps.events.emit(`context.${kind}`, { turn: turns, ...rest });
         },
       );
@@ -982,10 +997,7 @@ export async function runAgentLoop(
               potential: Number(choice.currentPotential.toFixed(3)),
               stalls: consecutiveStalls,
             });
-            if (
-              choice.best.id === 'micro_patch' &&
-              deps.hamiltonian.microModels?.length
-            ) {
+            if (choice.best.id === 'micro_patch' && deps.hamiltonian.microModels?.length) {
               turnModels = deps.hamiltonian.microModels;
             } else if (
               choice.best.id === 'planner_step' &&
@@ -1023,13 +1035,12 @@ export async function runAgentLoop(
             : rawOrder;
           const warmPrimary = Boolean(
             lastWarmRef &&
-              order[0] &&
-              `${order[0].provider}:${order[0].id}` === lastWarmRef &&
-              lastPreviousPrompt >= 3_000,
+            order[0] &&
+            `${order[0].provider}:${order[0].id}` === lastWarmRef &&
+            lastPreviousPrompt >= 3_000,
           );
           const baseHedgeMs =
-            deps.hedgeDelayMs ??
-            (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
+            deps.hedgeDelayMs ?? (hamiltonianAction === 'micro_patch' ? DEFAULT_HEDGE_DELAY_MS : 0);
           const hedgeMs = warmPrimary
             ? Math.round(baseHedgeMs * (WARM_HEDGE_DELAY_MS / DEFAULT_HEDGE_DELAY_MS))
             : baseHedgeMs;
@@ -1054,7 +1065,8 @@ export async function runAgentLoop(
               continue;
             }
             // Use terminal prefix lock convention on the final or conclude turn to preserve KV cache warmth
-            const isTerminalTurn = turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
+            const isTerminalTurn =
+              turns >= deps.budget.max_turns_per_cycle - 1 || forceConcludeTurn;
             const buildReq = (cand: (typeof order)[number]) =>
               turnRequest(
                 liveCtx,
@@ -1258,6 +1270,7 @@ export async function runAgentLoop(
                 messages = folded;
                 pendingFold = true;
                 pruneReadCacheToSurviving(deps.toolCtx.reads, messages);
+                deps.toolCtx.symbolLease?.reset();
                 deps.events.emit('context.overflow_recovered', {
                   turn: turns,
                   beforeTokens,
@@ -1527,6 +1540,20 @@ export async function runAgentLoop(
           ? normalizeVerifyCommand(shellCmd)
           : '';
       const isReadOnlyVerifyShell = verifyNormCmd.length > 0;
+      // Negative-constraint ledger identity for this call: checked before execution,
+      // recorded/resolved after. The resolved tool name keys the entry (aliases collapse).
+      const deadEnd = deps.deadEnds
+        ? {
+            target: extractTargetPath(
+              tool?.name ?? call.name,
+              call.input,
+              deps.toolCtx.jail.resolve('.', 'read'),
+            ),
+            hash: deadEndArgsHash(call.input),
+          }
+        : undefined;
+      let deadEndBlocked = false;
+      let ledgerSkip = false;
       const mutationTool = tool?.readOnly !== true && !isReadOnlyVerifyShell;
       const toolStart = deps.clock.now();
       deps.events.emit('tool.start', {
@@ -1540,7 +1567,22 @@ export async function runAgentLoop(
         ),
       });
       if (!tool) {
-        content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        // An invented name repeated verbatim is a dead end like any other.
+        const block =
+          deps.deadEnds && deadEnd
+            ? deps.deadEnds.check(call.name, deadEnd.hash, deadEnd.target)
+            : undefined;
+        if (block) {
+          deadEndBlocked = true;
+          deps.events.emit('tool.dead_end', {
+            tool: call.name,
+            path: deadEnd?.target,
+            turn: turns,
+          });
+          content = block;
+        } else {
+          content = `unknown tool ${call.name}; the tools are: ${[...byName.keys()].join(', ')}${byName.has('bash') ? ' (list files with bash, e.g. `ls -R src`)' : ' (you cannot run commands here; list files with search)'}`;
+        }
         isError = true;
       } else {
         const prepare = (v: unknown) => (tool.normalize ? tool.normalize(v) : v);
@@ -1597,13 +1639,30 @@ export async function runAgentLoop(
           if (refused) {
             content = `refused: ${hint}`;
             isError = true;
+            // A deadline refusal is transient state, not a dead end: never recorded.
+            ledgerSkip = true;
           } else {
             // --- Turn-efficiency short-circuits (neither runs the underlying tool) ---
+            // Negative-constraint ledger: an identical call already failed; answer from
+            // the record instead of paying another round trip for the same failure.
+            let deadEndBlock: string | undefined;
+            if (deps.deadEnds && deadEnd) {
+              deadEndBlock = deps.deadEnds.check(tool.name, deadEnd.hash, deadEnd.target);
+              if (deadEndBlock) {
+                deadEndBlocked = true;
+                deps.events.emit('tool.dead_end', {
+                  tool: tool.name,
+                  path: deadEnd.target,
+                  turn: turns,
+                });
+              }
+            }
             let shortCircuit: string | undefined;
             let shortCircuitError = false;
-            const callSig = DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
-              ? `${tool.name}::${stableJsonStringify(parsed.data)}`
-              : undefined;
+            const callSig =
+              !deps.deadEnds && DETERMINISTIC_FAIL_CACHE_TOOLS.has(tool.name)
+                ? `${tool.name}::${stableJsonStringify(parsed.data)}`
+                : undefined;
             if (callSig !== undefined) {
               const priorErr = failedDeterministicCalls.get(callSig);
               if (priorErr !== undefined) {
@@ -1639,11 +1698,15 @@ export async function runAgentLoop(
                   });
                 } else if (verificationCoalescer.decide(cmd, toolSeq, lastMutationSeq) === 'skip') {
                   shortCircuit =
-                    '[harness:verification] this exact verification ran green on the current tree already (no changes since); proceeding without re-running.';
+                    '[harness:verification] this exact verification already ran on the current tree (no changes since); adjust or edit before re-running.';
                 }
               }
             }
-            if (shortCircuit) {
+            if (deadEndBlock) {
+              content = deadEndBlock;
+              isError = true;
+              miss = false;
+            } else if (shortCircuit) {
               content = shortCircuit;
               isError = shortCircuitError;
               miss = false;
@@ -1803,6 +1866,25 @@ export async function runAgentLoop(
           kernelConstraints.push(rolled.constraint);
         }
       }
+      // Ledger bookkeeping: a real failure becomes a dead end; a success clears one.
+      // Short-circuited calls already counted their block in check(); refusals skip.
+      if (deps.deadEnds && deadEnd && !deadEndBlocked && !ledgerSkip) {
+        if (isError) {
+          deps.deadEnds.record(
+            {
+              tool: tool?.name ?? call.name,
+              args: deadEnd.hash,
+              result: normalizeErrorSig(content),
+            },
+            { targetPath: deadEnd.target, turn: turns },
+          );
+        } else {
+          deps.deadEnds.resolve(tool?.name ?? call.name, deadEnd.hash, deadEnd.target);
+          if (mutationTool && !shellCmd) {
+            deps.deadEnds.clearAfterWrite();
+          }
+        }
+      }
       return {
         type: 'tool_result',
         toolUseId: call.id,
@@ -1824,6 +1906,24 @@ export async function runAgentLoop(
       } catch (err) {
         if (err instanceof StopRequested) throw err;
         const message = err instanceof Error ? err.message : String(err);
+        // A throw is a failure too: record it so an identical retry short-circuits.
+        if (deps.deadEnds) {
+          deps.deadEnds.record(
+            {
+              tool: call.name,
+              args: deadEndArgsHash(call.input),
+              result: normalizeErrorSig(message),
+            },
+            {
+              targetPath: extractTargetPath(
+                call.name,
+                call.input,
+                deps.toolCtx.jail.resolve('.', 'read'),
+              ),
+              turn: turns,
+            },
+          );
+        }
         return {
           type: 'tool_result',
           toolUseId: call.id,
@@ -1853,7 +1953,13 @@ export async function runAgentLoop(
         return true;
       return false;
     };
-    if (!batchHinted && !changedSomething && lone && EXPLORE_TOOLS.has(lone.name) && !isBatchedCall(lone)) {
+    if (
+      !batchHinted &&
+      !changedSomething &&
+      lone &&
+      EXPLORE_TOOLS.has(lone.name) &&
+      !isBatchedCall(lone)
+    ) {
       batchHinted = true;
       results.push({ type: 'text', text: BATCH_HINT });
       deps.events.emit('loop.batch_hint', { turn: turns, tool: lone.name });

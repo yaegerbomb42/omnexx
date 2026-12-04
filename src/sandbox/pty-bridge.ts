@@ -331,9 +331,15 @@ class ChildPtyBackend implements PtyBackend {
     // the child's exit raises EPIPE asynchronously, and an 'error' event
     // with no listener crashes the whole host process. These stay attached
     // for the child's lifetime; real failures still surface via 'exit'.
-    child.stdin.on('error', () => undefined);
-    child.stdout.on('error', () => undefined);
-    child.stderr.on('error', () => undefined);
+    child.stdin.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stdout.on('error', () => {
+      /* swallow EPIPE */
+    });
+    child.stderr.on('error', () => {
+      /* swallow EPIPE */
+    });
     child.stdout.on('data', (buf: Buffer) => {
       this.emitData(buf.toString('utf8'));
     });
@@ -593,19 +599,20 @@ export class PtyBridge {
       await this.exitedPromiseOrCreate();
       return this.finalInfo();
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
     const timedOut = await Promise.race([
       this.exitedPromiseOrCreate().then(() => false),
       new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
+        timerRef.current = setTimeout(() => {
           resolve(true);
         }, timeoutMs);
-        timer.unref();
+        timerRef.current.unref();
       }),
     ]);
-    if (timer !== undefined) clearTimeout(timer);
-    // `this.exited` (getter), not the field: the exit handler flips the
-    // field while this method awaits, which field narrowing cannot see.
+    clearTimeout(timerRef.current);
+    // `exited` (the getter), not `_exited`: the exit may have landed while
+    // the race was in flight, and a clean exit must not be re-reported as
+    // a timeout death.
     if (!timedOut || this.exited) return this.finalInfo();
     this._timedOut = true;
     await this.terminate();
@@ -699,8 +706,10 @@ export class PtyBridge {
     this._exited = true;
     this.exitInfo = info;
     this._exitCode = info.exitCode;
-    // A naturally-exited process leaves the registry at once; dispose()
-    // unregisters only what is still registered.
+    // A naturally-exited process leaves the registry at once: its pid may
+    // be recycled by an unrelated process, and a lingering entry would
+    // hand the reaper a pid it must never signal. dispose() unregisters
+    // only what is still registered.
     this.unregisterOnce();
     const final = this.finalInfo();
     for (const cb of this.exitCbs) cb(final);

@@ -99,4 +99,19 @@ describe('PersistentLspClient with mock JSON-RPC streams', () => {
   it('singleton manager exists', () => {
     expect(lspClientManager).toBeInstanceOf(LspClientManager);
   });
+
+  it('fails closed immediately when the LSP binary is missing instead of waiting timeoutMs', async () => {
+    const client = new PersistentLspClient({
+      root: '/tmp/proj',
+      language: 'python',
+      command: '__nonexistent_omnexx_lsp_bin__',
+      args: ['--stdio'],
+      timeoutMs: 3_000,
+    });
+    const t0 = Date.now();
+    await client.start();
+    const diags = await client.diagnostics('file:///tmp/proj/a.py', 3_000);
+    expect(diags).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
 });

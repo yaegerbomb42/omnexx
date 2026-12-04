@@ -12,24 +12,47 @@
  * Migration: on first construction, any existing JSON ledger is imported
  * (strictly validated) and renamed aside; the JSON file is a migration
  * source for that one boot only and is never written again. A corrupt
- * JSON ledger fails closed exactly like the JSON ledger did: the file is
- * quarantined by {@link JsonFileBudgetLedger}, a corruption flag is
- * persisted in `budget_ledger_meta`, and every read/write throws
- * {@link BudgetLedgerCorruptError} until a human repairs the quarantine
- * and calls {@link SqliteBudgetLedger.clearJsonCorruption}.
+ * JSON ledger fails closed: the file is quarantined to
+ * `budget_ledger.json.corrupt-<stamp>-<rand>` with a `.corrupt` marker, a
+ * corruption flag is persisted in `budget_ledger_meta`, and every
+ * read/write throws {@link BudgetLedgerCorruptError} until a human repairs
+ * the quarantine and calls {@link SqliteBudgetLedger.clearJsonCorruption}.
+ * (The JSON read is done here, strictly, rather than via
+ * `JsonFileBudgetLedger.entries()`, which silently drops malformed
+ * entries — a migrated ledger must never lose spend silently.)
  *
  * Fail-closed contract: any store read/write failure (malformed row,
  * unreadable DB, store not open) surfaces as
  * {@link BudgetLedgerCorruptError}, which the gate turns into not-ok and
  * the call path turns into a budget refusal — never zero spend.
  */
-import { existsSync, renameSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import {
   BudgetLedgerCorruptError,
-  JsonFileBudgetLedger,
   type BudgetLedger,
   type LedgerEntry,
 } from '../core/budgetGovernor.js';
+
+export { BudgetLedgerCorruptError };
+
+/**
+ * Strict shape check for one ledger entry. Every field must be present and
+ * well-typed, numbers finite and non-negative — a single malformed entry
+ * poisons the ledger (returns null) rather than slipping NaN/Infinity into
+ * the governor's sums, where every cap comparison would silently pass.
+ */
+export function validateLedgerEntry(raw: unknown): LedgerEntry | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const e = raw as Record<string, unknown>;
+  const { at, usd, tokens, taskId, shipped } = e;
+  if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof taskId !== 'string') return null;
+  if (typeof shipped !== 'boolean') return null;
+  return { at, usd, tokens, taskId, shipped };
+}
 
 /** The slice of the state store the SQLite ledger needs (structural). */
 export interface BudgetLedgerStore {
@@ -124,7 +147,7 @@ export class SqliteBudgetLedger implements BudgetLedger {
     }
     let entries: LedgerEntry[];
     try {
-      entries = new JsonFileBudgetLedger(jsonPath).entries();
+      entries = readJsonLedgerStrict(jsonPath);
     } catch (err) {
       if (err instanceof BudgetLedgerCorruptError) {
         this.store.setBudgetLedgerMeta(MIGRATION_KEY, 'corrupt');
@@ -148,4 +171,74 @@ export class SqliteBudgetLedger implements BudgetLedger {
       // Best effort: the meta flag already prevents re-import.
     }
   }
+}
+
+/**
+ * Read a JSON budget ledger strictly: bad JSON, a non-array root, or one
+ * malformed entry quarantines the file (rename + `.corrupt` marker) and
+ * throws {@link BudgetLedgerCorruptError}. A missing file is an empty
+ * ledger.
+ */
+function readJsonLedgerStrict(path: string): LedgerEntry[] {
+  const markerPath = `${path}.corrupt`;
+  if (existsSync(markerPath)) {
+    throw new BudgetLedgerCorruptError(
+      path,
+      'previously quarantined; inspect the .corrupt-* file, restore or repair the ledger, ' +
+        'then remove the .corrupt marker to recover',
+    );
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw quarantineJsonLedger(path, `unreadable ledger: ${(err as Error).message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw quarantineJsonLedger(path, `invalid JSON: ${(err as Error).message}`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw quarantineJsonLedger(path, 'ledger root is not an array');
+  }
+  const entries: LedgerEntry[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const entry = validateLedgerEntry(parsed[i]);
+    if (entry === null) {
+      throw quarantineJsonLedger(path, `entry ${i} is malformed: ${JSON.stringify(parsed[i])}`);
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** Quarantine the corrupt JSON file, leave the fail-closed marker, log loudly. */
+function quarantineJsonLedger(path: string, reason: string): BudgetLedgerCorruptError {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const quarantinedTo = `${path}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
+  let moved: string | undefined;
+  try {
+    renameSync(path, quarantinedTo);
+    moved = quarantinedTo;
+  } catch {
+    // The file may already be gone; the marker below still keeps reads fail-closed.
+  }
+  try {
+    writeFileSync(
+      `${path}.corrupt`,
+      `${JSON.stringify({ at: Date.now(), reason, quarantinedTo: moved ?? null }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Marker write failed; the thrown error still fails this read closed.
+  }
+  console.error(
+    `[omnexx] BUDGET LEDGER CORRUPT at ${path}: ${reason}. ` +
+      `Quarantined to ${moved ?? '(rename failed)'}. ` +
+      `Budget enforcement is fail-closed until a human inspects the quarantine and removes ${path}.corrupt.`,
+  );
+  return new BudgetLedgerCorruptError(path, reason, moved);
 }

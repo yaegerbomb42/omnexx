@@ -786,7 +786,20 @@ ${entry.description}`;
           .filter(
             (w) =>
               w.length >= 3 &&
-              !['mcp', 'server', 'com', 'io', 'org', 'net', 'api', 'app', 'cli', 'tool', 'tools', 'official'].includes(w),
+              ![
+                'mcp',
+                'server',
+                'com',
+                'io',
+                'org',
+                'net',
+                'api',
+                'app',
+                'cli',
+                'tool',
+                'tools',
+                'official',
+              ].includes(w),
           );
         return slug.some((tok) => queryWords.has(tok));
       };

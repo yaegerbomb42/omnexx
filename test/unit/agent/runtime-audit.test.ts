@@ -994,4 +994,32 @@ describe('Subsystem 1 audit: process cleanup — failed spawns must never signal
     expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
     expect(unregister).toHaveBeenCalledWith(4243);
   });
+
+  it('dispose escalates to SIGKILL when the backend ignores SIGTERM (fake backend)', async () => {
+    const kills: string[] = [];
+    const fakeBackend: PtyBackend = {
+      pid: 4242,
+      exitCode: null,
+      write: () => undefined,
+      endInput: () => undefined,
+      resize: () => undefined,
+      onData: () => () => undefined,
+      onExit: () => () => undefined,
+      kill: (signal: NodeJS.Signals = 'SIGTERM') => {
+        kills.push(signal);
+        // Never exits: SIGTERM is ignored, so dispose must escalate.
+      },
+    };
+    const register = vi.fn<(entry: ChildEntry) => void>();
+    const unregister = vi.fn<(pid: number) => void>();
+    const bridge = new PtyBridge({
+      command: 'sleep 30',
+      backend: () => fakeBackend,
+      registry: { register, unregister },
+    });
+    bridge.start();
+    await bridge.dispose();
+    expect(kills).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(unregister).toHaveBeenCalledWith(4242);
+  }, 15_000);
 });

@@ -668,7 +668,7 @@ export class VerificationPipeline {
         verifiedDiffFingerprint,
         verifiedFiles,
         failedTestIds,
-        );
+      );
     }
 
     // -- Stage 2: Tests ----------------------------------------------------
@@ -688,7 +688,7 @@ export class VerificationPipeline {
         verifiedDiffFingerprint,
         verifiedFiles,
         failedTestIds,
-        );
+      );
     }
 
     // Ratchet gate on the measured vector (Stage 2 produced it).
@@ -719,7 +719,7 @@ export class VerificationPipeline {
           verifiedDiffFingerprint,
           verifiedFiles,
           failedTestIds,
-          );
+        );
       }
     }
 
@@ -748,7 +748,7 @@ export class VerificationPipeline {
           verifiedDiffFingerprint,
           verifiedFiles,
           failedTestIds,
-          );
+        );
       }
     } else {
       pushStage({
@@ -776,7 +776,7 @@ export class VerificationPipeline {
         verifiedDiffFingerprint,
         verifiedFiles,
         failedTestIds,
-        );
+      );
     }
 
     return {
@@ -1120,6 +1120,7 @@ export class VerificationPipeline {
           durationMs: Date.now() - started,
           details: 'related test run failed',
           diagnostics,
+          failedTestIds: [],
         };
       }
     }
@@ -1163,6 +1164,8 @@ export class VerificationPipeline {
         );
       }
     } finally {
+      // The report is parsed into memory above; the tmp dir must not leak
+      // (one per verify run added up to a dozen per soak).
       await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
     const failedIds: string[] = [];
@@ -1405,7 +1408,9 @@ export class VerificationPipeline {
         try {
           await mkdir(dirname(dest), { recursive: true });
           await copyFile(backup, dest);
-          const now = createHash('sha256').update(await readFile(dest)).digest('hex');
+          const now = createHash('sha256')
+            .update(await readFile(dest))
+            .digest('hex');
           if (now !== hash) {
             ok = false;
             restoreError = `restore verification failed for ${file} (hash mismatch)`;
@@ -1448,7 +1453,9 @@ export class VerificationPipeline {
         const backup = join(backupDir, file);
         await mkdir(dirname(backup), { recursive: true });
         await copyFile(abs, backup);
-        const hash = createHash('sha256').update(await readFile(backup)).digest('hex');
+        const hash = createHash('sha256')
+          .update(await readFile(backup))
+          .digest('hex');
         backedUp.push({ file, hash });
       }
       for (const file of srcFiles) {

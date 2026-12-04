@@ -117,6 +117,7 @@ describe('SqliteBudgetLedger', () => {
       hourUsd: 3,
       dayTokens: 10_000_000,
       dayUsd: 25,
+      unproductiveUsd: 2.5,
     });
     const check = await gate.check(Date.now());
     expect(check.ok).toBe(false);

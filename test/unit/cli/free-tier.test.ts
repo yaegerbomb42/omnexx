@@ -23,12 +23,12 @@ const URL_BASE = 'http://proxy.test/v1';
 async function rig(env: QuotaProxyEnv) {
   const upstreamCalls: string[] = [];
   const proxy = createQuotaProxy(env, {
-    fetchImpl: ((url: string | URL | Request) => {
+    fetchImpl: (url: string | URL | Request) => {
       upstreamCalls.push(url instanceof Request ? url.url : url.toString());
       return Promise.resolve(
         Response.json({ usage: { total_tokens: 1200 }, choices: [{ message: { content: 'ok' } }] }),
       );
-    }),
+    },
   });
   let text = '';
   const stdout = new PassThrough();
@@ -42,8 +42,8 @@ async function rig(env: QuotaProxyEnv) {
     env: await isolatedEnv({ OMNEXX_FREE_PROXY_URL: URL_BASE }),
     cwd: await tempDir(),
     isTTY: false,
-    fetch: ((input: string | URL | Request, init?: RequestInit) =>
-      proxy.handle(new Request(input, init))),
+    fetch: (input: string | URL | Request, init?: RequestInit) =>
+      proxy.handle(new Request(input, init)),
   };
   return { io, proxy, upstreamCalls, out: () => text };
 }
@@ -101,7 +101,7 @@ describe('free tier, CLI side', () => {
     const { io } = await rig({});
     const down: CliIO = {
       ...io,
-      fetch: (() => Promise.reject(new Error('ECONNREFUSED'))),
+      fetch: () => Promise.reject(new Error('ECONNREFUSED')),
     };
     await expect(mintTrialToken(down)).rejects.toThrow(/could not reach http:\/\/proxy\.test\/v1/);
     expect((await freeTierStatus(down, URL_BASE, undefined)).ok).toBe(false);

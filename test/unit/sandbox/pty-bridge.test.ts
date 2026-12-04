@@ -246,10 +246,25 @@ describe('PtyBridge registration with the process registry', () => {
     // The exit itself unregisters: no dispose needed for the entry to vanish.
     const afterExit = readChildren(paths, runId);
     expect(afterExit.some((entry) => entry.pid === pid)).toBe(false);
+  });
+
+  it('unregisters a naturally-exited child at once (a dead pid must never be signaled)', async () => {
+    const bridge = spawnPty({ ...runNode('process.exit(0)'), kind: 'shell' });
+    await bridge.waitForExit(5_000);
+    // The pid may already be recycled; the registry must not keep it.
+    const entries = readChildren(paths, runId);
+    expect(entries.some((entry) => entry.pid === bridge.pid)).toBe(false);
+    await bridge.dispose();
+  });
+
+  it('registers a spawned child while it runs and removes it on dispose', async () => {
+    const bridge = spawnPty({ ...runNode('setInterval(() => {}, 1000)'), kind: 'shell' });
+    const entries = readChildren(paths, runId);
+    expect(entries.some((entry) => entry.pid === bridge.pid && entry.kind === 'shell')).toBe(true);
 
     await bridge.dispose();
     const afterDispose = readChildren(paths, runId);
-    expect(afterDispose.some((entry) => entry.pid === pid)).toBe(false);
+    expect(afterDispose.some((entry) => entry.pid === bridge.pid)).toBe(false);
   });
 });
 

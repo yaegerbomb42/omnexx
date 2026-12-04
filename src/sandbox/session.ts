@@ -195,14 +195,9 @@ export class SandboxSession {
 
     // Abort kills the process (bridge dispose = group TERM→KILL) instead of
     // waiting out the timeout; the result reports `aborted`, never success.
-    let aborted = false;
     const onAbort = (): void => {
-      aborted = true;
       void bridge.dispose().catch(() => undefined);
     };
-    // Read through a call: `aborted` flips inside onAbort while this
-    // method awaits, which control-flow narrowing cannot see.
-    const isAborted = (): boolean => aborted;
     if (options.signal) {
       if (options.signal.aborted) onAbort();
       else options.signal.addEventListener('abort', onAbort, { once: true });
@@ -210,16 +205,19 @@ export class SandboxSession {
 
     try {
       const exitInfo = await bridge.waitForExit(options.timeoutMs ?? 60_000);
+      // The signal is the ground truth for "aborted": onAbort fired iff it
+      // aborted (including before this call started).
+      const aborted = options.signal?.aborted === true;
       return {
-        exitCode: isAborted()
+        exitCode: aborted
           ? 124
           : exitInfo.timedOut === true
             ? 124
             : (exitInfo.exitCode ?? exitCodeForSignal(exitInfo.signal)),
         stdout: output.toString(),
         stderr: '',
-        timedOut: !isAborted() && exitInfo.timedOut === true,
-        ...(isAborted() ? { aborted: true } : {}),
+        timedOut: !aborted && exitInfo.timedOut === true,
+        ...(aborted ? { aborted: true } : {}),
         durationMs: Date.now() - started,
         executionPath: 'host',
         ...(bridge.pid > 0 ? { pgid: bridge.pid } : {}),

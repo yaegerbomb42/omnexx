@@ -36,6 +36,7 @@ import {
 } from '../../../src/autonomous/verification-pipeline.js';
 import {
   DaemonBudgetGovernor,
+  DEFAULT_DAEMON_CAPS,
   daemonContextPath,
   MemoryBudgetLedger,
   type FrozenContext,
@@ -96,6 +97,7 @@ async function rig(
     hourUsd: 3,
     dayTokens: 10_000_000,
     dayUsd: 25,
+    unproductiveUsd: 2.5,
   });
   const daemon = new AutonomousDaemon({
     repoRoot: repo,
@@ -356,6 +358,7 @@ describe('corrupt budget ledger', () => {
         hourUsd: 3,
         dayTokens: 10_000_000,
         dayUsd: 25,
+        unproductiveUsd: 2.5,
       }),
       budgetGovernor: corruptGovernor,
       logger: silent,
@@ -379,11 +382,12 @@ describe('corrupt budget ledger', () => {
         throw err;
       }
     }
+    const ledger = new CorruptEntriesLedger();
     const governor = new DaemonBudgetGovernor({
-      ledger: new CorruptEntriesLedger(),
+      ledger,
       priceCard: {},
     });
-    const enforcer = createBudgetEnforcer(governor);
+    const enforcer = createBudgetEnforcer(governor, DEFAULT_DAEMON_CAPS, ledger);
     const decision = enforcer.reserve('task-1', { tokens: 1, usd: 0.01 });
     expect(decision.allowed).toBe(false);
     expect(decision.code).toBe('BUDGET_LEDGER_CORRUPT');

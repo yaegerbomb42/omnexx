@@ -52,6 +52,11 @@ function lastFrame(line: string): string {
   return frames.at(-1) ?? '';
 }
 
+/** One raw output line prepared for display: ANSI codes gone, spinner frames settled. */
+export function cleanOutputLine(line: string): string {
+  return lastFrame(line.replace(ANSI, ''));
+}
+
 function isPackageNoise(line: string): boolean {
   if (/\b(?:error|err!|failed|failure)\b/i.test(line)) return false;
   return PKG_NOISE.test(line);

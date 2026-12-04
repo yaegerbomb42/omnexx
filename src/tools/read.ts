@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { relative, sep } from 'node:path';
 import { z } from 'zod';
-import { estimateTokens } from '../core/tokens.js';
+import { createSymbolLease, packSymbolContext, packerHostForRoot } from '../agent/ast-context.js';
+import { CHARS_PER_TOKEN, estimateTokens } from '../core/tokens.js';
 import { lineTag } from './anchors.js';
 import { openError } from './did-you-mean.js';
-import { extractSymbols, renderOutline } from './outline.js';
-import { fail, ok, resolvePath, type Tool, type ToolContext, type ToolOutput } from './types.js';
+import { extractSymbols, MAX_PACKED_SYMBOLS, renderOutline } from './outline.js';
+import {
+  fail,
+  ok,
+  resolvePath,
+  specialFileLabel,
+  type Tool,
+  type ToolContext,
+  type ToolOutput,
+} from './types.js';
 
 export const MAX_READ_LINES = 400;
 /** Longer lines (minified or generated code) are clipped; search finds text inside them. */
@@ -22,7 +32,7 @@ const start = z.number().int().nonnegative().optional();
 const end = z.number().int().nonnegative().optional();
 
 const schema = z.strictObject({
-  path: z.string().optional().describe('Path relative to the repo root'),
+  path: z.string().optional().describe('Path'),
   start,
   end,
   files: z
@@ -36,22 +46,92 @@ const schema = z.strictObject({
     .min(1)
     .max(MAX_READ_FILES)
     .optional()
-    .describe(`Several files or ranges (up to ${MAX_READ_FILES})`),
-  anchors: z.boolean().optional().describe('Hash lines for replace_lines'),
-  note: z.string().max(280).optional().describe('What you learned; unchanged re-reads return this'),
-  refresh: z.boolean().optional().describe('Force bytes even if unchanged'),
+    .describe(`Files (max ${MAX_READ_FILES})`),
+  anchors: z.boolean().optional().describe('Hash-tag lines'),
+  note: z.string().max(280).optional().describe('Lesson for re-reads'),
+  refresh: z.boolean().optional().describe('Fresh bytes'),
+  symbol: z.string().min(1).optional().describe('Symbol slice + 1-hop sigs'),
+  full: z.boolean().optional().describe('With symbol: full file'),
 });
 
-interface ReadTarget {
+export interface ReadTarget {
   path: string;
   start?: number | undefined;
   end?: number | undefined;
   note?: string | undefined;
 }
 
+/**
+ * Every file (or range) one `read` call asks for: the `files` batch form, else the single
+ * `path` form. Empty for anything else. The pruning rules and the reads-cache rebuild share
+ * this so a batched read's targets are never half-seen.
+ */
+export function readTargets(input: unknown): ReadTarget[] {
+  if (typeof input !== 'object' || input === null) return [];
+  const o = input as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+  if (Array.isArray(o.files)) {
+    return o.files.flatMap((f: unknown) => {
+      if (typeof f !== 'object' || f === null) return [];
+      const { path, start, end } = f as Record<string, unknown>;
+      return typeof path === 'string' ? [{ path, start: num(start), end: num(end) }] : [];
+    });
+  }
+  return typeof o.path === 'string' ? [{ path: o.path, start: num(o.start), end: num(o.end) }] : [];
+}
+
+/** A read result's numbered rows (`    2  two`): the lines actually shown, per section. */
+const ROW = /^ {0,4}(\d+) /gm;
+const HEADING = /^== (.+?)(?: \(lines \d+-(?:\d+|end)\))? ==$/gm;
+
+function rowRange(text: string): [number, number] | undefined {
+  let lo = Infinity;
+  let hi = 0;
+  for (const m of text.matchAll(ROW)) {
+    const n = Number(m[1]);
+    if (n < lo) lo = n;
+    if (n > hi) hi = n;
+  }
+  return hi ? [lo, hi] : undefined;
+}
+
+/**
+ * The targets a read result still shows bytes for, with the line range on display. A stubbed,
+ * dedup-note, outline-fallback, or not-read section carries no numbered rows, so it drops out —
+ * that is what makes this safe for deciding what the model can still see.
+ */
+export function shownReadTargets(
+  content: string,
+  targets: readonly ReadTarget[],
+): { path: string; start: number; end: number }[] {
+  if (targets.length <= 1) {
+    const t = targets[0];
+    const r = t ? rowRange(content) : undefined;
+    return t && r ? [{ path: t.path, start: r[0], end: r[1] }] : [];
+  }
+  const out: { path: string; start: number; end: number }[] = [];
+  const heads = [...content.matchAll(HEADING)];
+  heads.forEach((h, i) => {
+    const from = h.index + h[0].length;
+    const to = heads[i + 1]?.index ?? content.length;
+    const r = rowRange(content.slice(from, to));
+    if (r && h[1]) out.push({ path: h[1], start: r[0], end: r[1] });
+  });
+  return out;
+}
+
 function clipLine(l: string): string {
   if (l.length <= MAX_LINE_CHARS) return l;
   return `${l.slice(0, MAX_LINE_CHARS)}… [line is ${l.length} chars; search for text in it]`;
+}
+
+/**
+ * The answer for an un-ranged read of a file too long to show: the refusal plus a packed
+ * symbol map (top-level first, capped), so the next turn can range-read the right slice
+ * without a separate outline call — and the refusal itself stays small on huge files.
+ */
+function oversizedMessage(path: string, text: string, lineCount: number): string {
+  return `${path} has ${lineCount} lines; read it by range (start/end). Outline:\n${renderOutline(extractSymbols(text), lineCount, { maxSymbols: MAX_PACKED_SYMBOLS })}`;
 }
 
 /** One file (or range of it), shown in at most `maxChars`. */
@@ -65,26 +145,16 @@ async function readOne(
   let text: string;
   try {
     const abs = await resolvePath(ctx, t.path, 'read');
-    // Regular files only: readFile on a FIFO/device/socket blocks until a
-    // writer appears — an agent that creates a FIFO and reads it would
-    // wedge the whole daemon turn with no way to interrupt the pending fs
-    // read. stat first, fail fast, and pass the turn signal through.
-    const info = await stat(abs);
-    if (!info.isFile()) {
-      return fail(
-        `${t.path} is not a regular file (${info.isDirectory() ? 'directory' : 'special file'}); not read`,
-      );
-    }
-    text = await readFile(abs, { encoding: 'utf8', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const special = await specialFileLabel(abs);
+    if (special) return fail(`${t.path} is not a regular file (${special}); not read`);
+    text = await readFile(abs, 'utf8');
   } catch (err) {
     return fail(await openError(ctx, t.path, err, '', 'read'));
   }
   if (text.includes('\0')) return fail(`${t.path} looks binary; not shown`);
   const lines = text.split('\n');
   if (t.start === undefined && t.end === undefined && lines.length > MAX_READ_LINES) {
-    return ok(
-      `${t.path} has ${lines.length} lines; read it by range (start/end). Outline:\n${renderOutline(extractSymbols(text), lines.length)}`,
-    );
+    return ok(oversizedMessage(t.path, text, lines.length));
   }
   const first = t.start ?? 1;
   if (t.end !== undefined && t.end < first) {
@@ -106,7 +176,19 @@ async function readOne(
     size += row.length + 1;
   }
   const body = shown.join('\n');
-  const more = last < lines.length ? `\n(lines ${last + 1}-${lines.length} not shown)` : '';
+  // A truncated read still maps what it withheld: the symbols past `last`, packed, so the
+  // next range is chosen from this result instead of a separate outline call.
+  let more = '';
+  if (last < lines.length) {
+    more = `\n(lines ${last + 1}-${lines.length} not shown)`;
+    const rest = extractSymbols(text).filter((s) => s.line > last);
+    if (rest.length) {
+      more += `\n${renderOutline(rest, lines.length, {
+        maxSymbols: MAX_PACKED_SYMBOLS,
+        header: `Outline of lines ${last + 1}-${lines.length}:`,
+      })}`;
+    }
+  }
   const shownText = `${body}${more}`;
   const step = ctx.turn ?? ctx.cycle;
   // The guard measures itself against a no-guard run in bench: `OMNEXX_READ_GUARD=off`.
@@ -139,6 +221,51 @@ async function readOne(
   return ok(shownText);
 }
 
+/**
+ * One symbol's AST slice: its definition plus 1-hop signatures, lease-aware so an
+ * unchanged repeat costs a pointer line. Falls through to `readOne` (undefined) only
+ * when the file itself cannot be read, so error handling stays in one place.
+ */
+async function readSymbolSlice(
+  path: string,
+  symbol: string,
+  ctx: ToolContext,
+  refresh?: boolean,
+): Promise<ToolOutput | undefined> {
+  let abs: string;
+  try {
+    abs = await resolvePath(ctx, path, 'read');
+  } catch (err) {
+    return fail(await openError(ctx, path, err, '', 'read'));
+  }
+  const root = ctx.jail.resolve('.', 'read');
+  const rel = relative(root, abs).split(sep).join('/');
+  const lease = refresh ? undefined : (ctx.symbolLease ??= createSymbolLease());
+  const pack = await packSymbolContext({
+    host: packerHostForRoot(root),
+    path: rel,
+    symbol: symbol.trim(),
+    tokenBudget: 4_000,
+    ...(lease ? { lease } : {}),
+  });
+  if (!pack.text) return undefined;
+  if (pack.leaseHits > 0 && pack.savedTokens > 0) {
+    const seed = pack.spans[0];
+    ctx.events.emit('read.dedup', {
+      path,
+      fromStep: ctx.turn ?? ctx.cycle,
+      turn: ctx.turn,
+      cycle: ctx.cycle,
+      savedTokens: pack.savedTokens,
+      savedChars: Math.round(pack.savedTokens * CHARS_PER_TOKEN),
+      range: seed ? `${String(seed.start)}-${String(seed.end)}` : '',
+      mode: 'unchanged',
+    });
+  }
+  const out = ok(ctx.redactor.text(pack.text));
+  return pack.savedTokens ? { ...out, savedTokens: pack.savedTokens } : out;
+}
+
 /** Header of one file's section in a multi-file read. */
 function heading(t: ReadTarget): string {
   const range =
@@ -146,6 +273,33 @@ function heading(t: ReadTarget): string {
       ? ` (lines ${String(t.start ?? 1)}-${t.end === undefined ? 'end' : String(t.end)})`
       : '';
   return `== ${t.path}${range} ==`;
+}
+
+/**
+ * What a budget-exhausted multi-file section can still say for free: for an oversized
+ * un-ranged file, the same packed outline a follow-up read would return (so that turn is
+ * saved, at identical token cost); for a special file, the guard's refusal. Anything else
+ * (small, ranged, missing, binary) keeps the plain "read it next" note.
+ */
+async function budgetTailSection(
+  t: ReadTarget,
+  ctx: ToolContext,
+): Promise<{ content: string; isError: boolean } | undefined> {
+  if (t.start !== undefined || t.end !== undefined) return undefined;
+  let abs: string;
+  try {
+    abs = await resolvePath(ctx, t.path, 'read');
+  } catch {
+    return undefined;
+  }
+  const special = await specialFileLabel(abs);
+  if (special)
+    return { content: `${t.path} is not a regular file (${special}); not read`, isError: true };
+  const text = await readFile(abs, 'utf8').catch(() => undefined);
+  if (text === undefined || text.includes('\0')) return undefined;
+  const lineCount = text.split('\n').length;
+  if (lineCount <= MAX_READ_LINES) return undefined;
+  return { content: oversizedMessage(t.path, text, lineCount), isError: false };
 }
 
 /**
@@ -166,7 +320,11 @@ async function readMany(
   let savedTokens = 0;
   for (const t of targets) {
     if (left < MIN_SECTION_CHARS) {
-      sections.push(`${heading(t)}\n(not read: this call reached its size limit; read it next)`);
+      const tail = await budgetTailSection(t, ctx);
+      if (tail?.isError) failed++;
+      sections.push(
+        `${heading(t)}\n${tail?.content ?? '(not read: this call reached its size limit; read it next)'}`,
+      );
       continue;
     }
     const out = await readOne(t, anchors, ctx, left, refresh);
@@ -182,7 +340,7 @@ async function readMany(
 
 export const readTool: Tool<typeof schema> = {
   name: 'read',
-  description: `Read files with line numbers; a long file needs a range.`,
+  description: `Read files with line numbers.`,
   schema,
   readOnly: true,
   concurrent: true,
@@ -205,8 +363,13 @@ export const readTool: Tool<typeof schema> = {
             : typeof f === 'object' && f !== null
               ? {
                   ...(f as Record<string, unknown>),
-                  start: norm((f as Record<string, unknown>).start ?? (f as Record<string, unknown>).start_line),
-                  end: norm((f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line),
+                  start: norm(
+                    (f as Record<string, unknown>).start ??
+                      (f as Record<string, unknown>).start_line,
+                  ),
+                  end: norm(
+                    (f as Record<string, unknown>).end ?? (f as Record<string, unknown>).end_line,
+                  ),
                 }
               : f,
         )
@@ -221,6 +384,12 @@ export const readTool: Tool<typeof schema> = {
   async run(input, ctx) {
     if (input.files && input.path !== undefined)
       return fail('read takes either path (with start/end) or files: [...], not both');
+    if (input.symbol && !input.full) {
+      if (input.files) return fail('read symbol takes a single path, not files: [...]');
+      if (input.path === undefined) return fail('read symbol needs path');
+      const sliced = await readSymbolSlice(input.path, input.symbol, ctx, input.refresh);
+      if (sliced) return sliced;
+    }
     if (input.files)
       return readMany(
         input.files.map((f) => ({ ...f, ...(input.note ? { note: input.note } : {}) })),

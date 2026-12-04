@@ -13,7 +13,7 @@ function trimBlankEdges(lines: readonly string[]): string[] {
 
 export type FuzzyResult =
   | { found: 0 }
-  | { found: 'many'; lines: number[] }
+  | { found: 'many'; lines: number[]; total: number }
   | { found: 1; text: string; start: number; end: number; reindented: boolean };
 
 /** 1-based start lines of every window of `fileLines` equal to `needle`, whitespace aside. */
@@ -37,7 +37,7 @@ export function fuzzyReplace(text: string, oldStr: string, newStr: string): Fuzz
   const hits = windows(fileLines, needle);
   const [s] = hits;
   if (s === undefined) return { found: 0 };
-  if (hits.length > 1) return { found: 'many', lines: hits.slice(0, 10) };
+  if (hits.length > 1) return { found: 'many', lines: hits.slice(0, 10), total: hits.length };
   const from = indentOf(needle[0] ?? '');
   const to = indentOf(fileLines[s - 1] ?? '');
   // The replacement is a block of whole lines, so a newline at the end of new_str would become an

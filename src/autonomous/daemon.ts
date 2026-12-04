@@ -33,7 +33,14 @@ import { clearStaleGitLocks } from '../git/locks.js';
 import { isAncestor, workingTreeDiff, workingTreeHash } from '../git/repo.js';
 import { realClock, type Clock } from '../core/clock.js';
 import { defaultSessionPool } from '../core/exec.js';
-import { acquireLock, defaultLockEnv, isStale, lockSchema, pidAlive, releaseLock } from '../core/lock.js';
+import {
+  acquireLock,
+  defaultLockEnv,
+  isStale,
+  lockSchema,
+  pidAlive,
+  releaseLock,
+} from '../core/lock.js';
 import { resolvePaths, type OmnexxPaths } from '../core/paths.js';
 import {
   bindRun,
@@ -61,12 +68,12 @@ import {
   type VerificationTaskKind,
   type WorktreeDiff,
 } from './verification-pipeline.js';
+import { BudgetRefusalError } from './budget-gate.js';
 import type { ShippingController } from './shipping.js';
 import { collectChangeStats, deriveChangeCategory, type ChangeCategory } from './shipping.js';
 import type { WorktreeManager } from './worktree-manager.js';
 import { NoChangesError } from './worktree-manager.js';
 import { TaskCircuitBreaker, WatchdogMonitor, type CircuitTrip } from './circuit-breaker.js';
-import { BudgetRefusalError } from './budget-gate.js';
 import { daemonContextPath, type DaemonBudgetGovernor } from '../core/budgetGovernor.js';
 import { OperatorPauseError, writeDaemonControlAck } from './pause-control.js';
 import { FlakeIsolationController } from './flake-detector.js';
@@ -194,10 +201,10 @@ export interface TurnResult {
 }
 
 /**
- * Live child-process tracking for one turn: the executor reports every
- * spawned child's pid/pgid at spawn and drops it at exit, so the daemon's
- * watchdog always holds the CURRENT child's group (never a stale one) and
- * can group-kill a hung command mid-flight.
+ * Live child-process hooks for one turn: the executor reports each bash
+ * spawn/exit as it happens so the watchdog holds the CURRENT child's pgid
+ * (registering `TurnResult.childPgid` post-turn would track a finished
+ * process group — and risk signaling a recycled pgid).
  */
 export interface TurnHooks {
   onChildSpawn?: (info: { pid: number; pgid: number }) => void;
@@ -267,10 +274,10 @@ export interface AutonomousDaemonOptions {
   worktrees?: WorktreeManager | undefined;
   budget?: BudgetGate | undefined;
   /**
-   * The budget governor behind the gate: owns freeze/thaw persistence and
-   * SHIP markers. Optional — without it a budget refusal still parks the
-   * task at PAUSED_BUDGET, but no frozen conversation is persisted and no
-   * SHIP marker resets the unproductive-spend clock.
+   * The budget governor behind the gate: records SHIPs (resetting the
+   * unproductive-spend circuit) and persists budget freezes. Optional —
+   * without it, budget refusals still park tasks at PAUSED_BUDGET, but no
+   * frozen conversation is persisted and SHIPs are not recorded.
    */
   budgetGovernor?: DaemonBudgetGovernor | undefined;
   qualityRatchet?: QualityRatchet | undefined;
@@ -516,6 +523,7 @@ export class AutonomousDaemon {
   private readonly worktrees?: WorktreeManager | undefined;
   private readonly budget?: BudgetGate | undefined;
   private readonly budgetGovernor?: DaemonBudgetGovernor | undefined;
+  private readonly criticFn?: CriticFn | undefined;
   private readonly qualityRatchet?: QualityRatchet | undefined;
   private readonly logger: DaemonLogger;
   private readonly onStateChange?: AutonomousDaemonOptions['onStateChange'];
@@ -536,7 +544,6 @@ export class AutonomousDaemon {
   private readonly shutdownGraceMs: number;
   private readonly paths: OmnexxPaths;
   private readonly stallSettleMs: number;
-  private readonly criticFn?: CriticFn | undefined;
   private readonly flakeController: FlakeIsolationController;
   private readonly targetBranch: string;
   private readonly remote: string;
@@ -545,6 +552,10 @@ export class AutonomousDaemon {
 
   private state: DaemonState = 'idle';
   private currentTask: QueuedTask | undefined;
+  /** Baseline health captured for the current task's worktree (VERIFY ratchet input). */
+  private currentBaselineHealth: RepoHealthVector | undefined;
+  /** Per-process flake observations: test id → pass/fail counts across verifications. */
+  private readonly flakeObservations = new Map<string, { passes: number; fails: number }>();
   private currentBreaker: TaskCircuitBreaker | undefined;
   /** Per-task abort fired by the watchdog stall path (quarantine follows). */
   private taskAbort: AbortController | undefined;
@@ -563,9 +574,7 @@ export class AutonomousDaemon {
   private stallPendingTaskId: string | undefined;
   private stallEscalationTimer: ReturnType<typeof setTimeout> | undefined;
   /** The current task's bound process-registry run (lock + heartbeat + bindRun). */
-  private taskRun:
-    | { runId: string; store: RunStore; stopHeartbeat: () => void }
-    | undefined;
+  private taskRun: { runId: string; store: RunStore; stopHeartbeat: () => void } | undefined;
   private emptyStreak = 0;
   private lastHead: string | undefined;
   /** Monotonic cycle counter; scopes the target-tip cache. */
@@ -587,7 +596,6 @@ export class AutonomousDaemon {
   private shutdownDone = false;
   private shutdownStepsDone = false;
   /** Health baseline captured for the current task (wired into verification). */
-  private currentBaselineHealth: RepoHealthVector | undefined;
   /**
    * Task the watchdog wants quarantined. The watchdog only aborts + marks;
    * processTask's finally performs the quarantine (worktree destroy) after
@@ -600,7 +608,6 @@ export class AutonomousDaemon {
   /** Target tip at the start of the current macro-audit epoch. */
   private epochStartSha: string | undefined;
   /** Per-test pass/fail observations feeding the store's flake quarantine. */
-  private readonly flakeObservations = new Map<string, { passes: number; fails: number }>();
   /** Last loop-progress timestamp for the systemd watchdog heartbeat. */
   private lastProgressAtMs = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -620,6 +627,7 @@ export class AutonomousDaemon {
     this.worktrees = options.worktrees;
     this.budget = options.budget;
     this.budgetGovernor = options.budgetGovernor;
+    this.criticFn = options.criticFn;
     this.qualityRatchet = options.qualityRatchet;
     this.logger = options.logger ?? console;
     this.onStateChange = options.onStateChange;
@@ -645,7 +653,11 @@ export class AutonomousDaemon {
     this.targetBranch = options.targetBranch ?? 'omnexx/auto-main';
     this.remote = options.remote ?? 'origin';
     this.macroAuditEveryShips = options.macroAuditEveryShips ?? 10;
-    this.notifyFn = options.notify ?? ((state: string) => { sdNotify(state); });
+    this.notifyFn =
+      options.notify ??
+      ((state: string) => {
+        sdNotify(state);
+      });
     this.watchdog = new WatchdogMonitor({
       stallMs: this.watchdogStallMs,
       // The daemon's clock is the time source for stall detection (the real
@@ -841,9 +853,7 @@ export class AutonomousDaemon {
             ? await this.blobHashesForFiles(task.worktreePath, task.targetFiles)
             : {};
           this.store.markDone(task.taskId, {
-            ...(outcome.shippedCommitSha
-              ? { shippedCommitSha: outcome.shippedCommitSha }
-              : {}),
+            ...(outcome.shippedCommitSha ? { shippedCommitSha: outcome.shippedCommitSha } : {}),
             deliveryMode: outcome.deliveryMode,
             targetBlobHashes,
           });
@@ -896,10 +906,7 @@ export class AutonomousDaemon {
             this.store.markDone(task.taskId, {
               shippedCommitSha: head,
               deliveryMode: 'auto',
-              targetBlobHashes: await this.blobHashesForFiles(
-                task.worktreePath,
-                task.targetFiles,
-              ),
+              targetBlobHashes: await this.blobHashesForFiles(task.worktreePath, task.targetFiles),
             });
             await this.releaseWorktree(task).catch(() => undefined);
             this.logger.log(
@@ -925,10 +932,7 @@ export class AutonomousDaemon {
   private async doneEntryStaleAtRef(tip: string, entry: DoneEntry): Promise<boolean> {
     const files = Object.keys(entry.targetBlobHashes);
     if (files.length === 0) return false;
-    if (
-      entry.shippedCommitSha &&
-      !(await isAncestor(this.repoRoot, entry.shippedCommitSha, tip))
-    ) {
+    if (entry.shippedCommitSha && !(await isAncestor(this.repoRoot, entry.shippedCommitSha, tip))) {
       return false;
     }
     for (const file of files) {
@@ -970,6 +974,14 @@ export class AutonomousDaemon {
         gitTreeHash: last.gitTreeHash,
         errorSignature: 'worktree reset to last checkpoint tree',
       });
+      // Reset alone is not recovery: boot has taken ownership of this
+      // task's state, and popNextTask only picks up QUEUED work — leaving
+      // it ACTIVE would wedge it until lease expiry. Requeue now.
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      this.store.recordStep(task.taskId, {
+        phase: 'idle',
+        errorSignature: 'reset task requeued on boot',
+      });
     } else {
       // No checkpoint tree to trust: requeue from scratch.
       this.store.updateTaskStatus(task.taskId, 'QUEUED', { worktreePath: null });
@@ -980,11 +992,6 @@ export class AutonomousDaemon {
     }
   }
 
-  /**
-   * Fetch the target branch and resolve its tip: remote-tracking ref first,
-   * then the local branch. Best-effort — a failed fetch (offline, no
-   * remote) falls back to local refs; FF-only pushes keep shipping safe.
-   */
   /**
    * Fetch the target branch and resolve its tip: remote-tracking ref first,
    * then the local branch. Best-effort — a failed fetch (offline, no
@@ -1063,13 +1070,14 @@ export class AutonomousDaemon {
    * Stale-lease reclaim: tasks stuck in PLANNING / IMPLEMENTING / VERIFYING
    * with no update for longer than the lease go back to QUEUED.
    *
-   * Why this runs at the top of every cycle as well as at boot: reclaim used
-   * to be boot-only, so a task orphaned while the daemon stayed alive — the
+   * Why this runs at boot and at the top of every cycle: reclaim used to
+   * be boot-only, so a task orphaned while the daemon stayed alive — the
    * ship-failure case, where the daemon moved on to the next task and left
    * the previous one in VERIFYING — was never reclaimed until the next
-   * restart, however long the daemon ran. At a cycle boundary no task is in
-   * flight (`processTask` is awaited inside `runCycle`), so any ACTIVE task
-   * seen here is necessarily orphaned.
+   * restart, however long the daemon ran. At a cycle boundary no task is
+   * in flight (`processTask` is awaited inside `runCycle`), so any ACTIVE
+   * task seen there is necessarily orphaned. (Boot additionally requeues
+   * tasks whose worktrees it reset, lease or not — see boot step 2.)
    *
    * Staleness is judged by `updatedAtMs`, which the store stamps only on a
    * status transition — step-journal writes do NOT bump it, so a task goes
@@ -1244,6 +1252,29 @@ export class AutonomousDaemon {
     await this.requeueOperatorPausedTasks();
     this.writeControlAck('resume', 'resumed', null);
     this.logger.log('[daemon] resumed');
+    await this.resumeOperatorPausedTasks();
+  }
+
+  /**
+   * Requeue tasks frozen by an operator pause. Budget-frozen tasks resume
+   * on their own when the gate opens; operator-paused tasks resume only
+   * here, on the operator's explicit resume.
+   */
+  private async resumeOperatorPausedTasks(): Promise<void> {
+    if (!this.budgetGovernor) return;
+    for (const task of this.store.listTasks('PAUSED_BUDGET')) {
+      const frozen = await this.budgetGovernor.peekFrozenContext(
+        task.taskId,
+        daemonContextPath(this.repoRoot, task.taskId),
+      );
+      if (frozen?.budgetCode !== 'OPERATOR_PAUSE') continue;
+      this.store.updateTaskStatus(task.taskId, 'QUEUED');
+      this.store.recordStep(task.taskId, {
+        phase: 'budget_pause',
+        errorSignature: 'operator pause lifted; requeued',
+      });
+      this.logger.log(`[daemon] task ${task.taskId} operator pause lifted; requeued`);
+    }
   }
 
   private writeControlAck(
@@ -1331,42 +1362,42 @@ export class AutonomousDaemon {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = undefined;
       }
-    // Process-exit hygiene: kill any child process group the current task's work
-    // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
-    this.watchdog.killChildProcessGroup();
-    // Do not close the store or release the lock under a live turn: give the
-    // loop one more bounded grace to settle now that its child group is dead
-    // (stop() already waited once; this covers shutdown paths that did not
-    // go through stop()). When the loop's own finally calls us, loopSettled
-    // is already true and this is skipped.
-    if (!this.loopSettled && this.loopDone) {
-      const settled = await Promise.race([
-        this.loopDone.then(
-          () => true,
-          () => true,
-        ),
-        delay(this.shutdownGraceMs).then(() => false),
-      ]);
-      if (!settled) {
-        this.logger.error(
-          '[daemon] shutdown proceeding with the loop unsettled after grace; ' +
-            'the in-flight turn may still be running',
-        );
+      // Process-exit hygiene: kill any child process group the current task's work
+      // runs in (the watchdog tracks it), so a hung sub-task cannot outlive us.
+      this.watchdog.killChildProcessGroup();
+      // Do not close the store or release the lock under a live turn: give the
+      // loop one more bounded grace to settle now that its child group is dead
+      // (stop() already waited once; this covers shutdown paths that did not
+      // go through stop()). When the loop's own finally calls us, loopSettled
+      // is already true and this is skipped.
+      if (!this.loopSettled && this.loopDone) {
+        const settled = await Promise.race([
+          this.loopDone.then(
+            () => true,
+            () => true,
+          ),
+          delay(this.shutdownGraceMs).then(() => false),
+        ]);
+        if (!settled) {
+          this.logger.error(
+            '[daemon] shutdown proceeding with the loop unsettled after grace; ' +
+              'the in-flight turn may still be running',
+          );
+        }
       }
-    }
-    // Persistent shells hold the event loop open: dispose them so the
-    // process can actually exit (a service supervisor would SIGKILL a hung
-    // exit and orphan the shells).
-    defaultSessionPool.disposeAll();
-    // Kill every child the current task registered (dev servers, sandbox
-    // bridges, background jobs) — not just the watchdog's current group.
-    // When the loop settled, processTask's finally already unbound the run
-    // (taskRun cleared); this covers the unsettled-loop path, where the
-    // finally never ran. Anything still registered after this is reaped
-    // at next boot via the registry.
-    if (this.taskRun) {
-      await killRunChildren(this.paths, this.taskRun.runId).catch(() => undefined);
-    }
+      // Persistent shells hold the event loop open: dispose them so the
+      // process can actually exit (a service supervisor would SIGKILL a hung
+      // exit and orphan the shells).
+      defaultSessionPool.disposeAll();
+      // Kill every child the current task registered (dev servers, sandbox
+      // bridges, background jobs) — not just the watchdog's current group.
+      // When the loop settled, processTask's finally already unbound the run
+      // (taskRun cleared); this covers the unsettled-loop path, where the
+      // finally never ran. Anything still registered after this is reaped
+      // at next boot via the registry.
+      if (this.taskRun) {
+        await killRunChildren(this.paths, this.taskRun.runId).catch(() => undefined);
+      }
       if (this.currentTask) {
         try {
           this.store.recordStep(this.currentTask.taskId, {
@@ -1422,6 +1453,19 @@ export class AutonomousDaemon {
       return;
     }
 
+    // Operator control, polled between tasks: a `pause` written while the
+    // previous task ran must stop the NEXT task from starting (polling only
+    // at idle boundaries let task 2 run to completion under a pause). A
+    // `stop` aborts the loop; a `resume` lifts an operator pause.
+    const control = this.readControlAction();
+    if (control === 'stop') {
+      this.abortController.abort(new Error('daemon stop requested via control file'));
+      return;
+    }
+    if (control === 'pause') this.pause();
+    else if (control === 'resume' && this.paused) await this.resume();
+    if (this.paused) return;
+
     // Reclaim orphans left by an earlier cycle (e.g. a crash between cycles
     // or a task the daemon abandoned) before picking up new work. Skipped
     // while a task is in flight — runCycle is only re-entered between tasks,
@@ -1431,7 +1475,19 @@ export class AutonomousDaemon {
 
     // Budget windows gate everything: outside a window we park in BUDGET_PAUSE.
     if (this.budget) {
-      const check = await this.budget.check(this.clock.now());
+      let check: { ok: boolean; reason?: string };
+      try {
+        check = await this.budget.check(this.clock.now());
+      } catch (err) {
+        // A throwing gate (corrupt ledger) is a refusal, not a crash: park
+        // in budget_pause and spend nothing until a human repairs the
+        // ledger. Letting the throw escape killed the cycle and shut the
+        // daemon down instead of parking it.
+        check = {
+          ok: false,
+          reason: `budget gate failed closed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
       if (!check.ok) {
         this.transition('budget_pause');
         this.logger.log(`[daemon] budget pause: ${check.reason ?? 'outside budget window'}`);
@@ -1535,10 +1591,7 @@ export class AutonomousDaemon {
     const startedAt = Date.now();
     // The heartbeat must tick well inside the stall budget: a 15s tick
     // cannot keep a phase alive when stallMs is shorter than the tick.
-    const tickMs = Math.min(
-      intervalMs,
-      Math.max(50, Math.floor(this.watchdogStallMs / 4)),
-    );
+    const tickMs = Math.min(intervalMs, Math.max(50, Math.floor(this.watchdogStallMs / 4)));
     const timer = setInterval(() => {
       if (Date.now() - startedAt < budgetMs) {
         this.watchdog.noteProgress(taskId);
@@ -1587,7 +1640,9 @@ export class AutonomousDaemon {
     }
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => { reject(signal.reason instanceof Error ? signal.reason : new Error('task aborted')); };
+      onAbort = () => {
+        reject(signal.reason instanceof Error ? signal.reason : new Error('task aborted'));
+      };
       signal.addEventListener('abort', onAbort, { once: true });
     });
     promise.catch(() => undefined);
@@ -1631,7 +1686,9 @@ export class AutonomousDaemon {
         pauseAbort.signal,
       ]);
       const plan = await this.raceTaskAbort(
-        this.planTask(task, planSignal, () => { this.watchdog.noteProgress(task.taskId); }),
+        this.planTask(task, planSignal, () => {
+          this.watchdog.noteProgress(task.taskId);
+        }),
       );
       if (signalAborted(taskAbort.signal)) {
         await this.consumePendingStall(task);
@@ -1702,11 +1759,14 @@ export class AutonomousDaemon {
             await this.quarantineTask(task, 'verify_contract_violation');
             return;
           }
-          if (!(await this.withBoundedHeartbeat(
-            task.taskId,
-            () => this.runEvolutionCheck(task, verifiedFiles, worktree),
-            EVOLUTION_BUDGET_MS + DIFF_RECHECK_BUDGET_MS,
-          ))) return;
+          if (
+            !(await this.withBoundedHeartbeat(
+              task.taskId,
+              () => this.runEvolutionCheck(task, verifiedFiles, worktree),
+              EVOLUTION_BUDGET_MS + DIFF_RECHECK_BUDGET_MS,
+            ))
+          )
+            return;
           const currentDiff = await this.withBoundedHeartbeat(
             task.taskId,
             () => this.verifiedDiffStillCurrent(worktree, v.result),
@@ -1731,7 +1791,15 @@ export class AutonomousDaemon {
         const shipOutcome = await this.withBoundedHeartbeat(
           task.taskId,
           () =>
-            this.shipTask(task, plan, worktree, verification, revertProof, rebaseAttempts, verifiedDiff),
+            this.shipTask(
+              task,
+              plan,
+              worktree,
+              verification,
+              revertProof,
+              rebaseAttempts,
+              verifiedDiff,
+            ),
           SHIP_BUDGET_MS,
         );
         // A watchdog stall during SHIP quarantines now that shipTask has
@@ -1756,6 +1824,12 @@ export class AutonomousDaemon {
         return;
       }
     } catch (err) {
+      if (err instanceof BudgetRefusalError) {
+        // Budget refusal: freeze to PAUSED_BUDGET (checkpoint, no tombstone
+        // strike, worktree preserved) instead of counting a task failure.
+        await this.freezeTaskForBudget(task, err);
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       if (pauseAbort.signal.aborted || err instanceof OperatorPauseError) {
         // Operator pause: checkpoint + park, no tombstone strike.
@@ -1766,12 +1840,6 @@ export class AutonomousDaemon {
         // Watchdog stall: the phase await settled via the abort, so the
         // pending stall can quarantine safely now; then unwind.
         await this.consumePendingStall(task);
-        return;
-      }
-      if (err instanceof BudgetRefusalError) {
-        // Budget refusal: freeze to PAUSED_BUDGET (checkpoint, no tombstone
-        // strike, worktree preserved) instead of counting a task failure.
-        await this.freezeTaskForBudget(task, err);
         return;
       }
       this.logger.error(`[daemon] task ${task.taskId} failed: ${message}`);
@@ -2071,8 +2139,12 @@ export class AutonomousDaemon {
               // Live child tracking: the watchdog holds the CURRENT child's
               // pgid from spawn to exit, so a stall group-kills the hung
               // command itself — not a stale pgid from a finished turn.
-              onChildSpawn: (info) => { this.watchdog.registerChildProcessGroup(info.pgid, task.taskId); },
-              onChildExit: (info) => { this.watchdog.clearChildProcessGroup(info.pgid); },
+              onChildSpawn: (info) => {
+                this.watchdog.registerChildProcessGroup(info.pgid, task.taskId);
+              },
+              onChildExit: (info) => {
+                this.watchdog.clearChildProcessGroup(info.pgid);
+              },
             },
           );
         } catch (err) {
@@ -2262,7 +2334,9 @@ export class AutonomousDaemon {
       durationHistory: this.qualityRatchet?.getDurationHistory(),
       // Stage transitions are real progress: feed the watchdog from them
       // (the bounded heartbeat covers the inside of a long stage).
-      onStage: () => { this.watchdog.noteProgress(task.taskId); },
+      onStage: () => {
+        this.watchdog.noteProgress(task.taskId);
+      },
     };
     let result = await this.verifier.verify(verificationTask, worktree, verifyOptions);
     if (result.health) {
@@ -2398,8 +2472,7 @@ export class AutonomousDaemon {
                 file: verdict.enqueue.file,
                 name: verdict.enqueue.name,
                 failuresOnCleanHead: verdict.cleanHeadRuns.failed,
-                runsOnCleanHead:
-                  verdict.cleanHeadRuns.passed + verdict.cleanHeadRuns.failed,
+                runsOnCleanHead: verdict.cleanHeadRuns.passed + verdict.cleanHeadRuns.failed,
               },
             },
           });
@@ -2688,6 +2761,7 @@ export class AutonomousDaemon {
         this.recordShipSafe(task.taskId);
         // Branch is on the remote and the review queue already holds the
         // entry; only the PR is missing. Done-with-caveat, not VERIFYING.
+        this.recordShipSafe(task.taskId);
         this.logger.warn(
           `[daemon] task ${task.taskId} shipped branch ${result.branch} but no PR was opened` +
             (result.prBodyPath ? `; PR body at ${result.prBodyPath}` : '') +
@@ -2767,7 +2841,11 @@ export class AutonomousDaemon {
     // double-probed failure bisects and reverts the first bad commit.
     this.shipsSinceAudit++;
     if (this.shipsSinceAudit >= this.macroAuditEveryShips) {
-      await this.withBoundedHeartbeat(task.taskId, () => this.runMacroAuditCycle(), MACRO_AUDIT_BUDGET_MS);
+      await this.withBoundedHeartbeat(
+        task.taskId,
+        () => this.runMacroAuditCycle(),
+        MACRO_AUDIT_BUDGET_MS,
+      );
     }
   }
 
@@ -2994,7 +3072,9 @@ export class AutonomousDaemon {
           failure,
         });
       } catch (err) {
-        this.logger.error(`[daemon] tombstone failed for ${task.taskId}: ${(err as Error).message}`);
+        this.logger.error(
+          `[daemon] tombstone failed for ${task.taskId}: ${(err as Error).message}`,
+        );
       }
       const tombstone = this.store.getTombstone(task.fingerprint);
       try {
@@ -3103,9 +3183,11 @@ export class AutonomousDaemon {
    * Requeue tasks frozen by a budget refusal once the gate is open again.
    * A per-task hard-cap freeze (`BUDGET_TASK_EXCEEDED`) stays parked: the
    * task's own spend already crossed its cap, so resuming would just
-   * refuse again — a human must raise the cap or drop the task. Window and
-   * gate freezes resume once their resume time passes (the open gate is
-   * the master switch for circuit freezes).
+   * refuse again — a human must raise the cap or drop the task. An
+   * operator pause (`OPERATOR_PAUSE`) also stays parked here: it resumes
+   * only on the operator's explicit resume. Window and gate freezes resume
+   * once their resume time passes (the open gate is the master switch for
+   * circuit freezes).
    */
   private async resumeBudgetPausedTasks(): Promise<void> {
     const now = this.clock.now();
@@ -3194,10 +3276,7 @@ export class AutonomousDaemon {
    * comparisons compare like with like. Undefined when the worktree is
    * gone or not a git tree.
    */
-  private async worktreeTreeHash(
-    worktree: string,
-    baseSha?: string,
-  ): Promise<string | undefined> {
+  private async worktreeTreeHash(worktree: string, baseSha?: string): Promise<string | undefined> {
     try {
       return await workingTreeHash(worktree, baseSha ?? 'HEAD');
     } catch {

@@ -12,7 +12,7 @@ const schema = z.strictObject({
       }),
     )
     .max(30)
-    .describe('The whole list; send it again with updated statuses'),
+    .describe('Whole updated list'),
 });
 
 export type TodoItem = z.infer<typeof schema>['items'][number];
@@ -60,7 +60,7 @@ export function todoNudge(open: readonly TodoItem[]): string {
  */
 export const todoTool: Tool<typeof schema> = {
   name: 'todo',
-  description: 'A short checklist of the current steps, shown to the user.',
+  description: 'Step checklist',
   schema,
   readOnly: true,
   normalize: normalizeTodo,
