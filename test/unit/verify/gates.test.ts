@@ -102,4 +102,41 @@ describe('runGates', () => {
     expect(toBaseline(results).test?.failureIds).toEqual(['ok.mjs > b']);
     expect(await readFile(join(dir, 'gate-baseline-test.log'), 'utf8')).toContain('TAP version');
   }, 15_000);
+
+  it('aborted gate runs never poison the test-rerun stagnation guard', async () => {
+    const dir = await tempDir();
+    await writeFile(
+      join(dir, 'pass.test.mjs'),
+      "import {test} from 'node:test'; test('ok', () => {});\n",
+    );
+    const cfg = defaultConfig({
+      gates: [
+        { name: 'test', run: 'node --test --test-reporter=tap pass.test.mjs', parser: 'node-test' },
+      ],
+    });
+    const ac = new AbortController();
+    ac.abort();
+    const aborted = await runGates(cfg.gates, {
+      cwd: dir,
+      env,
+      logsDir: dir,
+      label: 'aborted',
+      maxCmdTimeoutMs: 5_000,
+      redact: (s) => s,
+      signal: ac.signal,
+    });
+    expect(aborted[0]?.aborted).toBe(true);
+
+    // Subsequent un-aborted run on the exact same tree must execute cleanly, not replay exit 124.
+    const clean = await runGates(cfg.gates, {
+      cwd: dir,
+      env,
+      logsDir: dir,
+      label: 'clean',
+      maxCmdTimeoutMs: 5_000,
+      redact: (s) => s,
+    });
+    expect(clean[0]).toMatchObject({ name: 'test', exitCode: 0, structured: true });
+    expect(clean[0]?.stagnant).toBeUndefined();
+  }, 15_000);
 });

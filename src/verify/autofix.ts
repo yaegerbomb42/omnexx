@@ -1,4 +1,29 @@
-import { ESLint } from 'eslint';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import type { ESLint as ESLintClass } from 'eslint';
+
+type ESLintCtor = typeof ESLintClass;
+
+/**
+ * Load ESLint dynamically from the target project's `node_modules` first, falling back to the
+ * runtime's own dependency graph. Keeps `eslint` (a devDependency) optional at install time so
+ * globally installed `omnexx` binaries never crash when ESLint is absent.
+ */
+async function loadESLint(root: string): Promise<ESLintCtor | undefined> {
+  try {
+    const req = createRequire(join(root, 'package.json'));
+    const mod = req('eslint') as { ESLint?: ESLintCtor };
+    if (mod.ESLint) return mod.ESLint;
+  } catch {
+    // Target project doesn't declare or resolve eslint; try host resolution next.
+  }
+  try {
+    const mod = (await import('eslint')) as { ESLint?: ESLintCtor };
+    return mod.ESLint;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The result of a bounded in-process auto-fix attempt. */
 export interface AutofixResult {
@@ -38,9 +63,11 @@ function fixableRuleIds(messages: readonly FixableMessage[]): Set<string> {
  */
 async function fixOnce(root: string, filePath: string, source: string): Promise<AutofixResult> {
   const unchanged: AutofixResult = { fixed: false, content: source, rulesFixed: [] };
+  const ESLintCtor = await loadESLint(root);
+  if (!ESLintCtor) return unchanged;
 
   // Probe first: which rules report a fixable problem? (fix is disabled on this pass).
-  const probe = new ESLint({ cwd: root });
+  const probe = new ESLintCtor({ cwd: root });
   const probeResults = await probe.lintText(source, { filePath });
   const probeResult = probeResults[0];
   if (probeResult === undefined) return unchanged;
@@ -48,7 +75,7 @@ async function fixOnce(root: string, filePath: string, source: string): Promise<
   if (before.size === 0) return unchanged;
 
   // Apply only the safe fix categories.
-  const fixer = new ESLint({ cwd: root, fix: true, fixTypes: FIX_TYPES });
+  const fixer = new ESLintCtor({ cwd: root, fix: true, fixTypes: FIX_TYPES });
   const fixResults = await fixer.lintText(source, { filePath });
   const fixResult = fixResults[0];
   if (fixResult === undefined) return unchanged;

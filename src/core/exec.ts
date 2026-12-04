@@ -605,6 +605,7 @@ export class ShellSession {
           output: cleaned,
           exitCode,
           timedOut,
+          ...(aborted ? { aborted: true } : {}),
           durationMs: performance.now() - startMs,
           cwd: this.lastCwd,
           session: this.name,
@@ -630,9 +631,13 @@ export class ShellSession {
         );
       };
 
-      const interruptCommand = () => {
-        if (timedOut) return; // timeout and abort funnel here; interrupt once
-        timedOut = true;
+      let aborted = false;
+      let interrupted = false;
+      const interruptCommand = (kind: 'timeout' | 'abort') => {
+        if (kind === 'abort') aborted = true;
+        else timedOut = true;
+        if (interrupted) return; // timeout and abort funnel here; reap once
+        interrupted = true;
         if (!proc.pid) {
           void finalize(124, output.fullOutput());
           return;
@@ -655,14 +660,16 @@ export class ShellSession {
       };
 
       const onAbort = () => {
-        interruptCommand();
+        interruptCommand('abort');
       };
 
       const onStdinError = () => {
         void finalize(1, output.fullOutput());
       };
 
-      const timeoutTimer = setTimeout(interruptCommand, timeoutMs);
+      const timeoutTimer = setTimeout(() => {
+        interruptCommand('timeout');
+      }, timeoutMs);
       proc.stdout.on('data', onData);
       proc.stderr.on('data', onData);
       proc.once('exit', onExit);
@@ -671,7 +678,7 @@ export class ShellSession {
         if (opts.signal.aborted) {
           // Pre-aborted: never write the payload — the command must not run
           // at all (writing first and reaping second races the shell).
-          timedOut = true;
+          aborted = true;
           void finalize(124, output.fullOutput());
           return;
         }

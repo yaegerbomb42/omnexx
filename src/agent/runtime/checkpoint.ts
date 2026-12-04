@@ -39,8 +39,12 @@ export class GitTreeSnapshotter {
     const indexPath = this.newIndexPath();
     try {
       await this.git(indexPath, ['read-tree', snapshot.treeSha]);
-      await this.git(indexPath, ['checkout-index', `--prefix=${this.repoRoot}/`, '-a', '-f']);
-      await this.removeUntracked(indexPath);
+      // checkout-index only writes tracked files present in the snapshot tree,
+      // while ls-files --others scans untracked files absent from indexPath.
+      await Promise.all([
+        this.git(indexPath, ['checkout-index', `--prefix=${this.repoRoot}/`, '-a', '-f']),
+        this.removeUntracked(indexPath),
+      ]);
     } finally {
       await rm(indexPath, { force: true }).catch(() => undefined);
     }

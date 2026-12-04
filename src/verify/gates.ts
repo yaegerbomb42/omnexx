@@ -258,7 +258,7 @@ export async function runGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
   }
   const result =
     gate.kind === 'exists' ? await runExistsGate(gate, ctx) : await runCommandGate(gate, ctx);
-  if (preHash && result.exitCode === 0 && !result.timedOut) {
+  if (preHash && result.exitCode === 0 && !result.timedOut && !result.aborted) {
     // Store only when the gate's own run left the tree untouched: a gate that writes
     // into the tree (build output, generated files) re-runs next time by construction.
     // Exists gates only stat, so their pre-hash is still the post-hash.
@@ -367,7 +367,7 @@ async function runCommandGate(gate: GateConfig, ctx: GateRunContext): Promise<Ga
     ...(eff.narrowed ? { narrowed: true } : {}),
     ...(r.aborted ? { aborted: true } : {}),
   };
-  if (guarded && treeHash && !r.timedOut) {
+  if (guarded && treeHash && !r.timedOut && !r.aborted) {
     if (r.exitCode !== 0 || result.failures.length > 0) {
       guard.record(guardKey, treeHash, signatureOf(result), result);
     } else {
