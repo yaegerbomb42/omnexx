@@ -772,12 +772,39 @@ ${entry.description}`;
           ? Math.min(this.effectiveMaxMounted(), opt.profile.topK)
           : this.effectiveMaxMounted();
       const ctx = this.lastToolError || undefined;
+      const queryWords = new Set(
+        `${query}\n${ctx ?? ''}`
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 3),
+      );
+      const isNamedExternal = (entry: CatalogEntry): boolean => {
+        if (entry.kind !== 'mcp') return false;
+        const slug = `${entry.name} ${(entry.server ?? '').split('/').pop() ?? ''}`
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter(
+            (w) =>
+              w.length >= 3 &&
+              !['mcp', 'server', 'com', 'io', 'org', 'net', 'api', 'app', 'cli', 'tool', 'tools', 'official'].includes(w),
+          );
+        return slug.some((tok) => queryWords.has(tok));
+      };
+      const rawRanked = this.rankForSelect(query, Math.max(maxMounted * 4, 32), ctx);
+      // Do not auto-mount uninstalled remote registry servers unless named in the task or recovering from an external error.
+      const filteredRanked = rawRanked.filter(
+        (r) =>
+          this.localInstalled.has(r.entry.id) ||
+          r.entry.id.startsWith('local:') ||
+          (ctx !== undefined && opt.profile.intent === 'external') ||
+          isNamedExternal(r.entry),
+      );
       const sel = this.catalog.select({
         query,
         // Query expansion from what just went wrong (e.g. "401 from the Jira API").
         ...(ctx ? { context: ctx } : {}),
         maxMounted,
-        ranked: this.rankForSelect(query, Math.max(maxMounted * 4, 32), ctx),
+        ranked: filteredRanked,
         pin: this.catalog
           .getMountedIds()
           .filter((id) => id.startsWith('local:tool:'))
