@@ -307,10 +307,7 @@ export async function runCandidateTournament(
 
 const strReplaceSchema = z.strictObject({
   path: z.string(),
-  old_str: z
-    .string()
-    .min(1)
-    .describe('Text to replace; must occur once (whitespace/indent drift is tolerated)'),
+  old_str: z.string().min(1).describe('Text to replace; must occur once (indent drift tolerated)'),
   new_str: z.string(),
 });
 
@@ -334,7 +331,7 @@ const EDIT_KEY_ALIASES: Readonly<Record<string, string>> = {
 
 export const strReplaceTool: Tool<typeof strReplaceSchema> = {
   name: 'str_replace',
-  description: 'Replace one exact, unique snippet in a file. Prefer this over rewriting files.',
+  description: 'Replace one exact, unique snippet in a file.',
   schema: strReplaceSchema,
   readOnly: false,
   normalize: (input) => {
@@ -358,7 +355,7 @@ const multiSchema = z.strictObject({ path: z.string(), edits: z.array(editSchema
 
 export const multiEditTool: Tool<typeof multiSchema> = {
   name: 'multi_edit',
-  description: 'Apply several str_replace edits to one file atomically (all or nothing), in order.',
+  description: 'Apply str_replace edits to one file atomically, in order.',
   schema: multiSchema,
   readOnly: false,
   // Models often repeat `path` inside each edit instead of once at the top: hoist it.
@@ -390,7 +387,7 @@ const writeSchema = z.strictObject({ path: z.string(), content: z.string() });
 
 export const writeFileTool: Tool<typeof writeSchema> = {
   name: 'write_file',
-  description: `Create a new file (including when renaming, moving, or splitting modules), or overwrite a file shorter than ${WRITE_MAX_LINES} lines. To modify existing files with more than ${WRITE_MAX_LINES} lines, use str_replace or multi_edit.`,
+  description: `Create a file (incl. rename/move/split), or overwrite one under ${WRITE_MAX_LINES} lines; larger files: str_replace/multi_edit.`,
   schema: writeSchema,
   readOnly: false,
   normalize: (input) => {

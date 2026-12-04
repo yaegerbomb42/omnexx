@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ToolSpec } from '../providers/types.js';
 import { bashTool, readLogTool } from './bash.js';
+import { applyPatchTool } from './apply-patch.js';
 import { multiEditTool, strReplaceTool, writeFileTool } from './edit.js';
 import { outlineTool } from './outline.js';
 import { readSymbolTool } from './read-symbol.js';
@@ -33,6 +34,7 @@ export const WORKER_TOOLS: readonly Tool[] = [
   strReplaceTool,
   multiEditTool,
   replaceLinesTool,
+  applyPatchTool,
   writeFileTool,
   bashTool,
   readLogTool,
