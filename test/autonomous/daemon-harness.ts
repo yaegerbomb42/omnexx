@@ -413,6 +413,7 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [diagnostic],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      failedTestIds: [],
     });
     if (scenario === 'flaky-test') {
       this.outcomes.failed.add('flaky-test');
@@ -433,6 +434,7 @@ class MockVerifier extends VerificationPipeline {
       diagnostics: [],
       bloatNeedsHumanReview: false,
       netLoc: 0,
+      failedTestIds: [],
     };
   }
 }

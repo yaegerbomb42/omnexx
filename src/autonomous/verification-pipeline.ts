@@ -17,6 +17,7 @@ import {
   maxComplexityInFiles,
   type ExpectedAssertion,
   type RunCommand,
+  type RunCommandResult,
 } from './ast-analysis.js';
 import {
   assertNonDegradationPure,
@@ -116,6 +117,12 @@ export interface VerificationResult {
   /** Net-LoC cap tripped: PASS still holds, but the daemon must not auto-merge. */
   bloatNeedsHumanReview: boolean;
   netLoc: number;
+  /**
+   * Test ids Stage 2 saw fail (empty when Stage 2 never ran or all passed).
+   * The daemon feeds these into flake tracking: a test that fails here and
+   * passes in another verification is a flake candidate.
+   */
+  failedTestIds: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +503,7 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      failedTestIds: [],
     });
 
     // -- Stage 0: Diff Hygiene -------------------------------------------
@@ -534,6 +542,7 @@ export class VerificationPipeline {
         health,
         bloatNeedsHumanReview,
         netLoc,
+        stage2.failedTestIds,
       );
     }
 
@@ -558,6 +567,7 @@ export class VerificationPipeline {
           health,
           bloatNeedsHumanReview,
           netLoc,
+          stage2.failedTestIds,
         );
       }
     }
@@ -613,6 +623,7 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      failedTestIds: stage2.failedTestIds,
     };
   }
 
@@ -623,6 +634,7 @@ export class VerificationPipeline {
     health: RepoHealthVector | undefined,
     bloatNeedsHumanReview: boolean,
     netLoc: number,
+    failedTestIds: string[] = [],
   ): VerificationResult {
     return {
       outcome: repairRound >= MAX_REPAIR_ROUNDS ? 'FAIL' : 'REPAIR',
@@ -632,6 +644,7 @@ export class VerificationPipeline {
       health,
       bloatNeedsHumanReview,
       netLoc,
+      failedTestIds,
     };
   }
 
@@ -862,7 +875,7 @@ export class VerificationPipeline {
     task: VerificationTask,
     options: VerificationOptions,
     priorLint?: { lintErrors?: number; lintWarnings?: number },
-  ): Promise<StageResult & { health?: RepoHealthVector }> {
+  ): Promise<StageResult & { health?: RepoHealthVector; failedTestIds: string[] }> {
     const started = Date.now();
     const root = resolve(worktreePath);
     const diagnostics: string[] = [];
@@ -887,6 +900,7 @@ export class VerificationPipeline {
           durationMs: Date.now() - started,
           details: 'related test run failed',
           diagnostics,
+          failedTestIds: [],
         };
       }
     }
@@ -894,28 +908,34 @@ export class VerificationPipeline {
     // Full suite with coverage; JSON report to a temp file for counts.
     const tmpDir = await mkdtemp(join(tmpdir(), 'omnexx-verify-'));
     const reportPath = join(tmpDir, 'vitest.json');
-    const suite = await this.runCommand(
-      'npx',
-      [
-        'vitest',
-        'run',
-        '--coverage',
-        '--coverage.reporter=json-summary',
-        '--reporter=json',
-        `--outputFile=${reportPath}`,
-      ],
-      { cwd: root, timeoutMs },
-    );
-
+    let suite: RunCommandResult;
     let report: VitestReport = {};
     try {
-      report = JSON.parse(await readFile(reportPath, 'utf8')) as VitestReport;
-    } catch {
-      const errDetail = (suite.stderr || suite.stdout).trim();
-      const snippet = errDetail ? `: ${errDetail.slice(-500)}` : '';
-      diagnostics.push(
-        `vitest JSON report missing/unparsable — full suite result unknown${snippet}`,
+      suite = await this.runCommand(
+        'npx',
+        [
+          'vitest',
+          'run',
+          '--coverage',
+          '--coverage.reporter=json-summary',
+          '--reporter=json',
+          `--outputFile=${reportPath}`,
+        ],
+        { cwd: root, timeoutMs },
       );
+      try {
+        report = JSON.parse(await readFile(reportPath, 'utf8')) as VitestReport;
+      } catch {
+        const errDetail = (suite.stderr || suite.stdout).trim();
+        const snippet = errDetail ? `: ${errDetail.slice(-500)}` : '';
+        diagnostics.push(
+          `vitest JSON report missing/unparsable — full suite result unknown${snippet}`,
+        );
+      }
+    } finally {
+      // The report is parsed into memory above; the tmp dir must not leak
+      // (one per verify run added up to a dozen per soak).
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
     const failedIds: string[] = [];
     for (const fileResult of report.testResults ?? []) {
@@ -1041,6 +1061,7 @@ export class VerificationPipeline {
         `, line ${lineCoveragePct}%, branch ${branchCoveragePct}%`,
       diagnostics,
       health,
+      failedTestIds: failedIds,
     };
   }
 
@@ -1118,12 +1139,33 @@ export class VerificationPipeline {
     }
 
     const backupDir = await mkdtemp(join(tmpdir(), 'omnexx-revert-proof-'));
+    // Files present when the backup was taken. A src file the change
+    // DELETED is absent here; the revert recreates it from HEAD for the
+    // proof, so restore must re-apply the deletion — restoring only
+    // backed-up files silently resurrects deleted files (and renamed-away
+    // paths, which collectDiff reports as a deletion + an addition).
+    const presentAtBackup = new Set<string>();
+    const restoreAll = async (bestEffort: boolean): Promise<void> => {
+      for (const file of srcFiles) {
+        try {
+          if (presentAtBackup.has(file)) {
+            await mkdir(dirname(join(root, file)), { recursive: true });
+            await copyFile(join(backupDir, file), join(root, file));
+          } else {
+            await rm(join(root, file), { force: true });
+          }
+        } catch (err) {
+          if (!bestEffort) throw err;
+        }
+      }
+    };
     let restored = false;
     try {
       // Back up current src files, then revert them to HEAD (delete added ones).
       for (const file of srcFiles) {
         const abs = join(root, file);
         if (!existsSync(abs)) continue;
+        presentAtBackup.add(file);
         const backup = join(backupDir, file);
         await mkdir(dirname(backup), { recursive: true });
         await copyFile(abs, backup);
@@ -1155,12 +1197,7 @@ export class VerificationPipeline {
       }
 
       // Restore the patch and confirm the tests pass with it.
-      for (const file of srcFiles) {
-        const backup = join(backupDir, file);
-        if (!existsSync(backup)) continue;
-        await mkdir(dirname(join(root, file)), { recursive: true });
-        await copyFile(backup, join(root, file));
-      }
+      await restoreAll(false);
       restored = true;
       const patched = await this.runCommand('npx', ['vitest', 'run', ...testFiles], {
         cwd: root,
@@ -1186,16 +1223,9 @@ export class VerificationPipeline {
         diagnostics,
       };
     } finally {
-      // Always restore modified AND added src files when exiting early or throwing.
-      if (!restored) {
-        for (const file of srcFiles) {
-          const backup = join(backupDir, file);
-          if (existsSync(backup)) {
-            await mkdir(dirname(join(root, file)), { recursive: true }).catch(() => undefined);
-            await copyFile(backup, join(root, file)).catch(() => undefined);
-          }
-        }
-      }
+      // Always restore the pre-proof state when exiting early or throwing:
+      // modified/added files from backup, deletions re-applied.
+      if (!restored) await restoreAll(true);
       await rm(backupDir, { recursive: true, force: true });
     }
   }

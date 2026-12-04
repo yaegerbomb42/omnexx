@@ -1,14 +1,17 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { statFingerprint, FingerprintCache, treeSignature } from '../guard/file-replay.js';
 import { isSecretPath } from '../security/paths.js';
 import { compareCodeUnits } from '../providers/cache-pinning.js';
 import { distance, walk } from './did-you-mean.js';
 import { extractSymbols, type Symbol } from './outline.js';
 import { SKIP_DIRS } from './search.js';
 import {
+  MAX_CALL_SITES,
   MAX_REFS,
   MAX_TYPES,
   REF_CHARS,
+  type CallSite,
   type SourceBlock,
   type SymbolQuery,
   type SymbolRef,
@@ -81,22 +84,61 @@ interface IndexedFile {
 
 const skipped = (rel: string): boolean => rel.split('/').some((seg) => SKIP_DIRS.has(seg));
 
+const TSCONFIG_RE = /(?:^|\/)tsconfig[^/]*\.json$/;
+
+function codeFiles(all: readonly string[]): string[] {
+  return all.filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f));
+}
+
+/**
+ * One signature for everything a read_symbol answer can depend on: every code
+ * file's fingerprint, every tsconfig (the language service's program shape),
+ * and the installed typescript version. Costs a walk + one stat per file —
+ * measured ~40ms on this repo vs ~370ms to re-index it.
+ */
+export async function symbolTreeSignature(root: string): Promise<string> {
+  const all = await walk(root);
+  const files = [...codeFiles(all), ...all.filter((f) => TSCONFIG_RE.test(f))];
+  const signature = await treeSignature(root, files);
+  const ts = await statFingerprint(join(root, 'node_modules/typescript/package.json'));
+  return `${signature}:${ts?.fingerprint ?? 'no-typescript'}`;
+}
+
+/**
+ * Per-file index cache: an unchanged file's lines + symbols are reused across
+ * lookups, so re-indexing after a one-file edit re-reads one file, not the
+ * repo. Bounded by entries and by total indexed chars.
+ */
+const indexCache = new FingerprintCache<IndexedFile>(MAX_FILES, 4_000_000, (f) =>
+  f.lines.reduce((sum, l) => sum + l.length + 1, 0),
+);
+let extractExecutions = 0;
+
+export const _internal = {
+  /** Files actually read + symbol-extracted (index-cache reuses excluded). */
+  extractExecutions: (): number => extractExecutions,
+  indexStats: () => indexCache.stats(),
+  resetIndexCache: (): void => {
+    indexCache.clear();
+    extractExecutions = 0;
+  },
+};
+
 async function indexRepo(root: string): Promise<IndexedFile[]> {
-  const files = (await walk(root))
-    .filter((f) => CODE_FILE.test(f) && !skipped(f) && !isSecretPath(f))
-    .slice(0, MAX_FILES);
+  const files = codeFiles(await walk(root)).slice(0, MAX_FILES);
   const read = await Promise.all(
     files.map(async (file) => {
       const abs = join(root, file);
-      const size = await stat(abs).then(
-        (s) => s.size,
-        () => Infinity,
-      );
-      if (size > MAX_FILE_BYTES) return undefined;
+      const stat = await statFingerprint(abs);
+      if (!stat || stat.size > MAX_FILE_BYTES) return undefined;
+      const hit = indexCache.get(abs, stat.fingerprint);
+      if (hit) return hit;
       const text = await readFile(abs, 'utf8').catch(() => undefined);
-      return text === undefined
-        ? undefined
-        : { file, lines: text.split('\n'), symbols: extractSymbols(text) };
+      if (text === undefined) return undefined;
+      extractExecutions++;
+      const indexed: IndexedFile = { file, lines: text.split('\n'), symbols: extractSymbols(text) };
+      indexCache.set(abs, stat.fingerprint, indexed);
+      return indexed;
     }),
   );
   return read.filter((f): f is IndexedFile => f !== undefined);
@@ -201,17 +243,51 @@ function callers(files: readonly IndexedFile[], def: SourceBlock, name: string):
   return [...out.values()];
 }
 
-function callees(files: readonly IndexedFile[], def: SourceBlock, name: string): SymbolRef[] {
-  const out = new Map<string, SymbolRef>();
+/** Callees in the order the definition first calls them, with their bodies. */
+function calleeHits(
+  files: readonly IndexedFile[],
+  def: SourceBlock,
+  name: string,
+): { ref: SymbolRef; block: SourceBlock }[] {
+  const out = new Map<string, { ref: SymbolRef; block: SourceBlock }>();
   for (const l of def.lines.slice(1)) {
     for (const m of code(l).matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
       const callee = m[1] ?? '';
       if (callee === name || NOT_CALLS.has(callee) || out.has(callee)) continue;
       const hit = definitions(files, callee)[0];
-      if (hit) out.set(callee, refOf(hit.f, hit.s.line));
+      if (hit) out.set(callee, { ref: refOf(hit.f, hit.s.line), block: blockAt(hit.f, hit.s.line) });
     }
   }
   return [...out.values()];
+}
+
+/** Lines of context kept on each side of a call site. */
+const SITE_CONTEXT = 2;
+
+/** Every direct call of `name` outside its own definition, with surrounding lines. */
+function callSiteHits(
+  files: readonly IndexedFile[],
+  def: SourceBlock,
+  name: string,
+): { sites: CallSite[]; total: number } {
+  const call = new RegExp(`\\b${escapeRe(name)}\\s*\\(`);
+  const sites: CallSite[] = [];
+  for (const f of files) {
+    const defLines = new Set(f.symbols.map((s) => s.line));
+    f.lines.forEach((l, i) => {
+      const n = i + 1;
+      if (!call.test(l) || defLines.has(n)) return;
+      if (f.file === def.file && n >= def.start && n <= def.end) return;
+      const from = Math.max(1, n - SITE_CONTEXT);
+      const to = Math.min(f.lines.length, n + SITE_CONTEXT);
+      sites.push({
+        line: n,
+        context: { file: f.file, start: from, end: to, lines: f.lines.slice(from - 1, to) },
+      });
+    });
+  }
+  sites.sort((a, b) => compareCodeUnits(a.context.file, b.context.file) || a.line - b.line);
+  return { sites: sites.slice(0, MAX_CALL_SITES), total: sites.length };
 }
 
 /** Up to five symbol names in the repo close to `name`. */
@@ -231,8 +307,30 @@ function suggestions(files: readonly IndexedFile[], name: string): string[] {
     .map(({ n }) => n);
 }
 
-export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
+export interface HeuristicDef {
+  file: string;
+  line: number;
+  kind: string;
+  text: string;
+}
+
+/**
+ * Definitions of `name` by the same outline rules read_symbol uses, so rename_symbol's
+ * heuristic path finds exactly the definitions read_symbol would report.
+ */
+export async function findHeuristicDefs(
+  root: string,
+  name: string,
+  path?: string,
+): Promise<{ defs: HeuristicDef[]; suggestions: string[] }> {
   const files = await indexRepo(root);
+  const defs = definitions(files, name)
+    .filter(({ f }) => inPath(f.file, path))
+    .map(({ f, s }) => ({ file: f.file, line: s.line, kind: s.kind, text: refOf(f, s.line).text }));
+  return { defs, suggestions: defs.length ? [] : suggestions(files, name) };
+}
+
+function findSymbol(files: readonly IndexedFile[], q: SymbolQuery): SymbolResult {
   const found = definitions(files, q.symbol).filter(({ f }) => inPath(f.file, q.path));
   if (!found.length) return { kind: 'missing', suggestions: suggestions(files, q.symbol) };
   const first = found[0];
@@ -241,7 +339,9 @@ export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise
   }
   const def = blockAt(first.f, first.s.line);
   const up = q.depth ? callers(files, def, q.symbol) : [];
-  const down = q.depth ? callees(files, def, q.symbol) : [];
+  const hits = q.depth ? calleeHits(files, def, q.symbol) : [];
+  const down = hits.map((h) => h.ref);
+  const sites = q.depth === 2 ? callSiteHits(files, def, q.symbol) : { sites: [], total: 0 };
   return {
     kind: 'found',
     engine: 'heuristic',
@@ -251,5 +351,21 @@ export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise
     callees: down.slice(0, MAX_REFS),
     callerTotal: up.length,
     calleeTotal: down.length,
+    calleeBodies: q.depth === 2 ? hits.slice(0, MAX_REFS).map((h) => h.block) : [],
+    callSites: sites.sites,
+    callSiteTotal: sites.total,
   };
+}
+
+export async function readSymbolHeuristic(root: string, q: SymbolQuery): Promise<SymbolResult> {
+  return findSymbol(await indexRepo(root), q);
+}
+
+/** Several lookups over one repo index, in query order. */
+export async function readSymbolsHeuristic(
+  root: string,
+  qs: readonly SymbolQuery[],
+): Promise<SymbolResult[]> {
+  const files = await indexRepo(root);
+  return qs.map((q) => findSymbol(files, q));
 }

@@ -6,7 +6,7 @@ const schema = z.strictObject({
   description: z
     .string()
     .min(10)
-    .describe('What to find out, with enough context to work alone, and what to report back'),
+    .describe('What to find out and report back'),
   kind: z
     .enum(SUBAGENT_KINDS)
     .optional()
@@ -18,7 +18,7 @@ const schema = z.strictObject({
 export const taskTool: Tool<typeof schema> = {
   name: 'task',
   description:
-    'Hand a read-only question to an isolated helper agent with its own fresh context. It reads, searches and queries docs, then returns a compact synthesized summary (findings, key files, confidence) so your primary context window only pays for the answer. Several task calls in one turn run in parallel. Helpers never edit files or run commands (no bash, tests or builds), so never ask one to fix, write or run something.',
+    'Hand a read-only question to an isolated helper agent; returns a compact summary (findings, key files, confidence). Parallel calls run together. Helpers never edit or run commands.',
   schema,
   readOnly: true,
   async run(input, ctx) {

@@ -8,8 +8,12 @@ import {
   lookupSymbol,
   MAX_CHARS,
   readSymbolTool,
+  renderBatch,
   renderFound,
+  renderResult,
+  renderSlice,
 } from '../../../src/tools/read-symbol.js';
+import type { SourceBlock, SymbolFound } from '../../../src/tools/symbol-types.js';
 import { searchTool } from '../../../src/tools/search.js';
 import { readSymbolHeuristic } from '../../../src/tools/symbol-heuristic.js';
 import { disposeTsWorkers } from '../../../src/tools/ts-worker.js';
@@ -223,6 +227,9 @@ describe('read_symbol output cap', () => {
         callees: [],
         callerTotal: 0,
         calleeTotal: 0,
+        calleeBodies: [],
+        callSites: [],
+        callSiteTotal: 0,
       },
       1,
     );
@@ -230,5 +237,248 @@ describe('read_symbol output cap', () => {
     expect(out).toMatch(/… lines \d+-2000 not shown \(read src\/big\.ts start \d+\)/);
     expect(out).toContain('output capped');
     expect(out).toContain('Callers: none found');
+  });
+});
+
+/** Unrelated functions padding a file, so windowed reads pay for lines the slice skips. */
+function filler(prefix: string, n: number): string[] {
+  return Array.from({ length: n }, (_, i) => [
+    `export function ${prefix}${String(i)}(x: number): number {`,
+    `  return x + ${String(i)};`,
+    '}',
+    '',
+  ]).flat();
+}
+
+function calleeFile(name: string, marker: string): string {
+  return [
+    ...filler(`${name}Filler`, 25),
+    `export function ${name}(input: string): string {`,
+    `  const tag = "${marker}";`,
+    '  const parts = input.split(",");',
+    '  let out = tag;',
+    '  for (const part of parts) {',
+    '    out += part.trim();',
+    '    out += ";";',
+    '  }',
+    '  return out;',
+    '}',
+    '',
+    ...filler(`${name}Tail`, 10),
+  ].join('\n');
+}
+
+const GRAPH_FILES: Record<string, string> = {
+  'src/load.ts': calleeFile('zetaLoad', 'ZETA_BODY'),
+  'src/check.ts': calleeFile('alphaCheck', 'ALPHA_BODY'),
+  'src/emit.ts': calleeFile('midEmit', 'MID_BODY'),
+  'src/pipeline.ts': [
+    "import { zetaLoad } from './load.js';",
+    "import { alphaCheck } from './check.js';",
+    "import { midEmit } from './emit.js';",
+    '',
+    'export function runPipeline(path: string): string {',
+    '  const raw = zetaLoad(path);',
+    '  const checked = alphaCheck(raw);',
+    '  return midEmit(checked);',
+    '}',
+    '',
+  ].join('\n'),
+  'src/main.ts': [
+    "import { runPipeline } from './pipeline.js';",
+    '',
+    'export function mainA(): string {',
+    '  const out = runPipeline("a.txt");',
+    '  return out.toUpperCase();',
+    '}',
+    '',
+    'export function mainB(): string {',
+    '  const label = "b";',
+    '  return runPipeline(`${label}.txt`);',
+    '}',
+    '',
+  ].join('\n'),
+};
+
+describe('read_symbol packed slice (depth 2)', () => {
+  it('packs callee bodies and call-site context into one call', async () => {
+    const { ctx } = await repo(GRAPH_FILES);
+    const slice = (await readSymbolTool.run({ symbol: 'runPipeline', depth: 2 }, ctx)).content;
+    // Callee bodies, not just signatures — depth 1 never shows these lines.
+    expect(slice).toContain('ZETA_BODY');
+    expect(slice).toContain('ALPHA_BODY');
+    expect(slice).toContain('MID_BODY');
+    const d1 = (await readSymbolTool.run({ symbol: 'runPipeline', depth: 1 }, ctx)).content;
+    expect(d1).not.toContain('ZETA_BODY');
+    // Callees in call order, not alphabetical.
+    expect(slice.indexOf('ZETA_BODY')).toBeLessThan(slice.indexOf('ALPHA_BODY'));
+    expect(slice.indexOf('ALPHA_BODY')).toBeLessThan(slice.indexOf('MID_BODY'));
+    // Call sites with the call line marked and context around it.
+    expect(slice).toContain('Call sites (2):');
+    expect(slice).toMatch(/>\s+4\s+const out = runPipeline\("a\.txt"\);/);
+    expect(slice).toContain('return out.toUpperCase();');
+    expect(slice.length).toBeLessThanOrEqual(MAX_CHARS);
+  });
+
+  it('costs one call and >=40% fewer chars than depth 1 plus windowed reads', async () => {
+    const { ctx } = await repo(GRAPH_FILES);
+    const found = await lookupSymbol(ctx, { symbol: 'runPipeline', depth: 1 });
+    if (found.kind !== 'found') throw new Error('fixture symbol not found');
+    // Today's trajectory: depth 1 for the map, then a windowed read per callee body
+    // (the ref gives only the start line) and per call site.
+    let calls = 1;
+    let chars = (await readSymbolTool.run({ symbol: 'runPipeline', depth: 1 }, ctx)).content.length;
+    for (const c of found.callees) {
+      const w = await readTool.run({ path: c.file, start: c.line, end: c.line + 39 }, ctx);
+      calls++;
+      chars += w.content.length;
+    }
+    for (const c of found.callers) {
+      const w = await readTool.run({ path: c.file, start: c.line, end: c.line + 19 }, ctx);
+      calls++;
+      chars += w.content.length;
+    }
+    const slice = (await readSymbolTool.run({ symbol: 'runPipeline', depth: 2 }, ctx)).content;
+    expect(calls).toBe(6);
+    expect(slice.length).toBeLessThanOrEqual(chars * 0.6);
+  });
+
+  it('reads a Python slice with callee body and marked call site', async () => {
+    const { ctx } = await repo(PY_FILES);
+    const out = (await readSymbolTool.run({ symbol: 'order_total', depth: 2 }, ctx)).content;
+    expect(out).toContain('Callees (1):');
+    expect(out).toContain('return qty * 100');
+    expect(out).toContain('Call sites (1):');
+    expect(out).toMatch(/>\s+13\s+return order_total\(order\)/);
+    expect(out).toContain('def checkout(order):');
+  });
+
+  it('says none found for a leaf symbol instead of omitting the sections', async () => {
+    const { ctx } = await repo(TS_FILES);
+    const out = (
+      await readSymbolTool.run({ symbol: 'helper', path: 'src/dup-b.ts', depth: 2 }, ctx)
+    ).content;
+    expect(out).toContain('return 2;');
+    expect(out).toContain('Callees: none found');
+    expect(out).toContain('Call sites: none found');
+    expect(out).not.toContain('omitted for budget');
+  });
+
+  it('packs under the budget, counts omissions, and keeps call order', () => {
+    const block = (file: string, start: number, marker: string, n: number): SourceBlock => ({
+      file,
+      start,
+      end: start + n - 1,
+      lines: Array.from({ length: n }, (_, i) => `  ${marker} line ${String(i)};`),
+    });
+    const bodies = Array.from({ length: 10 }, (_, i) =>
+      block(`src/c${String(i)}.ts`, 1, `BODY${String(i)}`, 50),
+    );
+    const found: SymbolFound = {
+      kind: 'found',
+      engine: 'heuristic',
+      def: block('src/main.ts', 1, 'DEF', 80),
+      types: [block('src/t.ts', 1, 'TYPE', 20)],
+      callers: [],
+      callees: [],
+      callerTotal: 13,
+      calleeTotal: 14,
+      calleeBodies: bodies,
+      callSites: Array.from({ length: 10 }, (_, i) => ({
+        line: 5,
+        context: block(`src/s${String(i)}.ts`, 3, `SITE${String(i)}`, 5),
+      })),
+      callSiteTotal: 13,
+    };
+    const out = renderSlice(found);
+    expect(out.length).toBeLessThanOrEqual(MAX_CHARS);
+    expect(out).toContain('src/main.ts:1-80');
+    expect(out).toMatch(/Callees \(14, showing \d+\):/);
+    expect(out).toMatch(/Call sites \(13, showing \d+\):/);
+    expect(out).toMatch(/omitted for budget: \d+ callee bodies, \d+ call sites/);
+    expect(out.indexOf('BODY0')).toBeLessThan(out.indexOf('BODY1'));
+    expect(out).toMatch(/>\s+5\s+SITE0 line 2;/);
+  });
+});
+
+describe('read_symbol slice via the TypeScript language service', () => {
+  it('returns callee bodies and call-site context resolved by the service', async () => {
+    const { ctx } = await repo(TS_FILES, true);
+    const out = (await readSymbolTool.run({ symbol: 'orderTotal', depth: 2 }, ctx)).content;
+    expect(out).toContain('Callees (1):');
+    expect(out).toContain('return item.qty * 100;');
+    expect(out).toContain('Call sites (2):');
+    expect(out).toMatch(/>\s+5\s+const t = orderTotal\(order\);/);
+    expect(out).toContain('return `paid ${String(t.cents)}`;');
+    expect(out.length).toBeLessThanOrEqual(MAX_CHARS);
+  }, 30_000);
+});
+
+describe('read_symbol batch (symbols)', () => {
+  it('reads several definitions in one call under one budget', async () => {
+    const { ctx } = await repo(TS_FILES);
+    const r = await readSymbolTool.run(
+      { symbols: ['orderTotal', 'lineCents', 'checkout'] },
+      ctx,
+    );
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain('=== orderTotal ===');
+    expect(r.content).toContain('src/price.ts:7-11');
+    expect(r.content).toContain('=== lineCents ===');
+    expect(r.content).toContain('return item.qty * 100;');
+    expect(r.content).toContain('=== checkout ===');
+    expect(r.content.length).toBeLessThanOrEqual(MAX_CHARS);
+  });
+
+  it('reports missing and ambiguous names inline without failing the batch', async () => {
+    const { ctx } = await repo(TS_FILES);
+    const r = await readSymbolTool.run({ symbols: ['orderTotal', 'nope', 'helper'] }, ctx);
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain('src/price.ts:7-11');
+    expect(r.content).toContain('no definition of nope');
+    expect(r.content).toContain('2 definitions named helper');
+    const none = await readSymbolTool.run({ symbols: ['nope', 'alsono'] }, ctx);
+    expect(none.isError).toBe(true);
+  });
+
+  it('rejects symbol+symbols together, neither, and oversized batches', async () => {
+    const { ctx } = await repo(TS_FILES);
+    expect((await readSymbolTool.run({}, ctx)).content).toMatch(/pass symbol \(one name\) or symbols/);
+    expect(
+      (await readSymbolTool.run({ symbol: 'orderTotal', symbols: ['lineCents'] }, ctx)).content,
+    ).toMatch(/not both/);
+    const seven = Array.from({ length: 7 }, (_, i) => `s${String(i)}`);
+    expect((await readSymbolTool.run({ symbols: seven }, ctx)).content).toMatch(/at most 6/);
+  });
+
+  it('packs six large definitions under one budget separate calls would exceed', () => {
+    const entries = Array.from({ length: 6 }, (_, i) => {
+      const name = `fn${String(i)}`;
+      const r: SymbolFound = {
+        kind: 'found',
+        engine: 'heuristic',
+        def: {
+          file: `src/f${String(i)}.ts`,
+          start: 1,
+          end: 300,
+          lines: Array.from({ length: 300 }, (_, k) => `  const v${String(k)} = ${String(k)};`),
+        },
+        types: [],
+        callers: [],
+        callees: [],
+        callerTotal: 0,
+        calleeTotal: 0,
+        calleeBodies: [],
+        callSites: [],
+        callSiteTotal: 0,
+      };
+      return { q: { symbol: name, depth: 0 as const }, r };
+    });
+    const separate = entries.reduce((sum, e) => sum + renderResult(e.q, e.r).length, 0);
+    const batch = renderBatch(entries);
+    expect(separate).toBeGreaterThan(MAX_CHARS);
+    expect(batch.length).toBeLessThanOrEqual(MAX_CHARS);
+    expect(batch).toContain('=== fn0 ===');
+    expect(batch).toMatch(/omitted for budget|not shown/);
   });
 });

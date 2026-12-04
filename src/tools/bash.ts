@@ -1,15 +1,29 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { z } from 'zod';
 import { pickHighPort } from '../core/port.js';
 import { parseDuration } from '../config/duration.js';
 import { runShell, type SessionName } from '../core/exec.js';
 import { checkCommand } from '../security/command-policy.js';
+import { denySpecialFileCreation } from '../guard/special-files.js';
+import { RERUN_MARKER, sharedTestRerunCache, workingTreeHash } from '../guard/test-rerun.js';
+import {
+  bashReplayState,
+  classifyReadOnly,
+  envHash,
+  isSessionOnly,
+  replayFingerprint,
+  replayKey,
+  sessionReplay,
+  type BashReplayState,
+  type BashSessionReplay,
+  type ReplayClass,
+} from '../guard/bash-replay.js';
 import { foldOutputNoise } from './output-compress.js';
 import { testSummary } from './output-summary.js';
-import { testDigest } from './test-digest.js';
-import { fail, ok, type Tool } from './types.js';
+import { isTestCommand, testDigest } from './test-digest.js';
+import { fail, ok, type Tool, type ToolOutput } from './types.js';
 
 export const HEAD_LINES = 12;
 export const TAIL_LINES = 20;
@@ -82,16 +96,16 @@ export function splitHeredoc(command: string): { command: string; stdin: string 
 const SESSION_NAMES = ['main', 'test', 'repl'] as const;
 
 const schema = z.strictObject({
-  command: z.string().min(1).describe('Shell command, run in a persistent named session'),
-  timeout: z.string().optional().describe('Default 2m, max 10m; a bare number is ms'),
+  command: z.string().min(1).describe('Shell command'),
+  timeout: z.string().optional().describe('Timeout (2m/10m)'),
   session: z
     .enum(SESSION_NAMES)
     .optional()
-    .describe('Named persistent shell session ("main" default, "test", or "repl")'),
+    .describe('Session'),
   reset_session: z
     .boolean()
     .optional()
-    .describe('Reset the persistent session back to a clean repo root shell before running'),
+    .describe('Reset session first'),
 });
 
 const DEV_SERVER_PEEK_MS = 20_000;
@@ -178,6 +192,24 @@ export async function shellHint(output: string, root: string): Promise<string> {
   }
 }
 
+/** ` (session cwd=rel)` tag for result headers; empty for the main session at the repo root. */
+function sessionTag(sessionName: string, cwd: string | undefined, repoRoot: string): string {
+  let isSameDir = false;
+  if (cwd) {
+    if (cwd === repoRoot) {
+      isSameDir = true;
+    } else {
+      try {
+        isSameDir = realpathSync(cwd) === realpathSync(repoRoot);
+      } catch {
+        isSameDir = false;
+      }
+    }
+  }
+  const relCwd = cwd && !isSameDir ? ` cwd=${relative(repoRoot, cwd) || '.'}` : '';
+  return sessionName !== 'main' || relCwd ? ` (${sessionName}${relCwd})` : '';
+}
+
 function commandStatus(
   r: { timedOut: boolean; exitCode: number; cwd?: string },
   timeoutMs: number,
@@ -186,21 +218,7 @@ function commandStatus(
   repoRoot: string,
 ): string {
   const secs = Math.round(timeoutMs / 1000);
-  let isSameDir = false;
-  if (r.cwd) {
-    if (r.cwd === repoRoot) {
-      isSameDir = true;
-    } else {
-      try {
-        isSameDir = realpathSync(r.cwd) === realpathSync(repoRoot);
-      } catch {
-        isSameDir = false;
-      }
-    }
-  }
-  const relCwd = r.cwd && !isSameDir ? ` cwd=${relative(repoRoot, r.cwd) || '.'}` : '';
-  const hasCustomSession = sessionName !== 'main' || Boolean(relCwd);
-  const sessTag = hasCustomSession ? ` (${sessionName}${relCwd})` : '';
+  const sessTag = sessionTag(sessionName, r.cwd, repoRoot);
   if (peeked)
     return `dev server still running after ${secs}s; stopped by the harness (it started)${sessTag}`;
   if (r.timedOut)
@@ -211,7 +229,7 @@ function commandStatus(
 export const bashTool: Tool<typeof schema> = {
   name: 'bash',
   description:
-    "Run a shell command in a persistent named session ('main', 'test', 'repl') that preserves cwd, virtualenvs, and exported variables across turns. Dev servers run 20 s, then stop; don't background them. git writes, network, sudo and outside paths need the person's OK; unattended runs refuse them.",
+    'Shell command in a persistent session; cwd/env persist. Dev servers stop at 20s.',
   schema,
   readOnly: false,
   // Models often send the timeout as a number of milliseconds.
@@ -229,6 +247,16 @@ export const bashTool: Tool<typeof schema> = {
     if (verdict.allowed && heredoc && SHELLS.has(basename(command.trim())) && heredoc.stdin) {
       const bodyVerdict = checkCommand(heredoc.stdin, ctx.policy);
       if (!bodyVerdict.allowed) verdict = bodyVerdict;
+    }
+    // Special-file creation (mkfifo/mknod) is refused at the tool layer until command
+    // policy lists it: a writerless FIFO wedges later readers, including this agent.
+    if (verdict.allowed) {
+      const special =
+        denySpecialFileCreation(command) ??
+        (heredoc && SHELLS.has(basename(command.trim())) && heredoc.stdin
+          ? denySpecialFileCreation(heredoc.stdin)
+          : undefined);
+      if (special) verdict = { allowed: false, rule: special.rule, reason: special.reason };
     }
     const allowed =
       verdict.allowed ||
@@ -258,8 +286,18 @@ export const bashTool: Tool<typeof schema> = {
     // A dev server never exits: peek at its startup instead of waiting out the whole timeout.
     const devServer = isDevServer(input.command);
     if (devServer) timeoutMs = Math.min(timeoutMs, DEV_SERVER_PEEK_MS);
-    const id = ctx.nextCommandId();
     const sessionName = inferSession(command, input.session);
+    // An identical test run on an unchanged tree replays its recorded result: re-executing
+    // cannot change a deterministic outcome, and the marker tells the model why. Any edit
+    // changes the tree hash and runs for real. Only recognized single test commands qualify.
+    const rerunTree =
+      !devServer && !input.reset_session && !heredoc && isTestCommand(command)
+        ? await workingTreeHash(ctx.jail.root).catch(() => undefined)
+        : undefined;
+    if (rerunTree) {
+      const hit = sharedTestRerunCache.lookup(ctx.jail.root, sessionName, command, rerunTree);
+      if (hit) return hit.failed ? fail(`${RERUN_MARKER}\n${hit.text}`) : ok(`${RERUN_MARKER}\n${hit.text}`);
+    }
     // Dev servers bind high by default (vite/next read PORT): pick a free high port and hand
     // it over. The reservation is released at once — it cannot stay listening while the
     // server (a child of the persistent shell) binds the port.
@@ -272,8 +310,63 @@ export const bashTool: Tool<typeof schema> = {
       }
     }
 
+    // An attached sandbox session wins over the host executor: attaching one
+    // is how a run (the daemon always does) opts into sandboxed execution,
+    // and the always-present `ctx.exec` must not shadow it. The interactive
+    // path sets no session unless a sandbox runtime is configured, so host
+    // execution there is unchanged. A configured-but-unavailable runtime
+    // throws out of `execute` (fail closed) and propagates — never a silent
+    // downgrade to the host.
+    // Read-only replay: an identical probe on an unchanged tree returns its stored result
+    // instead of paying a spawn + session round-trip. Disabled under a sandbox (its filesystem
+    // view is not the host tree the fingerprint walks) and until a live result has reported
+    // the session's cwd. Policy already ran above, so a denied command never replays.
+    let replayState: BashReplayState | undefined;
+    let sess: BashSessionReplay | undefined;
+    let cls: ReplayClass | undefined;
+    let key: string | undefined;
+    let keyCwd: string | undefined;
+    if (!ctx.sandbox) {
+      replayState = bashReplayState(ctx);
+      sess = sessionReplay(replayState, sessionName);
+      if (input.reset_session) {
+        sess.epoch++;
+        delete sess.cwd;
+      }
+      cls = heredoc ? undefined : classifyReadOnly(command);
+      // Before any live result reports the session cwd, assume the repo root (where sessions
+      // spawn). A restored session in a subdir simply misses and stores nothing: the store
+      // guard below requires the live result's cwd to equal the key's.
+      const keyCwdGuess = sess.cwd ?? ctx.jail.root;
+      if (cls && !ctx.signal?.aborted) {
+        const fingerprint = await replayFingerprint(cls, ctx.jail.root, keyCwdGuess, execEnv);
+        if (fingerprint !== undefined) {
+          keyCwd = keyCwdGuess;
+          key = replayKey({
+            root: ctx.jail.root,
+            session: sessionName,
+            epoch: sess.epoch,
+            cwd: keyCwd,
+            env: envHash(execEnv),
+            command,
+            fingerprint,
+          });
+          const hit = replayState.cache.get(key);
+          if (hit) {
+            const marker = isSessionOnly(cls)
+              ? '[cached: session unchanged]'
+              : '[cached: working tree unchanged]';
+            const tag = sessionTag(sessionName, hit.cwd, ctx.jail.root);
+            return ok(`[exit 0, cached${tag}, log ${hit.logId}]\n${marker}\n${hit.body}`);
+          }
+        }
+      }
+    }
+
+    const id = ctx.nextCommandId();
+    const logPath = join(ctx.store.logsDir, `${id}.log`);
     let executor = ctx.exec;
-    if (!executor && ctx.sandbox) {
+    if (ctx.sandbox) {
       const sandbox = ctx.sandbox;
       executor = async (cmd, opts) => {
         const start = Date.now();
@@ -282,13 +375,31 @@ export const bashTool: Tool<typeof schema> = {
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          allowNetwork: ctx.policy.allowNetwork,
+          // Live child tracking: forward the sandbox child's process group
+          // to the daemon watchdog at spawn time (and clear it at exit), so
+          // a hung command is group-killable while it runs — not after the
+          // turn. Wired here rather than through ExecOptions, which carries
+          // no spawn hooks.
+          ...(ctx.onChildSpawn ? { onSpawn: ctx.onChildSpawn } : {}),
+          ...(ctx.onChildExit ? { onExit: ctx.onChildExit } : {}),
         });
-        const output = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const raw = res.stdout + (res.stderr ? (res.stdout ? '\n' : '') + res.stderr : '');
+        const output = opts.redact ? opts.redact(raw) : raw;
+        // Mirror runShell: the full (redacted) output lands in the command
+        // log so read_log works the same on the sandbox path.
+        if (opts.logPath) {
+          await mkdir(dirname(opts.logPath), { recursive: true }).catch(() => undefined);
+          await writeFile(opts.logPath, output, { mode: 0o600 }).catch(() => undefined);
+        }
         return {
           exitCode: res.exitCode,
           output,
           durationMs: res.durationMs || Date.now() - start,
           timedOut: res.timedOut,
+          ...(res.aborted ? { aborted: true } : {}),
           cwd: opts.cwd,
         };
       };
@@ -299,7 +410,7 @@ export const bashTool: Tool<typeof schema> = {
       cwd: ctx.jail.root,
       env: execEnv,
       timeoutMs,
-      logPath: join(ctx.store.logsDir, `${id}.log`),
+      logPath,
       redact: (s) => ctx.redactor.text(s),
       session: sessionName,
       ...(input.reset_session ? { resetSession: true } : {}),
@@ -310,11 +421,47 @@ export const bashTool: Tool<typeof schema> = {
     const status = commandStatus(r, timeoutMs, peeked, sessionName, ctx.jail.root);
     // A recognized test failure becomes a short digest; anything else stays on trimOutput.
     const body =
-      (testDigest(command, r.output, id) ?? trimOutput(foldOutputNoise(r.output), id)) +
+      (testDigest(command, r.output, id, { cwd: r.cwd ?? ctx.jail.root }) ??
+        trimOutput(foldOutputNoise(r.output), id)) +
       (await missingScriptHint(r.output, input.command, ctx.jail.root, r.cwd)) +
       (await shellHint(r.output, ctx.jail.root));
     const text = `[${status}, ${Math.round(r.durationMs)}ms, log ${id}]\n${body}`;
-    return peeked || (r.exitCode === 0 && !r.timedOut) ? ok(text) : fail(text);
+    const failed = !(peeked || (r.exitCode === 0 && !r.timedOut));
+    sharedTestRerunCache.noteSession(ctx.jail.root, sessionName, r.cwd ?? ctx.jail.root, command);
+    // Record completed test runs under the pre-run tree hash: if the run itself changed the
+    // tree (snapshot updates, coverage), the next lookup hashes differently and re-runs.
+    if (rerunTree && !r.timedOut) {
+      sharedTestRerunCache.store(
+        ctx.jail.root,
+        sessionName,
+        command,
+        rerunTree,
+        text,
+        failed,
+        r.cwd ?? ctx.jail.root,
+      );
+    }
+    if (replayState && sess) {
+      replayState.executions++;
+      if (r.cwd) sess.cwd = r.cwd;
+      if (!cls) {
+        // Anything not provably read-only may have mutated the tree or the session (cd,
+        // export, …): bump the epoch so no earlier entry can serve again in this session.
+        sess.epoch++;
+      } else if (
+        key &&
+        keyCwd !== undefined &&
+        r.cwd === keyCwd &&
+        r.exitCode === 0 &&
+        !r.timedOut &&
+        !peeked
+      ) {
+        // Store under the pre-run fingerprint: a mid-run tree change makes the next
+        // fingerprint differ, so the next call misses instead of serving torn state.
+        replayState.cache.set(key, { body, logId: id, cwd: keyCwd });
+      }
+    }
+    return failed ? fail(text) : ok(text);
   },
 };
 
@@ -325,12 +472,90 @@ const readLogSchema = z.strictObject({
     .describe('Log id from a bash result'),
   start: z.number().int().positive().optional(),
   end: z.number().int().positive().optional(),
+  match: z.string().min(1).optional().describe('Regex filter'),
+  context: z
+    .number()
+    .int()
+    .min(0)
+    .max(10)
+    .optional()
+    .describe('Context lines (2)'),
 });
+
+/** Matches one read_log call shows; the rest are counted, recoverable by narrowing. */
+export const MAX_LOG_MATCHES = 50;
+/** Total chars one read_log match result may return, header included. */
+export const MAX_LOG_MATCH_CHARS = 12_000;
+
+function renderLogMatches(
+  lines: readonly string[],
+  id: string,
+  pattern: string,
+  from: number,
+  to: number,
+  context: number,
+): ToolOutput {
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern);
+  } catch (err) {
+    return fail(`invalid match regex: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const hits: number[] = [];
+  for (let i = from; i <= to; i++) if (re.test(lines[i - 1] ?? '')) hits.push(i);
+  if (!hits.length) return ok(`no matches for /${pattern}/ in log ${id} (${lines.length} lines)`);
+  const shown = hits.slice(0, MAX_LOG_MATCHES);
+  const groups: [number, number][] = [];
+  for (const h of shown) {
+    const lo = Math.max(from, h - context);
+    const hi = Math.min(to, h + context);
+    const last = groups[groups.length - 1];
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else groups.push([lo, hi]);
+  }
+  const hitSet = new Set(shown);
+  const header = `${hits.length} match${hits.length === 1 ? '' : 'es'} for /${pattern}/ in log ${id}${
+    shown.length < hits.length ? ` (showing first ${shown.length})` : ''
+  }`;
+  const parts: string[] = [header];
+  let used = header.length;
+  let rendered = 0;
+  let capped = false;
+  for (const [lo, hi] of groups) {
+    if (rendered > 0) {
+      if (used + 2 > MAX_LOG_MATCH_CHARS) {
+        capped = true;
+        break;
+      }
+      parts.push('…');
+      used += 2;
+    }
+    for (let i = lo; i <= hi; i++) {
+      const mark = hitSet.has(i) ? '>' : ' ';
+      const row = `${String(i).padStart(6)}${mark} ${clipLine(lines[i - 1] ?? '')}`;
+      if (used + 1 + row.length > MAX_LOG_MATCH_CHARS) {
+        capped = true;
+        break;
+      }
+      parts.push(row);
+      used += 1 + row.length;
+      if (hitSet.has(i)) rendered++;
+    }
+    if (capped) break;
+  }
+  const omitted = hits.length - rendered;
+  if (omitted > 0)
+    parts.push(
+      `(${omitted} more match${omitted === 1 ? '' : 'es'}; narrow the pattern or page with start/end)`,
+    );
+  else if (capped) parts.push('(more context lines omitted; page with start/end for the rest)');
+  return ok(parts.join('\n'));
+}
 
 export const readLogTool: Tool<typeof readLogSchema> = {
   name: 'read_log',
   description:
-    'Page through the full output of an earlier command or gate run, 400 lines at a time.',
+    'Page a command/gate log (400 lines); match filters.',
   schema: readLogSchema,
   readOnly: true,
   concurrent: true,
@@ -346,6 +571,15 @@ export const readLogTool: Tool<typeof readLogSchema> = {
     if (start > lines.length) return fail(`log ${input.id} has only ${lines.length} lines`);
     if (input.end !== undefined && input.end < start)
       return fail(`start (${start}) cannot be greater than end (${input.end})`);
+    if (input.match !== undefined)
+      return renderLogMatches(
+        lines,
+        input.id,
+        input.match,
+        start,
+        Math.min(input.end ?? lines.length, lines.length),
+        input.context ?? 2,
+      );
     const end = Math.min(input.end ?? start + 399, start + 399, lines.length);
     return ok(
       `${lines

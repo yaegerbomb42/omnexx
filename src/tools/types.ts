@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import type { z } from 'zod';
 import type { EventLog } from '../core/events.js';
 import type { Executor } from '../core/exec.js';
@@ -7,8 +8,10 @@ import type { PolicyContext } from '../security/command-policy.js';
 import { OutsideRootError, type PathJail } from '../security/paths.js';
 import type { Redactor } from '../security/redact.js';
 import type { SandboxSession } from '../sandbox/session.js';
+import type { BashReplayState } from '../guard/bash-replay.js';
 import type { SubagentResult } from '../agent/subagent.js';
 import type { ContractGate } from '../core/contract.js';
+import type { RepeatGuardState } from '../guard/repeat-failure.js';
 
 /** An agent card a helper plays: its instructions and the tools it asked for. */
 export interface HelperCard {
@@ -22,6 +25,10 @@ export interface ToolContext {
   exec?: Executor;
   /** Isolated sandbox execution session (Step 8.6). */
   sandbox?: SandboxSession;
+  /** Called at bash spawn with the child's pid/pgid (daemon watchdog tracking). */
+  onChildSpawn?: (info: { pid: number; pgid: number }) => void;
+  /** Called when a bash command finishes; the pgid must be dropped, never signaled again. */
+  onChildExit?: (info: { pid: number; pgid: number }) => void;
   jail: PathJail;
   env: Record<string, string>;
   store: RunStore;
@@ -50,6 +57,18 @@ export interface ToolContext {
    * whenever old tool results are elided or compacted, since the earlier copy is then gone.
    */
   reads?: Map<string, string>;
+  /**
+   * Read-only bash replay state (bounded result cache + per-session cwd/epoch), created lazily
+   * by the bash tool. Scoped to the run like `reads`: a replayed body was redacted by this
+   * run's redactor, so it must never cross runs.
+   */
+  bashReplay?: BashReplayState;
+  /**
+   * Per-run repeated-failure guard for the edit tools: an identical failing edit on an
+   * unchanged file short-circuits with a compact note instead of re-running. Created lazily
+   * by the tools on first use; cleared per file on every successful edit.
+   */
+  repeatGuard?: RepeatGuardState;
   /**
    * Interactive chat only: ask the person at the keyboard to allow something the harness would
    * otherwise refuse (a path outside the repo, a command the policy denies). Unattended runs never
@@ -123,5 +142,23 @@ export async function resolvePath(
       return ctx.jail.resolve(path, mode, { allowOutside: true });
     throw err;
   }
+}
+
+/**
+ * The kind of special file at `abs` ('FIFO', 'socket', 'block device', 'character device'),
+ * or undefined when it is a regular file, a directory, or cannot be stat'ed. Reading a FIFO
+ * or device blocks until a writer appears — potentially forever — so text tools check this
+ * before `readFile` and fail fast instead of wedging the turn. Directories and stat errors
+ * return undefined so the caller's existing `readFile` error path (EISDIR, ENOENT with
+ * did-you-mean) stays byte-identical.
+ */
+export async function specialFileLabel(abs: string): Promise<string | undefined> {
+  const info = await stat(abs).catch(() => undefined);
+  if (!info || info.isFile() || info.isDirectory()) return undefined;
+  if (info.isFIFO()) return 'FIFO';
+  if (info.isSocket()) return 'socket';
+  if (info.isBlockDevice()) return 'block device';
+  if (info.isCharacterDevice()) return 'character device';
+  return 'special file';
 }
 export const fail = (content: string): ToolOutput => ({ content, isError: true });

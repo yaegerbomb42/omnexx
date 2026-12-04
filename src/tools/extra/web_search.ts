@@ -44,13 +44,13 @@ const clipSnippet = (s: string): string => {
 };
 
 const schema = z.strictObject({
-  query: z.string().describe('Search query string'),
+  query: z.string().describe('Query'),
   n: z
     .number()
     .int()
     .positive()
     .optional()
-    .describe('Maximum number of results to return (default: 5)'),
+    .describe('Max results (5)'),
 });
 
 interface SearchResultItem {
@@ -221,7 +221,7 @@ export function resolveSearchKey(backend: SearchBackend, keyEnv?: string): strin
 export const webSearchTool: Tool<typeof schema> = {
   name: 'web_search',
   description:
-    'Search the web (configured backend). Returns titles, URLs and short snippets; read a result with web_fetch. Cached per run.',
+    'Search the web. Returns titles, URLs, snippets; read results with web_fetch.',
   schema,
   readOnly: true,
   async run(input, ctx: ToolContext): Promise<ToolOutput> {

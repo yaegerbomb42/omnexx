@@ -119,6 +119,21 @@ export class PersistentLspClient {
         if (child.pid !== undefined) unregisterChild(child.pid);
         this.closed = true;
       });
+      // A missing server binary (ENOENT) emits 'error', not 'close' — without a
+      // listener Node throws it as an uncaught exception. Diagnostics are
+      // best-effort: mark closed and settle anything pending.
+      child.on('error', () => {
+        if (child.pid !== undefined) unregisterChild(child.pid);
+        this.closed = true;
+        for (const pending of this.pending.values()) {
+          clearTimeout(pending.timer);
+          pending.reject(new Error(`LSP server ${this.command} failed to start`));
+        }
+        this.pending.clear();
+      });
+      child.stdin?.on('error', () => {
+        this.closed = true;
+      });
     }
     if (this.input) this.attachInput(this.input);
     this.started = true;
