@@ -5,7 +5,6 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { readEvents } from '../../src/core/events.js';
 import { supervise } from '../../src/core/supervisor.js';
-import { __diag } from '../../src/core/think-loop-check.js';
 import type { CompletionRequest } from '../../src/providers/types.js';
 import { makeRepo, startTestRun } from '../support/harness.js';
 import { planner, scenario } from '../support/scenarios.js';
@@ -82,7 +81,9 @@ describe('loop checks on related tests', () => {
       provider: new ScriptedProvider(scenario(planner([]), worker)),
       config: {
         gates: [{ name: 'test', run: 'bin/vitest run', parser: 'node-test', timeout: '2m' }],
-        plan: { mode: 'fast' },
+        // Speculation is timing-dependent (a fast machine reuses full-gate results
+        // before the check narrows); this test pins the related-first settle contract.
+        plan: { mode: 'fast', speculative_checks: false },
         review: { enabled: false, audit: false, strict_checks: false },
       },
     });
@@ -93,24 +94,6 @@ describe('loop checks on related tests', () => {
       pausePollMs: 10,
     });
     const events = await readEvents(t.run.store.eventsPath);
-    const diag = events
-      .filter((e) =>
-        [
-          'loop.gates',
-          'loop.check',
-          'loop.speculative_hit',
-          'loop.speculative_miss',
-          'loop.speculative_ready',
-        ].includes(e.type),
-      )
-      .map((e) => ({
-        type: e.type,
-        settled: e.settled,
-        related: e.related,
-        speculative: e.speculative,
-        pass: e.pass,
-      }));
-    throw new Error('DIAG ' + JSON.stringify(diag) + ' GATES ' + JSON.stringify(__diag));
     expect(out.status).toBe('finished');
     expect(events.filter((e) => e.type === 'loop.check').map((e) => e.pass)).toEqual([
       false,

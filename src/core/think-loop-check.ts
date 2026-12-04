@@ -8,7 +8,6 @@ import {
   relatedGate,
   relatedGreen,
   relatedRed,
-  selectionOf,
 } from '../verify/related-tests.js';
 import type { GateResult, GateRunContext } from '../verify/gates.js';
 import { failureSignature, judgeGate } from '../verify/ratchet.js';
@@ -44,7 +43,6 @@ export interface CheckSession {
  * Gates narrowed to the tests related to what changed since the last green commit, by name;
  * empty when `[plan] loop_related_tests` is off or nothing narrows.
  */
-export const __diag: string[] = [];
 export async function relatedGates(
   run: Run,
   gates: readonly GateConfig[],
@@ -60,15 +58,6 @@ export async function relatedGates(
     // Pass the worktree so affected-test selection roots at the run's tree, not at
     // whatever process.cwd() happens to be (CI checkouts made narrowing environment-dependent).
     const narrowed = relatedGate(g, files, scripts, crates, { cwd: run.worktree });
-    __diag.push(
-      JSON.stringify({
-        files,
-        worktree: run.worktree,
-        narrowed: narrowed?.run ?? null,
-        selection: selectionOf(narrowed ?? g)?.reason ?? null,
-        fallback: selectionOf(narrowed ?? g)?.fallback ?? null,
-      }),
-    );
     if (narrowed) out.set(g.name, narrowed);
   }
   return out;
