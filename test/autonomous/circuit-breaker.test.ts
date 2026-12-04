@@ -550,18 +550,21 @@ describe('WatchdogMonitor', () => {
       watchdog.stop();
     });
 
-    it('alternating blocks and yields still stall (responsive time accrues)', async () => {
+    it('merely-late ticks still accrue responsive time and stall', async () => {
       const stalls: { stalledForMs: number }[] = [];
       const watchdog = makeWatchdog(stalls);
       const real = { now: 0 };
       watchdog.noteProgress('task-1');
       expect(await tickAfter(watchdog, real, 100)).toBe(false); // prime
-      // Each tick arrives 200ms late (300ms wall per 100ms interval):
-      // responsive time accrues 100ms per tick, so the 3rd stalls.
+      // Each tick arrives 50ms late (150ms wall per 100ms interval, under
+      // the two-interval missed-tick threshold): the 50ms excess credits,
+      // 100ms of responsive silence accrues per tick, so the 3rd stalls
+      // (100 prime + 3×100 = 400). A yield would have let ticks fire on
+      // time; merely-late ticks prove the loop was responsive.
       for (let i = 0; i < 2; i++) {
-        expect(await tickAfter(watchdog, real, 300)).toBe(false);
+        expect(await tickAfter(watchdog, real, 150)).toBe(false);
       }
-      expect(await tickAfter(watchdog, real, 300)).toBe(true);
+      expect(await tickAfter(watchdog, real, 150)).toBe(true);
       watchdog.stop();
     });
 

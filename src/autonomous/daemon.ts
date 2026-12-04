@@ -2141,9 +2141,16 @@ export class AutonomousDaemon {
               // command itself — not a stale pgid from a finished turn.
               onChildSpawn: (info) => {
                 this.watchdog.registerChildProcessGroup(info.pgid, task.taskId);
+                // A spawn is progress evidence: without this, turn setup
+                // latency (slow process spawn under load) accrues as
+                // silence before the first tool-call note and can
+                // false-stall a healthy turn. A hung child still stalls —
+                // the spawn notes progress once, then silence accrues.
+                this.watchdog.noteProgress(task.taskId);
               },
               onChildExit: (info) => {
                 this.watchdog.clearChildProcessGroup(info.pgid);
+                this.watchdog.noteProgress(task.taskId);
               },
             },
           );
